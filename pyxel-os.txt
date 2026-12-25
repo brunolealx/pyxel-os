@@ -1,19 +1,22 @@
 @echo off
 title Pyxel OS
-if "%PYXEL_ATUALIZADO%"=="1" goto abrir
-echo Atualizando o iniciador...
-powershell -Command "try { Invoke-WebRequest -Uri 'https://cdn.statically.io/gh/brunolealx/pyxel-os/main/pyxel-os.txt' -OutFile 'pyxel-os-novo.txt' } catch {}"
-if exist pyxel-os-novo.txt (
-  copy /Y pyxel-os-novo.txt "%~f0" >nul
-  del pyxel-os-novo.txt
-  set PYXEL_ATUALIZADO=1
-  call "%~f0"
+where git >nul 2>&1
+if errorlevel 1 (
+  echo Instalando o Git...
+  winget install --id Git.Git -e --accept-source-agreements --accept-package-agreements
+  echo Fecha e abre de novo.
+  pause
   exit /b
 )
-:abrir
-echo Buscando a versao mais nova do Pyxel OS...
-powershell -Command "Invoke-WebRequest -Uri 'https://cdn.statically.io/gh/brunolealx/pyxel-os/main/BOOTX64.EFI.b64' -OutFile 'BOOTX64.EFI.b64'; [IO.File]::WriteAllBytes('BOOTX64.EFI', [Convert]::FromBase64String((Get-Content 'BOOTX64.EFI.b64' -Raw)))"
-echo Atualizado! Abrindo na maquina virtual com rede...
+if exist pyxel-os-repo (
+  cd pyxel-os-repo
+  git pull
+  cd ..
+) else (
+  git clone https://github.com/brunolealx/pyxel-os.git pyxel-os-repo
+)
+powershell -Command "[IO.File]::WriteAllBytes('BOOTX64.EFI', [Convert]::FromBase64String((Get-Content 'pyxel-os-repo\BOOTX64.EFI.b64' -Raw)))"
+echo Atualizado direto do Git! Abrindo...
 mkdir pendrive\EFI\BOOT 2>nul
 copy /Y BOOTX64.EFI pendrive\EFI\BOOT\ >nul
 "C:\Program Files\qemu\qemu-system-x86_64.exe" -m 512 -drive if=pflash,format=raw,readonly=on,file="C:\Program Files\qemu\share\edk2-x86_64-code.fd" -drive format=raw,file=fat:rw:pendrive -netdev user,id=net0 -device virtio-net-pci,netdev=net0
