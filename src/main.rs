@@ -70,17 +70,22 @@ fn igual(a: &[u8], b: &str) -> bool {
     a.len() == b.len() && a.iter().zip(b.bytes()).all(|(x, y)| *x == y)
 }
 
+fn contem(linha: &[u8], trecho: &str) -> bool {
+    let t = trecho.as_bytes();
+    linha.windows(t.len()).any(|j| j == t)
+}
+
 fn banner(st: &SystemTable) {
     cor(st, VERDE);
     print_str(st, "\r\n  ================================\r\n");
     cor(st, BRANCO);
-    print_str(st, "        PYXEL OS - v0.3\r\n");
+    print_str(st, "        PYXEL OS - v0.4\r\n");
     cor(st, CIANO);
     print_str(st, "   o sistema operacional do Bruno\r\n");
     cor(st, VERDE);
     print_str(st, "  ================================\r\n\r\n");
     cor(st, BRANCO);
-    print_str(st, "  Digite 'ajuda' pra ver os comandos.\r\n\r\n");
+    print_str(st, "  Digite 'ajuda', ou fale comigo: pyxel oi\r\n\r\n");
 }
 
 fn prompt(st: &SystemTable) {
@@ -101,6 +106,7 @@ fn comando(st: &SystemTable, linha: &[u8]) -> bool {
         print_str(st, "    limpar  - limpa a tela\r\n");
         print_str(st, "    eco X   - repete o texto X\r\n");
         print_str(st, "    sair    - sai do Pyxel OS\r\n");
+        print_str(st, "    pyxel X - fala com o Pyxel\r\n");
     } else if igual(linha, "sobre") {
         cor(st, CIANO);
         print_str(st, "  Pyxel OS v0.3 - feito do zero pelo Bruno\r\n");
@@ -114,6 +120,18 @@ fn comando(st: &SystemTable, linha: &[u8]) -> bool {
         print_str(st, "  ");
         for b in &linha[4..] { let buf = [*b as u16, 0]; print(st, &buf); }
         print_str(st, "\r\n");
+    } else if linha.len() >= 5 && igual(&linha[..5], "pyxel") {
+        cor(st, CIANO);
+        if contem(linha, "oi") || contem(linha, "ola") {
+            print_str(st, "  Pyxel: Oi, Bruno! Ja moro aqui dentro,\r\n  mesmo que por enquanto so com respostas\r\n  prontas. Rede e o proximo passo.\r\n");
+        } else if contem(linha, "quem") {
+            print_str(st, "  Pyxel: Sou o Pyxel, o assistente do Bruno,\r\n  agora dentro do Pyxel OS.\r\n");
+        } else if contem(linha, "versao") {
+            print_str(st, "  Pyxel: Estamos na v0.4, Bruno.\r\n");
+        } else {
+            print_str(st, "  Pyxel: Ainda nao entendo isso, Bruno.\r\n  Tenta: pyxel oi / pyxel quem e voce\r\n");
+        }
+        cor(st, BRANCO);
     } else if igual(linha, "sair") {
         return true;
     } else {
