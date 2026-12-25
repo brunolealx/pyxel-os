@@ -1,4 +1,5 @@
 //! Os discos internos do computador entram so para leitura (`60-pyxel-protege.rules`).
+//! Quando o Pyxel mora no mesmo disco do Windows, isso vale para cada particao que nao e dele.
 //! Liberar um deles e escolha da pessoa, no teclado: um programa nao consegue por aqui.
 use crate::{saida, Resultado, AMARELO, NORMAL, VERDE};
 use std::io::{self, IsTerminal, Write};
@@ -7,18 +8,29 @@ use std::process::Command;
 struct Disco { nome: String, tamanho: String, protegido: bool, modelo: String }
 
 fn todos() -> Vec<Disco> {
-    let s = saida(&["lsblk", "-dnr", "-o", "NAME,SIZE,RO,TYPE,MODEL"]).unwrap_or_default();
-    s.lines().filter_map(le).collect()
+    let s = saida(&["lsblk", "-nr", "-o", "NAME,SIZE,RO,TYPE,PARTTYPENAME,MODEL"]).unwrap_or_default();
+    lista(&s)
 }
 
-fn le(linha: &str) -> Option<Disco> {
+/// Todos os discos, e as particoes protegidas dentro de um disco liberado.
+fn lista(lsblk: &str) -> Vec<Disco> {
+    let mut disco_protegido = false;
+    lsblk.lines().filter_map(le).filter(|(d, particao)| {
+        if !particao { disco_protegido = d.protegido }
+        !particao || (d.protegido && !disco_protegido)
+    }).map(|(d, _)| d).collect()
+}
+
+fn le(linha: &str) -> Option<(Disco, bool)> {
     let mut p = linha.split(' ');
     let (nome, tamanho, ro, tipo) = (p.next()?, p.next()?, p.next()?, p.next()?);
-    (tipo == "disk").then(|| Disco {
+    let (tipo_particao, modelo) = (p.next().unwrap_or(""), p.next().unwrap_or(""));
+    let particao = tipo == "part";
+    (tipo == "disk" || particao).then(|| (Disco {
         nome: nome.into(), tamanho: tamanho.into(), protegido: ro == "1",
-        // O lsblk escreve espacos do modelo como \x20
-        modelo: p.next().unwrap_or("").replace("\\x20", " "),
-    })
+        // O lsblk escreve espacos como \x20
+        modelo: if particao { tipo_particao } else { modelo }.replace("\\x20", " "),
+    }, particao))
 }
 
 pub fn comando(args: &[String]) -> Resultado {
@@ -63,9 +75,13 @@ mod testes {
 
     #[test]
     fn le_a_lista() {
-        let d = le(r"nvme0n1 476.9G 1 disk Um\x20Modelo").unwrap();
-        assert_eq!((d.nome.as_str(), d.protegido, d.modelo.as_str()), ("nvme0n1", true, "Um Modelo"));
-        assert!(!le("sda 14.9G 0 disk").unwrap().protegido);
-        assert!(le("sr0 1024M 0 rom X").is_none());
+        let nomes = |s| lista(s).into_iter().map(|d| (d.nome, d.protegido, d.modelo)).collect::<Vec<_>>();
+        let d = |n: &str, p, m: &str| (n.to_string(), p, m.to_string());
+        // Pelo pendrive: o disco do Windows inteiro protegido
+        let s = "sda 14.9G 0 disk  USB\nsda3 14G 0 part Linux\\x20filesystem \nnvme0n1 476.9G 1 disk  Um\\x20Modelo\nnvme0n1p1 100M 1 part EFI\\x20System \nsr0 1024M 0 rom  X";
+        assert_eq!(nomes(s), [d("sda", false, "USB"), d("nvme0n1", true, "Um Modelo")]);
+        // Pelo SSD: so as particoes do Windows
+        let s = "nvme0n1 476.9G 0 disk  M\nnvme0n1p3 400G 1 part Microsoft\\x20basic\\x20data \nnvme0n1p5 50G 0 part Linux\\x20root ";
+        assert_eq!(nomes(s), [d("nvme0n1", false, "M"), d("nvme0n1p3", true, "Microsoft basic data")]);
     }
 }

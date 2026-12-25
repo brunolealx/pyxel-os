@@ -1,0 +1,8 @@
+#!/bin/bash
+# O Pyxel ligou pelo SSD: a partir de agora o menu (Pyxel ou Windows) abre primeiro.
+set -euo pipefail
+atual=$(efibootmgr | sed -n 's/^BootCurrent: //p')
+efibootmgr | grep -q "^Boot$atual\*\? Pyxel OS\b" || exit 0
+ordem=$(efibootmgr | sed -n 's/^BootOrder: //p' | tr , '\n' | grep -vix "$atual" | paste -sd, || true)
+efibootmgr -qo "$atual${ordem:+,$ordem}"
+touch /var/lib/pyxel/ssd-confirmado

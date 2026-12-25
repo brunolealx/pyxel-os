@@ -20,7 +20,7 @@ update-initramfs -u >/dev/null
 sync
 
 for menu in /boot/grub/grub.cfg /boot/efi/EFI/ubuntu/grub.cfg; do
-  "$aqui/grub.sh" "$(findmnt -no UUID /)" initrd.img-reserva > "$menu.novo"
+  "$aqui/grub.sh" "$(findmnt -no UUID /)" initrd.img-reserva "$(cat /etc/pyxel/windows 2>/dev/null)" > "$menu.novo"
   sync "$menu.novo"
   mv "$menu.novo" "$menu"
 done

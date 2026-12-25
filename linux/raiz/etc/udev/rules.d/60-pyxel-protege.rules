@@ -1,3 +1,4 @@
 # Os discos internos do computador (o do Windows, por exemplo) entram so para leitura.
+# Com o Pyxel instalado ao lado do Windows, no mesmo disco, a protecao e por particao.
 # O comando `discos` libera, se a pessoa quiser.
-ACTION=="add", SUBSYSTEM=="block", ENV{DEVTYPE}=="disk", KERNEL=="sd*|nvme*|vd*|mmcblk*", RUN+="/usr/lib/pyxel/protege %k"
+ACTION=="add", SUBSYSTEM=="block", KERNEL=="sd*|nvme*|vd*|mmcblk*", RUN+="/usr/lib/pyxel/protege %k"

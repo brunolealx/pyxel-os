@@ -1,0 +1,174 @@
+#!/bin/bash
+# Copia o Pyxel do pendrive para o SSD, ao lado do Windows. Roda como root.
+#
+# So escreve nas duas particoes que o programa do Windows (preparar-ssd) criou: uma de boot
+# e outra com o sistema. Nao cria, apaga nem muda o tamanho de particao nenhuma, e nao
+# escreve na particao de boot do Windows.
+set -euo pipefail
+
+TIPO_BOOT=c12a7328-f81f-11d2-ba4b-00a0c93ec93b
+TIPO_RAIZ=4f68bce3-e8cd-4db1-96e7-fbcaf984b709   # raiz Linux x86-64; o Windows nunca usa
+TAMANHO_BOOT=$((300 * 1024 * 1024))
+para() { echo; echo "Parei: $1"; echo "Nada foi mudado no SSD."; exit 1; }
+seguro=
+
+[ "$(id -u)" = 0 ] || { echo "Precisa de root."; exit 1; }
+[ -t 0 ] || para "a instalação precisa de alguém no teclado para confirmar."
+[ -d /sys/firmware/efi/efivars ] || para "este computador ligou no modo antigo (BIOS). Ligue o pendrive pela opção UEFI."
+raiz=$(findmnt -no SOURCE /)
+disco_atual=$(lsblk -dno PKNAME "$raiz")
+case $(readlink -f "/sys/block/$disco_atual") in
+  */usb[0-9]*) ;;
+  *) para "o Pyxel não está rodando de um pendrive." ;;
+esac
+mountpoint -q /boot/efi || mount /boot/efi
+for f in BOOTX64.EFI grubx64.efi; do
+  [ -f "/boot/efi/EFI/BOOT/$f" ] || para "falta $f no pendrive."
+done
+
+# Uma particao de boot de 300 MB com a raiz logo depois, no mesmo disco interno
+achados=()
+while read -r nome disco inicio tamanho; do
+  case $(readlink -f "/sys/block/$disco") in */usb[0-9]*) continue ;; esac
+  while read -r b_nome b_inicio b_tamanho b_tipo; do
+    if [ "$b_tipo" = $TIPO_BOOT ] && [ "$b_tamanho" = $TAMANHO_BOOT ] &&
+       [ $((b_inicio * 512 + b_tamanho)) = $((inicio * 512)) ]; then
+      achados+=("$disco $b_nome $nome $tamanho")
+    fi
+  done < <(lsblk -nrbo NAME,START,SIZE,PARTTYPE "/dev/$disco" | awk 'NF == 4')
+done < <(lsblk -nrbo NAME,PKNAME,START,SIZE,PARTTYPE | awk -v t=$TIPO_RAIZ '$5 == t {print $1, $2, $3, $4}')
+[ ${#achados[@]} -gt 0 ] || para "não achei o espaço separado para o Pyxel. No Windows, abra antes o PyxelEspaco.exe."
+[ ${#achados[@]} = 1 ] || para "achei mais de um espaço separado para o Pyxel."
+read -r disco boot destino tamanho <<< "${achados[0]}"
+for p in "$boot" "$destino"; do
+  ! grep -q "^/dev/$p " /proc/mounts || para "/dev/$p está em uso."
+done
+if [ "$(blkid -po value -s LABEL "/dev/$destino" 2>/dev/null)" = pyxel-ssd ]; then
+  echo "Já existe um Pyxel no SSD. Continuar apaga esse Pyxel e copia o do pendrive de novo."
+fi
+
+usado=$(df -B1 --output=used / | tail -1)
+[ $((usado * 11 / 10 + 1024 ** 3)) -lt "$tamanho" ] || para "o Pyxel do pendrive não cabe no espaço separado."
+if ls /sys/class/power_supply/*/online >/dev/null 2>&1; then
+  grep -q 1 /sys/class/power_supply/*/online || para "ligue o notebook na tomada."
+fi
+
+# O boot do Windows, para o menu
+windows=
+while read -r nome tipo; do
+  [ "$tipo" = $TIPO_BOOT ] && [ "$nome" != "$boot" ] || continue
+  m=$(mktemp -d)
+  if mount -o ro "/dev/$nome" "$m" 2>/dev/null; then
+    [ ! -f "$m/EFI/Microsoft/Boot/bootmgfw.efi" ] || windows=$(blkid -o value -s UUID "/dev/$nome")
+    umount "$m"
+  fi
+  rmdir "$m"
+done < <(lsblk -nro NAME,PARTTYPE "/dev/$disco" | awk 'NF == 2')
+[ -n "$windows" ] || para "não achei o Windows neste disco."
+command -v efibootmgr >/dev/null || {
+  echo "Baixando uma ferramenta que falta..."
+  { apt-get update && apt-get install -y --no-install-recommends efibootmgr; } >/dev/null 2>&1 ||
+    para "não consegui baixar o efibootmgr. Confira a internet com: rede"
+}
+efibootmgr >/dev/null || para "este computador não deixa ler a lista de boot."
+
+modelo=$(lsblk -dno MODEL "/dev/$disco")
+echo
+echo "Vou copiar o Pyxel deste pendrive para o SSD:"
+echo
+echo "  Disco:    $modelo ($(lsblk -dno SIZE "/dev/$disco" | tr -d ' '))"
+echo "  Espaço:   /dev/$destino ($(lsblk -dno SIZE "/dev/$destino" | tr -d ' ')), o que foi separado no Windows"
+echo "  Boot:     /dev/$boot, só do Pyxel"
+echo "  Copiar:   $((usado / 1000000)) MB, com o seu login e os seus projetos"
+echo
+echo "As partições do Windows continuam só para leitura durante a cópia."
+echo "O Windows continua sendo o padrão até o Pyxel ligar pelo SSD."
+echo
+read -rp "Para começar, digite instalar: " resposta
+[ "$resposta" = instalar ] || para "você não confirmou."
+
+# Guarda como estava, no pendrive
+copia=/home/pyxel/antes-do-ssd
+[ ! -e $copia ] || copia=$copia-$(date +%s)
+mkdir -p "$copia"
+sfdisk -d "/dev/$disco" > "$copia/particoes.txt"
+efibootmgr -v > "$copia/boot.txt"
+chown -R pyxel: "$copia"
+
+# Libera o disco, mas trava uma por uma as particoes que nao sao do Pyxel
+alvo=$(mktemp -d)
+limpa() {
+  umount -R "$alvo" 2>/dev/null || true
+  sync
+  blockdev --setro "/dev/$disco"
+  [ -n "$seguro" ] || { echo; echo "A cópia parou no meio. O Windows continua como estava, e dá para digitar instalar de novo."; }
+}
+trap limpa EXIT
+while read -r p tipo; do
+  [ "$tipo" = part ] && [ "$p" != "$boot" ] && [ "$p" != "$destino" ] || continue
+  blockdev --setro "/dev/$p"
+  [ "$(blockdev --getro "/dev/$p")" = 1 ] || exit 1
+done < <(lsblk -nro NAME,TYPE "/dev/$disco")
+blockdev --setrw "/dev/$disco"
+blockdev --setrw "/dev/$boot" "/dev/$destino"
+
+echo
+echo "1/4 Preparando o espaço..."
+wipefs -qa "/dev/$boot" "/dev/$destino"
+mkfs.vfat -F 32 -n PYXELSSD "/dev/$boot" >/dev/null
+mkfs.ext4 -qF -L pyxel-ssd -m 1 "/dev/$destino"
+udevadm settle
+uuid=$(blkid -po value -s UUID "/dev/$destino")
+uuid_boot=$(blkid -po value -s UUID "/dev/$boot")
+
+echo "2/4 Copiando o sistema (alguns minutos)..."
+mount -o noatime "/dev/$destino" "$alvo"
+# -x: so o disco do Pyxel, sem /proc, /sys e o que mais estiver montado
+cp -ax / "$alvo/"
+cat > "$alvo/etc/fstab" <<F
+UUID=$uuid / ext4 noatime,errors=remount-ro 0 1
+UUID=$uuid_boot /boot/efi vfat umask=0077,nofail 0 2
+F
+# A particao ja tem o tamanho final
+mkdir -p "$alvo/var/lib/pyxel"
+touch "$alvo/var/lib/pyxel/cresceu"
+echo "$windows" > "$alvo/etc/pyxel/windows"
+
+echo "3/4 Preparando o menu..."
+mount "/dev/$boot" "$alvo/boot/efi"
+e=$alvo/boot/efi/EFI
+mkdir -p "$e/pyxel" "$e/ubuntu"
+cp /boot/efi/EFI/BOOT/BOOTX64.EFI "$e/pyxel/shimx64.efi"
+cp /boot/efi/EFI/BOOT/grubx64.efi "$e/pyxel/"
+/usr/lib/pyxel/grub.sh "$uuid" "" "$windows" > "$alvo/boot/grub/grub.cfg"
+cp "$alvo/boot/grub/grub.cfg" "$e/ubuntu/"   # onde o GRUB assinado procura
+
+echo "4/4 Conferindo..."
+umount -R "$alvo"
+echo 3 > /proc/sys/vm/drop_caches
+e2fsck -fn "/dev/$destino" >/dev/null 2>&1 || { echo "O sistema copiado tem erros."; exit 1; }
+mount -o ro "/dev/$destino" "$alvo"
+mount -o ro "/dev/$boot" "$alvo/boot/efi"
+for p in /boot/vmlinuz /boot/initrd.img /usr/lib/pyxel /usr/local/bin /usr/lib/systemd /usr/lib/x86_64-linux-gnu /usr/lib/modules; do
+  diff -rq --no-dereference "$p" "$alvo$p" >/dev/null || { echo "$p saiu diferente na cópia."; exit 1; }
+done
+cmp /boot/vmlinuz "$alvo/boot/$(readlink /boot/vmlinuz)"
+cmp /boot/initrd.img "$alvo/boot/$(readlink /boot/initrd.img)"
+cmp /boot/efi/EFI/BOOT/BOOTX64.EFI "$e/pyxel/shimx64.efi"
+cmp /boot/efi/EFI/BOOT/grubx64.efi "$e/pyxel/grubx64.efi"
+umount -R "$alvo"
+
+# Entra na lista de boot sem mudar a ordem (-C), e so a proxima ligada vai para o Pyxel (-n).
+# Quando o Pyxel ligar pelo SSD, o pyxel-ssd.service poe o menu em primeiro.
+numero() { efibootmgr | sed -n 's/^Boot\([0-9A-Fa-f]\{4\}\)\*\{0,1\} Pyxel OS\b.*/\1/p'; }
+for n in $(numero); do efibootmgr -qB -b "$n"; done
+efibootmgr -qC -d "/dev/$disco" -p "$(cat "/sys/class/block/$boot/partition")" -L "Pyxel OS" -l '\EFI\pyxel\shimx64.efi'
+n=$(numero | head -1)
+[ -n "$n" ] || { echo "O computador não aceitou o Pyxel na lista de boot."; exit 1; }
+efibootmgr -qn "$n"
+seguro=1
+echo
+echo "Pronto! O Pyxel está no SSD. Agora:"
+echo "  1. Digite: desligar"
+echo "  2. Tire o pendrive depois que o computador apagar, e ligue de novo."
+echo "Se o Pyxel não abrir, desligue e ligue outra vez: o Windows volta sozinho."

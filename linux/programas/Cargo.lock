@@ -240,7 +240,7 @@ dependencies = [
 
 [[package]]
 name = "pyxel"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "qrcode",
  "serde_json",
@@ -252,7 +252,7 @@ version = "0.1.0"
 
 [[package]]
 name = "pyxel-tela"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "alacritty_terminal",
  "libc",
