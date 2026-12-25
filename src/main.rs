@@ -104,7 +104,7 @@ fn banner(st: &SystemTable) {
     cor(st, VERDE);
     print_str(st, "\r\n  ================================\r\n");
     cor(st, BRANCO);
-    print_str(st, "        PYXEL OS - v1.1\r\n");
+    print_str(st, "        PYXEL OS - v1.2\r\n");
     cor(st, CIANO);
     print_str(st, "   o sistema operacional do Bruno\r\n");
     cor(st, VERDE);
@@ -159,7 +159,7 @@ fn comando(st: &SystemTable, linha: &[u8]) -> bool {
         } else if contem(linha, "quem") {
             print_str(st, "  Pyxel: Sou o Pyxel, o assistente do Bruno,\r\n  agora dentro do Pyxel OS.\r\n");
         } else if contem(linha, "versao") {
-            print_str(st, "  Pyxel: Estamos na v1.1, Bruno.\r\n");
+            print_str(st, "  Pyxel: Estamos na v1.2, Bruno.\r\n");
         } else if contem(linha, "tchau") {
             print_str(st, "  Pyxel: Tchau, Bruno! Digita 'sair'\r\n  pra desligar.\r\n");
         } else if contem(linha, "obrigado") || contem(linha, "valeu") {
@@ -278,15 +278,14 @@ fn rede_dhcp(st: &SystemTable, snp: *mut Snp) {
     for i in 0..6 { pkt[i] = 0xFF; pkt[6 + i] = mac[i]; }
     pkt[12] = 0x08; pkt[13] = 0x00;
     let ip = 14;
-    pkt[ip] = 0x45; pkt[ip + 2] = 0; pkt[ip + 3] = 268u16.to_be_bytes()[1];
-    pkt[ip + 2] = 268u16.to_be_bytes()[0];
+    pkt[ip] = 0x45; pkt[ip + 2] = 0; pkt[ip + 2] = 278u16.to_be_bytes()[0]; pkt[ip + 3] = 278u16.to_be_bytes()[1];
     pkt[ip + 8] = 64; pkt[ip + 9] = 17;
     for i in 0..4 { pkt[ip + 16 + i] = 0xFF; }
     let c = soma16(&pkt[ip..ip + 20]);
     pkt[ip + 10] = (c >> 8) as u8; pkt[ip + 11] = c as u8;
     let udp = ip + 20;
     pkt[udp] = 0; pkt[udp + 1] = 68; pkt[udp + 2] = 0; pkt[udp + 3] = 67;
-    pkt[udp + 4] = 0; pkt[udp + 5] = 248;
+    pkt[udp + 4] = 1; pkt[udp + 5] = 2;
     let d = udp + 8;
     pkt[d] = 1; pkt[d + 1] = 1; pkt[d + 2] = 6;
     pkt[d + 4] = 0x12; pkt[d + 5] = 0x34; pkt[d + 6] = 0x56; pkt[d + 7] = 0x78;
