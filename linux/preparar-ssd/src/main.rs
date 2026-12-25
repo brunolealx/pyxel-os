@@ -58,6 +58,14 @@ fn preparar() -> Result<Option<String>, String> {
     janela::status("Examinando o disco, sem mudar nada...");
     let r = etapa("conferir").map_err(|e| format!("{e}\n\nNada foi mudado."))?;
     let n = |v: &Value, campo: &str| v[campo].as_i64().unwrap_or(0);
+    if cfg!(feature = "so-confere") {
+        return Ok(Some(format!(
+            "Tudo certo com o disco. Nada foi mudado.\n\n\
+            Disco: {} ({} GB)\n\
+            Windows (C:): {} GB\n\
+            Dá para separar {} GB para o Pyxel, e o Windows ainda fica com {} GB livres.",
+            r["modelo"].as_str().unwrap_or("?"), n(&r, "disco"), n(&r, "antes"), n(&r, "tirar"), n(&r, "livre"))));
+    }
     let texto = format!(
         "O disco está saudável. Vou separar espaço para o Pyxel:\n\n\
         Disco: {} ({} GB)\n\
