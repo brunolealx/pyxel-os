@@ -5,13 +5,15 @@ mod janela;
 
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, Command, Output, Stdio};
 use std::time::Duration;
 use std::{env, fs, thread};
 
 const REPO: &str = "https://github.com/brunolealx/pyxel-os.git";
 const API: &str = "https://api.github.com/repos/brunolealx/pyxel-os/contents/BOOTX64.EFI.b64?ref=main";
 const PASTA_REPO: &str = "pyxel-os-repo";
+const PENDRIVE: &str = "pendrive";
+const PONTE: &str = "Ponte.exe"; // programa separado, opcional
 const SEM_CONSOLE: u32 = 0x0800_0000; // CREATE_NO_WINDOW
 
 fn main() {
@@ -52,7 +54,35 @@ fn iniciar() -> Result<(), String> {
     let efi = fs::read("BOOTX64.EFI").map_err(|e| format!("Não consegui ler BOOTX64.EFI: {e}"))?;
     fs::create_dir_all("pendrive/EFI/BOOT").map_err(|e| e.to_string())?;
     gravar("pendrive/EFI/BOOT/BOOTX64.EFI", &efi)?;
+    // A ponte sai sozinha quando `_ponte` e solto, depois que o QEMU fecha.
+    let _ponte = abrir_ponte();
     abrir_qemu()
+}
+
+/// Abre o Ponte.exe, se ele estiver na pasta, para o comando `claude` do sistema.
+fn abrir_ponte() -> Option<Child> {
+    let dados = Path::new(PENDRIVE).join("EFI/BOOT/ponte.txt");
+    let _ = fs::remove_file(&dados);
+    let ponte = env::current_dir().ok()?.join(PONTE);
+    if !ponte.exists() {
+        return None;
+    }
+    let processo = Command::new(ponte)
+        .arg(PENDRIVE)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(SEM_CONSOLE)
+        .spawn()
+        .ok()?;
+    // O QEMU le a pasta ao abrir, entao o arquivo da ponte tem que existir antes.
+    for _ in 0..30 {
+        if dados.exists() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    Some(processo)
 }
 
 /// Grava num arquivo temporario e troca, para nunca deixar o sistema pela metade.
@@ -148,7 +178,7 @@ fn abrir_qemu() -> Result<(), String> {
     let mut processo = Command::new(programa)
         .args(["-name", "Pyxel OS", "-m", "512", "-drive"])
         .arg(format!("if=pflash,format=raw,readonly=on,file={}", firmware.display()))
-        .args(["-drive", "format=raw,file=fat:rw:pendrive"])
+        .args(["-drive", &format!("format=raw,file=fat:rw:{PENDRIVE}")])
         .args(["-netdev", "user,id=net0", "-device", "virtio-net-pci,netdev=net0"])
         // Sem isto o QEMU entrega a hora em UTC, e nao a do PC.
         .args(["-rtc", "base=localtime"])
