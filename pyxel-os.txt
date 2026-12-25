@@ -8,7 +8,7 @@ powershell -Command "Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/b
 echo Atualizado! Abrindo na maquina virtual com rede...
 mkdir pendrive\EFI\BOOT 2>nul
 copy /Y BOOTX64.EFI pendrive\EFI\BOOT\ >nul
-"C:\Program Files\qemu\qemu-system-x86_64.exe" -m 512 -drive if=pflash,format=raw,readonly=on,file="C:\Program Files\qemu\share\edk2-x86_64-code.fd" -drive format=raw,file=fat:rw:pendrive -netdev user,id=net0 -device e1000,netdev=net0
+"C:\Program Files\qemu\qemu-system-x86_64.exe" -m 512 -drive if=pflash,format=raw,readonly=on,file="C:\Program Files\qemu\share\edk2-x86_64-code.fd" -drive format=raw,file=fat:rw:pendrive -netdev user,id=net0 -device virtio-net-pci,netdev=net0
 if exist pyxel-os-proximo.bat move /Y pyxel-os-proximo.bat "%~f0" >nul
 del pyxel-os-novo.txt 2>nul
 pause
