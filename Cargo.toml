@@ -6,3 +6,6 @@ edition = "2021"
 [profile.release]
 panic = "abort"
 opt-level = "s"
+
+[dependencies]
+pyxel-nucleo = { path = "linux/programas/nucleo" }

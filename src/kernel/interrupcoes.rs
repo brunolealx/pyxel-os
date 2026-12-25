@@ -5,7 +5,7 @@ use core::arch::x86_64::_rdtsc;
 use core::sync::atomic::{AtomicU64, AtomicU8, AtomicUsize, Ordering::{Acquire, Relaxed, Release}};
 
 use super::portas::{manda, pega};
-use super::{serial, teclado};
+use super::{janela, serial, teclado};
 
 // Primeiro vetor depois das excecoes do processador
 pub const VETOR: u64 = 32;
@@ -103,7 +103,10 @@ pub fn agora() -> u64 { TIQUES.load(Relaxed) * 1000 / POR_SEGUNDO }
 
 pub fn espera(ms: u64) {
     let fim = agora() + ms;
-    while agora() < fim { unsafe { asm!("hlt", options(nomem, nostack)); } }
+    while agora() < fim {
+        unsafe { asm!("hlt", options(nomem, nostack)); }
+        janela::anima(agora());
+    }
 }
 
 /// Dorme ate chegar uma letra, do teclado ou da serial
@@ -116,5 +119,6 @@ pub fn letra() -> u8 {
             return l;
         }
         unsafe { asm!("sti", "hlt", options(nomem, nostack)); }
+        janela::anima(agora());
     }
 }

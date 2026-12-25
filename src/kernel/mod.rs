@@ -1,17 +1,20 @@
-// Kernel proprio do Pyxel: sai da UEFI e assume a maquina. Por enquanto escreve so na serial.
-// Ja sao dele: serial, GDT/IDT, pilha, tabelas de pagina, memoria, timer e teclado.
+// Kernel proprio do Pyxel: sai da UEFI e assume a maquina. Escreve na janela e na serial.
+// Ja sao dele: serial, GDT/IDT, pilha, tabelas de pagina, memoria, timer, teclado e tela.
 use core::arch::asm;
+use core::fmt;
 use core::ptr::addr_of;
 
-use crate::{cor, print_str, serial, tela, Handle, SystemTable, AMARELO, BRANCO};
+use crate::{cor, print_str, tela, Handle, SystemTable, AMARELO, BRANCO};
 
 mod falhas;
 mod interrupcoes;
+mod janela;
 mod memoria;
 mod monte;
 mod paginas;
 mod portas;
 mod provas;
+mod relogio;
 pub mod serial;
 mod teclado;
 mod terminal;
@@ -25,6 +28,19 @@ struct Pilha { guarda: [u8; 4096], uso: [u8; PILHA_TAM] }
 static mut PILHA: Pilha = Pilha { guarda: [0; 4096], uso: [0; PILHA_TAM] };
 
 fn guarda_da_pilha() -> u64 { addr_of!(PILHA) as u64 }
+
+// Serial sempre, e a janela quando ja estiver aberta
+pub fn escreve(texto: fmt::Arguments) {
+    let _ = fmt::write(&mut serial::Serial, texto);
+    janela::escreve(texto);
+}
+
+#[macro_export]
+macro_rules! escreve { ($($a:tt)*) => { $crate::kernel::escreve(format_args!($($a)*)) }; }
+
+// O mesmo, e pula linha
+#[macro_export]
+macro_rules! diz { ($($a:tt)*) => { $crate::kernel::escreve(format_args!("{}\n", format_args!($($a)*))) }; }
 
 struct Partida { mapa: memoria::Mapa, quadro: Option<tela::Quadro>, prova: Prova }
 
@@ -41,19 +57,20 @@ pub fn comando(st: &SystemTable, imagem: Handle, resto: &[u8]) {
         return;
     };
     cor(st, AMARELO);
-    print_str(st, "  Saindo da UEFI. Daqui em diante o Pyxel\r\n  escreve so na porta serial, e para voltar\r\n  e preciso reiniciar.\r\n");
-    cor(st, BRANCO);
+    print_str(st, "  Saindo da UEFI. Para voltar, reinicie.\r\n");
     let quadro = tela::quadro();
+    if quadro.is_none() { print_str(st, "  Sem memoria de video: daqui em diante o\r\n  Pyxel escreve so na porta serial.\r\n"); }
+    cor(st, BRANCO);
     let Some(mapa) = sai_da_uefi(st, imagem) else {
         print_str(st, "  Pyxel: Nao consegui ler o mapa de memoria.\r\n");
         return;
     };
     serial::liga();
-    serial!("\n[kernel] fora da UEFI");
+    diz!("\n[kernel] fora da UEFI");
     let partida = Partida { mapa, quadro, prova };
     unsafe {
         falhas::instala();
-        serial!("[kernel] GDT, TSS e IDT proprias");
+        diz!("[kernel] GDT, TSS e IDT proprias");
         // `assume` copia a partida antes de a pilha antiga ser reaproveitada
         asm!(
             "mov rsp, {topo}", "xor ebp, ebp", "call {assume}", "ud2",
@@ -79,7 +96,7 @@ fn sai_da_uefi(st: &SystemTable, imagem: Handle) -> Option<memoria::Mapa> {
         }
     }
     serial::liga();
-    serial!("Pyxel: a UEFI nao deixou sair. Reinicie.");
+    diz!("Pyxel: a UEFI nao deixou sair. Reinicie.");
     para()
 }
 
@@ -87,24 +104,26 @@ fn mb(quadros: usize) -> usize { quadros >> 8 }
 
 unsafe extern "sysv64" fn assume(partida: *const Partida) -> ! {
     let Partida { mapa, quadro, prova } = partida.read();
-    serial!("[kernel] pilha propria");
+    diz!("[kernel] pilha propria");
     memoria::instala(&mapa);
     paginas::instala(&mapa, quadro.as_ref(), guarda_da_pilha());
-    serial!("[kernel] tabelas de pagina proprias");
+    diz!("[kernel] tabelas de pagina proprias");
     let antes = memoria::livres();
     memoria::recupera(&mapa);
-    serial!("[memoria] {} MB livres, {} MB deles recuperados da UEFI", mb(memoria::livres()), mb(memoria::livres() - antes));
+    let recuperados = memoria::livres() - antes;
+    let aberta = quadro.as_ref().is_some_and(|q| janela::abre(q));
+    diz!("[memoria] {} MB livres, {} MB deles recuperados da UEFI", mb(memoria::livres()), mb(recuperados));
     match quadro {
-        Some(q) => serial!("[tela] {}x{}, {} pixels por linha, formato {}, {} KB em {:#x}", q.largura, q.altura, q.por_linha, q.formato, q.tamanho >> 10, q.base),
-        None => serial!("[tela] nenhuma; so a serial"),
+        Some(q) => diz!("[tela] {}, {}x{}, {} pixels por linha, formato {}, {} KB em {:#x}", if aberta { "janela aberta" } else { "formato que ainda nao sei usar" }, q.largura, q.altura, q.por_linha, q.formato, q.tamanho >> 10, q.base),
+        None => diz!("[tela] nenhuma; so a serial"),
     }
     asm!("int3");
     if interrupcoes::instala() {
-        serial!("[kernel] timer e teclado proprios");
+        diz!("[kernel] timer e teclado proprios");
     } else {
-        serial!("[kernel] o timer nao respondeu: sem contagem de tempo");
+        diz!("[kernel] o timer nao respondeu: sem contagem de tempo");
     }
-    serial!("Pyxel no comando.");
+    diz!("Pyxel no comando.");
     prova.roda(&mapa);
     terminal::abre(&mapa)
 }

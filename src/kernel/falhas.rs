@@ -3,8 +3,8 @@ use core::arch::{asm, global_asm};
 use core::mem::size_of;
 use core::ptr::{addr_of, addr_of_mut};
 
-use super::interrupcoes;
-use crate::serial;
+use super::{interrupcoes, janela};
+use crate::diz;
 
 const CODIGO: u16 = 0x08;
 const DADOS: u16 = 0x10;
@@ -88,25 +88,26 @@ fn nome(vetor: u64) -> &'static str {
 extern "sysv64" fn trata(q: &Quadro) {
     if q.vetor >= interrupcoes::VETOR { return interrupcoes::trata(q.vetor); }
     if q.vetor == 3 {
-        serial!("[falha] ponto de parada capturado em {:#x}; seguindo", q.rip);
+        diz!("[falha] ponto de parada capturado em {:#x}; seguindo", q.rip);
         return;
     }
-    serial!("\n[falha] {} (vetor {}, erro {:#x})", nome(q.vetor), q.vetor, q.erro);
+    janela::cor(janela::AMARELO);
+    diz!("\n[falha] {} (vetor {}, erro {:#x})", nome(q.vetor), q.vetor, q.erro);
     // Na falha dupla, o endereco e o da falha de pagina que nao coube na pilha
     if q.vetor == 14 || q.vetor == 8 {
         let cr2: u64;
         unsafe { asm!("mov {}, cr2", out(reg) cr2, options(nomem, nostack, preserves_flags)); }
-        serial!("  endereco {cr2:#x}");
-        if cr2.wrapping_sub(super::guarda_da_pilha()) < 4096 { serial!("  a pilha do kernel estourou"); }
+        diz!("  endereco {cr2:#x}");
+        if cr2.wrapping_sub(super::guarda_da_pilha()) < 4096 { diz!("  a pilha do kernel estourou"); }
     }
-    serial!("  rip {:#018x}  cs {:#x}  rflags {:#x}", q.rip, q.cs, q.rflags);
-    serial!("  rsp {:#018x}  ss {:#x}", q.rsp, q.ss);
-    serial!("  rax {:#018x}  rbx {:#018x}  rcx {:#018x}", q.rax, q.rbx, q.rcx);
-    serial!("  rdx {:#018x}  rsi {:#018x}  rdi {:#018x}", q.rdx, q.rsi, q.rdi);
-    serial!("  rbp {:#018x}  r8  {:#018x}  r9  {:#018x}", q.rbp, q.r8, q.r9);
-    serial!("  r10 {:#018x}  r11 {:#018x}  r12 {:#018x}", q.r10, q.r11, q.r12);
-    serial!("  r13 {:#018x}  r14 {:#018x}  r15 {:#018x}", q.r13, q.r14, q.r15);
-    serial!("Pyxel parado.");
+    diz!("  rip {:#018x}  cs {:#x}  rflags {:#x}", q.rip, q.cs, q.rflags);
+    diz!("  rsp {:#018x}  ss {:#x}", q.rsp, q.ss);
+    diz!("  rax {:#018x}  rbx {:#018x}  rcx {:#018x}", q.rax, q.rbx, q.rcx);
+    diz!("  rdx {:#018x}  rsi {:#018x}  rdi {:#018x}", q.rdx, q.rsi, q.rdi);
+    diz!("  rbp {:#018x}  r8  {:#018x}  r9  {:#018x}", q.rbp, q.r8, q.r9);
+    diz!("  r10 {:#018x}  r11 {:#018x}  r12 {:#018x}", q.r10, q.r11, q.r12);
+    diz!("  r13 {:#018x}  r14 {:#018x}  r15 {:#018x}", q.r13, q.r14, q.r15);
+    diz!("Pyxel parado.");
     super::para()
 }
 

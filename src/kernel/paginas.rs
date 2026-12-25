@@ -9,6 +9,8 @@ use crate::tela;
 
 const EXISTE: u64 = 1;
 const ESCREVE: u64 = 2;
+// Bit de cache: `instala` faz ele querer dizer "junta as escritas", bom para video
+const VIDEO: u64 = 0x08;
 const GRANDE: u64 = 0x80;
 const NAO_EXECUTA: u64 = 1 << 63;
 const ENDERECO: u64 = 0x000F_FFFF_FFFF_F000;
@@ -81,7 +83,7 @@ pub unsafe fn instala(mapa: &Mapa, quadro: Option<&tela::Quadro>, guarda: u64) {
     let dados = EXISTE | ESCREVE | nx;
     let raiz = nova();
     for t in mapa.trechos() { mapeia(raiz, t.inicio, t.fim, dados); }
-    if let Some(q) = quadro { mapeia(raiz, q.base, q.base + q.tamanho as u64, dados); }
+    if let Some(q) = quadro { mapeia(raiz, q.base, q.base + q.tamanho as u64, dados | VIDEO); }
     mapeia_programa(raiz, nx);
     mapeia(raiz, 0, QUADRO, 0);
     mapeia(raiz, guarda, guarda + QUADRO, 0);
@@ -100,5 +102,7 @@ pub unsafe fn instala(mapa: &Mapa, quadro: Option<&tela::Quadro>, guarda: u64) {
         topo = nova();
         *(topo as *mut u64) = raiz | EXISTE | ESCREVE;
     }
+    // PAT: o tipo 1, escolhido pelo bit VIDEO, passa a ser write-combining
+    asm!("rdmsr", "and eax, 0xFFFF00FF", "or eax, 0x100", "wrmsr", in("ecx") 0x277u32, out("eax") _, out("edx") _, options(nostack));
     asm!("mov cr3, {}", in(reg) topo, options(nostack));
 }

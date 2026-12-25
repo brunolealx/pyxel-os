@@ -50,20 +50,3 @@ impl fmt::Write for Serial {
         Ok(())
     }
 }
-
-#[macro_export]
-macro_rules! serial {
-    ($($a:tt)*) => {{
-        use core::fmt::Write;
-        let _ = writeln!($crate::kernel::serial::Serial, $($a)*);
-    }};
-}
-
-// O mesmo, sem pular linha
-#[macro_export]
-macro_rules! escreve {
-    ($($a:tt)*) => {{
-        use core::fmt::Write;
-        let _ = write!($crate::kernel::serial::Serial, $($a)*);
-    }};
-}

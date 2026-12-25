@@ -559,6 +559,6 @@ pub extern "efiapi" fn efi_main(imagem: Handle, st: *mut SystemTable) -> Status 
 #[panic_handler]
 fn panic(info: &PanicInfo) -> ! {
     kernel::serial::liga();
-    serial!("\n[panico] {info}\nPyxel parado.");
+    diz!("\n[panico] {info}\nPyxel parado.");
     kernel::para()
 }
