@@ -16,4 +16,6 @@ O iniciador para Windows é um programa separado, em [`iniciador/`](iniciador/);
 
 O comando `claude` precisa da ponte, outro programa separado para Windows, em [`ponte/`](ponte/). Sem ela, por exemplo com boot direto pelo pendrive, o resto do sistema funciona normalmente.
 
+Uma versão separada, com base no kernel Linux e com o Claude Code rodando dentro, fica em [`linux/`](linux/). Ela é uma etapa até o kernel próprio dar conta de tudo.
+
 A fonte da tela é a [Spleen](https://github.com/fcambus/spleen), de Frederic Cambus (licença BSD de 2 cláusulas, em `src/fonte.rs`).

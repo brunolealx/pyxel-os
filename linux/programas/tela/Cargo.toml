@@ -1,0 +1,10 @@
+[package]
+name = "pyxel-tela"
+version = "0.1.0"
+edition = "2021"
+description = "Tela do Pyxel na base Linux: janela com terminal"
+
+[dependencies]
+pyxel-nucleo = { path = "../nucleo" }
+alacritty_terminal = "0.25"
+libc = "0.2"

@@ -1,0 +1,52 @@
+# Pyxel OS com base Linux
+
+Uma versão do Pyxel que liga sozinha pelo pendrive e roda o Claude Code dentro dela, com a sua conta. É separada do Pyxel feito do zero, que fica na raiz do repositório e continua sendo o objetivo: o Linux entra aqui como uma etapa, para ser trocado aos poucos pelo kernel próprio.
+
+## Como é dividido
+
+| Pasta | O que é | Depende do Linux? |
+| --- | --- | --- |
+| `programas/nucleo` | A cara do Pyxel: fundo, janela, robozinho, relógio | Não (`no_std`, desenha em um buffer de pixels) |
+| `programas/tela` | O terminal dentro da janela | Só em `linux.rs` |
+| `programas/pyxel` | Os comandos: `claude`, `entrar`, `rede`, `modulos`... | Sim |
+| `modulos` | As partes que se encaixam no sistema | Cada uma por si |
+| `raiz` | Arquivos de configuração copiados para o sistema | Sim |
+| `abrir-no-windows` | Programa para testar no QEMU, no Windows | Não faz parte do sistema |
+
+Para levar a tela para outro kernel, reaproveite o `nucleo` e escreva o equivalente do `linux.rs`.
+
+## Módulos
+
+Um módulo é uma pasta em `modulos/` com:
+
+- `modulo.conf`: a linha `descricao=...`
+- `instalar` (opcional): script que prepara tudo; sem ele, o módulo já vem pronto
+- `abrir` (opcional): script que abre o módulo
+
+No Pyxel: `modulos` lista, `modulo instalar NOME` instala e `modulo abrir NOME` abre.
+
+Hoje existem `linux` (a base) e `kernel-pyxel` (Rust, QEMU e o código do Pyxel feito do zero, para desenvolver o kernel próprio daqui de dentro). Programas do Windows, apps Android e outros kernels em máquina virtual entram do mesmo jeito.
+
+## Login no Claude
+
+O Claude Code não vem na imagem, porque a licença dele não permite redistribuir. O comando `claude` baixa o pacote oficial na primeira vez, confere a soma e pede o login.
+
+Como não há navegador no sistema, o Pyxel mostra um endereço (e um QR code) para abrir no celular ou em outro computador da mesma rede. A página tem o link oficial de login e um campo para colar o código. Ela só existe durante o login.
+
+O login fica em `~/.claude`, no próprio disco ou pendrive, e continua lá depois de desligar. **Quem pegar o pendrive entra no sistema sem senha e usa a sua conta.** Se perder o pendrive, encerre a sessão nas configurações da conta Claude.
+
+## Construir
+
+Em Ubuntu 24.04, como root, com os pacotes listados no começo do script:
+
+    ./construir.sh saida
+
+Saem um arquivo `.qcow2` e o mesmo arquivo em duas partes, para download. O `.qcow2` abre direto no QEMU e liga em UEFI (com ou sem Secure Boot) e em BIOS antigo.
+
+O programa para Windows, com o `gcc-mingw-w64-x86-64`:
+
+    cd abrir-no-windows && cargo build --release --target x86_64-pc-windows-gnu
+
+## Licenças
+
+O sistema usa pacotes do Ubuntu 24.04, cada um com a sua licença (em `/usr/share/doc`). As letras são da [Spleen](https://github.com/fcambus/spleen) (BSD de 2 cláusulas) e da [GNU Unifont](https://unifoundry.com/unifont/) (GPL 2 com exceção para fontes).

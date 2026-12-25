@@ -1,0 +1,21 @@
+#!/bin/bash
+# Ferramentas para compilar o Pyxel feito do zero e testar no QEMU.
+set -euo pipefail
+sudo apt-get update
+sudo apt-get install -y --no-install-recommends gcc libc6-dev make qemu-system-x86 ovmf
+
+if ! [ -x ~/.cargo/bin/rustup ]; then
+  temp=$(mktemp -d)
+  trap 'rm -rf "$temp"' EXIT
+  origem=https://static.rust-lang.org/rustup/dist/x86_64-unknown-linux-gnu/rustup-init
+  curl -fL --proto '=https' --retry 3 -o "$temp/rustup-init" "$origem"
+  soma=$(curl -fsSL --proto '=https' --retry 3 "$origem.sha256" | cut -d' ' -f1)
+  echo "$soma  $temp/rustup-init" | sha256sum -c --quiet
+  chmod +x "$temp/rustup-init"
+  "$temp/rustup-init" -y --profile minimal --target x86_64-unknown-uefi --no-modify-path
+fi
+~/.cargo/bin/rustup target add x86_64-unknown-uefi
+
+mkdir -p ~/projetos
+[ -d ~/projetos/pyxel-os ] || git clone https://github.com/brunolealx/pyxel-os.git ~/projetos/pyxel-os
+echo "O código está em ~/projetos/pyxel-os. Para compilar e abrir: modulo abrir kernel-pyxel"

@@ -1,0 +1,132 @@
+//! Comandos do Pyxel na base Linux. Cada comando e um atalho para este programa.
+mod claude;
+mod entrar;
+mod modulos;
+
+use std::os::unix::process::CommandExt;
+use std::path::PathBuf;
+use std::process::{Command, ExitCode, Stdio};
+use std::{env, fs};
+
+pub type Resultado = Result<(), String>;
+
+pub const VERDE: &str = "\x1b[92m";
+pub const CIANO: &str = "\x1b[96m";
+pub const AMARELO: &str = "\x1b[93m";
+pub const NORMAL: &str = "\x1b[0m";
+
+fn main() -> ExitCode {
+    let mut args: Vec<String> = env::args().collect();
+    let mut comando = args.remove(0).rsplit('/').next().unwrap_or_default().to_string();
+    if comando == "pyxel" {
+        comando = if args.is_empty() { "ajuda".into() } else { args.remove(0) };
+    }
+    let r = match comando.as_str() {
+        "abertura" => { abertura(); Ok(()) }
+        "ajuda" => { ajuda(); Ok(()) }
+        "sobre" => { sobre(); Ok(()) }
+        "oi" => { println!("{CIANO}Oi, Bruno! Agora eu tenho o Claude Code aqui dentro.\nDigite claude para conversar com ele.{NORMAL}"); Ok(()) }
+        "rede" => rede(),
+        "wifi" => troca_por(&["sudo", "nmtui", "connect"]),
+        "teclado" => teclado(args.first().map(String::as_str)),
+        "claude" => claude::abre(&args),
+        "entrar" => claude::entra(),
+        "atualizar" => claude::atualiza(),
+        "modulo" | "modulos" => modulos::comando(&args),
+        "desligar" => troca_por(&["sudo", "systemctl", "poweroff"]),
+        "reiniciar" => troca_por(&["sudo", "systemctl", "reboot"]),
+        outro => Err(format!("Não conheço o comando {outro}. Digite ajuda.")),
+    };
+    match r {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("{AMARELO}{e}{NORMAL}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+pub fn casa() -> PathBuf {
+    PathBuf::from(env::var("HOME").unwrap_or("/home/pyxel".into()))
+}
+
+/// Substitui este programa por outro.
+fn troca_por(c: &[&str]) -> Resultado {
+    Err(format!("Não consegui abrir {}: {}", c[0], Command::new(c[0]).args(&c[1..]).exec()))
+}
+
+pub fn saida(c: &[&str]) -> Option<String> {
+    let s = Command::new(c[0]).args(&c[1..]).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
+    s.status.success().then(|| String::from_utf8_lossy(&s.stdout).trim().to_string())
+}
+
+fn abertura() {
+    println!("{VERDE}================================");
+    println!("{NORMAL}      PYXEL OS - Linux {}", env!("CARGO_PKG_VERSION"));
+    println!("{CIANO} o sistema operacional do Bruno");
+    println!("{VERDE}================================{NORMAL}\n");
+    println!("Digite {VERDE}claude{NORMAL} para abrir o Claude Code, ou {VERDE}ajuda{NORMAL} para ver o resto.\n");
+}
+
+fn ajuda() {
+    for (c, o) in [
+        ("claude", "abre o Claude Code (instala e faz o login na primeira vez)"),
+        ("entrar", "faz o login na sua conta Claude de novo"),
+        ("atualizar", "baixa a versão nova do Claude Code"),
+        ("rede", "mostra se estamos na internet"),
+        ("wifi", "escolhe uma rede Wi-Fi"),
+        ("teclado", "troca o teclado: br, us ou us-intl"),
+        ("modulos", "mostra e instala as partes do Pyxel"),
+        ("sobre", "mostra a versão e o computador"),
+        ("desligar", "desliga o computador"),
+        ("reiniciar", "reinicia o computador"),
+    ] {
+        println!("  {VERDE}{c:<10}{NORMAL} {o}");
+    }
+    println!("\nF11 aumenta a letra. PgUp e PgDn rolam a tela.");
+    println!("Os comandos do Linux também funcionam aqui.");
+}
+
+fn sobre() {
+    let le = |p: &str| fs::read_to_string(p).unwrap_or_default();
+    let cpu = le("/proc/cpuinfo").lines().find_map(|l| l.strip_prefix("model name")
+        .map(|v| v.trim_start_matches(['\t', ' ', ':']).to_string())).unwrap_or_default();
+    let mem = le("/proc/meminfo").split_whitespace().nth(1).and_then(|n| n.parse::<u64>().ok()).unwrap_or(0);
+    println!("{CIANO}Pyxel OS, versão com base Linux {}{NORMAL}", env!("CARGO_PKG_VERSION"));
+    println!("Kernel:       Linux {}", le("/proc/sys/kernel/osrelease").trim());
+    println!("Processador:  {cpu}");
+    println!("Memória:      {:.1} GB", mem as f64 / 1_048_576.0);
+    if let Some(d) = saida(&["df", "-h", "--output=avail", "/"]) {
+        println!("Disco livre:  {}", d.lines().last().unwrap_or("").trim());
+    }
+}
+
+/// Endereco deste computador na rede local.
+pub fn ip() -> Option<String> {
+    let s = saida(&["ip", "-4", "route", "get", "1.1.1.1"])?;
+    s.split_whitespace().skip_while(|p| *p != "src").nth(1).map(str::to_string)
+}
+
+fn rede() -> Resultado {
+    let ip = ip().ok_or("Sem rede. Ligue o cabo ou digite wifi.")?;
+    println!("Endereço:  {ip}");
+    let fala = saida(&["curl", "-sS", "-o", "/dev/null", "--max-time", "10", "https://registry.npmjs.org/"]).is_some();
+    println!("Internet:  {}", if fala { "funcionando" } else { "sem resposta" });
+    Ok(())
+}
+
+fn teclado(qual: Option<&str>) -> Resultado {
+    let q = qual.ok_or("Escolha: teclado br, teclado us ou teclado us-intl")?;
+    if !["br", "us", "us-intl"].contains(&q) {
+        return Err("Só conheço br, us e us-intl.".into());
+    }
+    let mapa = format!("/usr/share/pyxel/teclados/{q}.kmap");
+    // O servico da tela carrega este arquivo ao ligar.
+    let ok = Command::new("sudo").args(["loadkeys", "-u", "-q", "-C", "/dev/tty1", &mapa]).status().is_ok_and(|s| s.success())
+        && Command::new("sudo").args(["ln", "-sfn", &mapa, "/etc/pyxel/teclado.kmap"]).status().is_ok_and(|s| s.success());
+    if !ok {
+        return Err("Não consegui trocar o teclado.".into());
+    }
+    println!("Teclado {q} ligado.");
+    Ok(())
+}
