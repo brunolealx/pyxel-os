@@ -443,7 +443,7 @@ fn rede_dhcp(st: &SystemTable, snp: *mut Snp) {
 #[repr(C)]
 struct GopModeInfo { version: u32, largura: u32, altura: u32, formato: u32, mascara: [u32; 4], pixels_por_linha: u32 }
 #[repr(C)]
-struct GopMode { max_modo: u32, modo: u32, info: *mut GopModeInfo, base: u64, tamanho: usize }
+struct GopMode { max_modo: u32, modo: u32, info: *mut GopModeInfo, tam_info: usize, base: u64, tamanho: usize }
 #[repr(C)]
 struct Gop {
     query: usize, set_mode: usize,
