@@ -150,6 +150,8 @@ fn abrir_qemu() -> Result<(), String> {
         .arg(format!("if=pflash,format=raw,readonly=on,file={}", firmware.display()))
         .args(["-drive", "format=raw,file=fat:rw:pendrive"])
         .args(["-netdev", "user,id=net0", "-device", "virtio-net-pci,netdev=net0"])
+        // Sem isto o QEMU entrega a hora em UTC, e nao a do PC.
+        .args(["-rtc", "base=localtime"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
