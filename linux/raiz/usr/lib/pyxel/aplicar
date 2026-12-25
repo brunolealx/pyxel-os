@@ -1,0 +1,25 @@
+#!/bin/bash
+# Compila a versao Linux do Pyxel a partir do codigo e poe no sistema que esta ligado.
+# Uso: aplicar [PASTA_DO_REPOSITORIO]
+set -euo pipefail
+repo=${1:-$(git rev-parse --show-toplevel 2>/dev/null || true)}
+[ -n "${1:-}" ] || [ -e "$repo/linux/aplicar.sh" ] || repo=~/projetos/pyxel-os
+[ -e "$repo/linux/aplicar.sh" ] || { echo "Não achei o código do Pyxel. Digite: modulo instalar kernel-pyxel"; exit 1; }
+[ -e "$repo/linux/programas/guarda" ] || { echo "O código em $repo é antigo demais para isto. Traga o main do GitHub para ele."; exit 1; }
+PATH=$HOME/.cargo/bin:$PATH
+command -v cargo >/dev/null && command -v cc >/dev/null || { echo "Falta o Rust. Digite: modulo instalar kernel-pyxel"; exit 1; }
+
+versao() { sed -n 's/^version = "\(.*\)"/\1/p' "$1"; }
+codigo=$(versao "$repo/linux/programas/pyxel/Cargo.toml")
+instalada=$(cut -d' ' -f1 /usr/lib/pyxel/versao)
+[ "$(printf '%s\n' "$codigo" "$instalada" | sort -V | tail -1)" = "$codigo" ] || {
+  echo "O código em $repo é da versão $codigo, mais antiga que a instalada ($instalada). Traga o main do GitHub para ele."
+  exit 1
+}
+
+echo "Compilando (a primeira vez leva alguns minutos)..."
+temp=$(mktemp -d)
+trap 'rm -rf "$temp"' EXIT
+CARGO_TARGET_DIR=~/.cache/pyxel-aplicar "$repo/linux/empacotar-atualizacao.sh" --pasta "$temp"
+echo "$codigo (com mudanças suas)" > "$temp/pyxel-atualizacao/versao"
+sudo "$temp/pyxel-atualizacao/aplicar.sh" --agora

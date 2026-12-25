@@ -187,7 +187,7 @@ pc = PC("-drive", f"file={iso},media=cdrom,if=none,id=cd,readonly=on", "-device"
 for _ in range(12):  # Press any key to boot from CD
     pc.digita(" ")
     time.sleep(1)
-pc.espera_desligar(60, "1-windows")
+pc.espera_desligar(25, "1-windows")
 antes = particoes()
 print(*antes, sep="\n")
 

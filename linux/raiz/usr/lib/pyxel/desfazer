@@ -1,0 +1,20 @@
+#!/bin/bash
+# Volta as partes do Pyxel ao que eram antes do ultimo aplicar ou atualizar.
+set -euo pipefail
+[ "$(id -u)" = 0 ] || exec sudo "$0"
+d=/var/lib/pyxel/desfazer
+[ -e $d/arquivos.tar ] || { echo "Não há nada para desfazer."; exit 1; }
+boot() { find /etc/initramfs-tools -type f -exec sha256sum {} + | sort -k2; }
+antes=$(boot)
+(cd / && xargs -rd '\n' rm -f -- < $d/novos)
+tar -C / -xf $d/arquivos.tar
+mv $d "$d.feito-$(date +%s)"
+systemctl daemon-reload
+udevadm control --reload
+[ "$(boot)" = "$antes" ] || { echo "Preparando a inicialização..."; update-initramfs -u >/dev/null; }
+if [ -e /usr/lib/pyxel/pyxel-guarda ] && [ -x /usr/lib/pyxel/troca-tela ]; then
+  /usr/lib/pyxel/troca-tela || echo "A tela também falhou na versão anterior."
+  echo "Desfeito. O Pyxel voltou à versão $(cat /usr/lib/pyxel/versao)."
+else
+  echo "Desfeito. Para valer: reiniciar"
+fi

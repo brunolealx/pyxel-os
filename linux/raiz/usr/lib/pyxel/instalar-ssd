@@ -152,6 +152,14 @@ mount -o ro "/dev/$boot" "$alvo/boot/efi"
 for p in /boot/vmlinuz /boot/initrd.img /usr/lib/pyxel /usr/local/bin /usr/lib/systemd /usr/lib/x86_64-linux-gnu /usr/lib/modules; do
   diff -rq --no-dereference "$p" "$alvo$p" >/dev/null || { echo "$p saiu diferente na cópia."; exit 1; }
 done
+# Contra as somas de cada pacote do Ubuntu: um pendrive tirado na hora errada pode ter arquivos estragados.
+# O que comeca com "c" e configuracao, e os outros dois sao mudancas do proprio Pyxel.
+ruins=$(dpkg --root="$alvo" --verify 2>/dev/null | awk '$2 != "c" { print $NF }' | grep -vxE '/usr/lib/os-release|/var/lib/apt/lists/partial' || true)
+[ -z "$ruins" ] || {
+  echo "O pendrive tem arquivos do sistema estragados ou faltando:"
+  head -5 <<< "$ruins"
+  exit 1
+}
 cmp /boot/vmlinuz "$alvo/boot/$(readlink /boot/vmlinuz)"
 cmp /boot/initrd.img "$alvo/boot/$(readlink /boot/initrd.img)"
 cmp /boot/efi/EFI/BOOT/BOOTX64.EFI "$e/pyxel/shimx64.efi"

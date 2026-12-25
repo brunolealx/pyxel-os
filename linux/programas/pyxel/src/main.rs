@@ -34,7 +34,10 @@ fn main() -> ExitCode {
         "teclado" => teclado(args.first().map(String::as_str)),
         "claude" => claude::abre(&args),
         "entrar" => claude::entra(),
-        "atualizar" => atualiza(),
+        "atualizar" => atualiza(&args),
+        "aplicar" => troca_com("/usr/lib/pyxel/aplicar", &args),
+        "desfazer" => troca_por(&["sudo", "/usr/lib/pyxel/desfazer"]),
+        "adianta" => { claude::adianta(); Ok(()) }
         "discos" => discos::comando(&args),
         "modulo" | "modulos" => modulos::comando(&args),
         "instalar" => troca_por(&["sudo", "/usr/lib/pyxel/instalar-ssd"]),
@@ -55,11 +58,11 @@ pub fn casa() -> PathBuf {
     PathBuf::from(env::var("HOME").unwrap_or("/home/pyxel".into()))
 }
 
-fn atualiza() -> Resultado {
+fn atualiza(args: &[String]) -> Resultado {
     claude::espera_rede()?;
     let script = saida(&["curl", "-fsSL", "--proto", "=https", "--retry", "3", "--max-time", "60", ATUALIZADOR])
         .ok_or("Não consegui falar com o GitHub. Confira a internet com: rede")?;
-    if !Command::new("bash").args(["-c", &script]).status().is_ok_and(|s| s.success()) {
+    if !Command::new("bash").args(["-c", &script, "atualizar"]).args(args).status().is_ok_and(|s| s.success()) {
         return Err("A atualização do Pyxel parou com um erro.".into());
     }
     claude::atualiza()
@@ -68,6 +71,11 @@ fn atualiza() -> Resultado {
 /// Substitui este programa por outro.
 fn troca_por(c: &[&str]) -> Resultado {
     Err(format!("Não consegui abrir {}: {}", c[0], Command::new(c[0]).args(&c[1..]).exec()))
+}
+
+fn troca_com(programa: &str, args: &[String]) -> Resultado {
+    let c: Vec<&str> = std::iter::once(programa).chain(args.iter().map(String::as_str)).collect();
+    troca_por(&c)
 }
 
 pub fn saida(c: &[&str]) -> Option<String> {
@@ -88,6 +96,8 @@ fn ajuda() {
         ("claude", "abre o Claude Code (instala e faz o login na primeira vez)"),
         ("entrar", "faz o login na sua conta Claude de novo"),
         ("atualizar", "baixa a versão nova do Pyxel e do Claude Code"),
+        ("aplicar", "compila o código do Pyxel e troca o que mudou, sem reiniciar"),
+        ("desfazer", "volta ao que era antes do último aplicar ou atualizar"),
         ("rede", "mostra se estamos na internet"),
         ("wifi", "escolhe uma rede Wi-Fi"),
         ("teclado", "troca o teclado: br, us ou us-intl"),
@@ -109,7 +119,7 @@ fn sobre() {
     let cpu = le("/proc/cpuinfo").lines().find_map(|l| l.strip_prefix("model name")
         .map(|v| v.trim_start_matches(['\t', ' ', ':']).to_string())).unwrap_or_default();
     let mem = le("/proc/meminfo").split_whitespace().nth(1).and_then(|n| n.parse::<u64>().ok()).unwrap_or(0);
-    println!("{CIANO}Pyxel OS, versão com base Linux {}{NORMAL}", env!("CARGO_PKG_VERSION"));
+    println!("{CIANO}Pyxel OS, versão com base Linux {}{NORMAL}", le("/usr/lib/pyxel/versao").trim());
     println!("Kernel:       Linux {}", le("/proc/sys/kernel/osrelease").trim());
     println!("Processador:  {cpu}");
     println!("Memória:      {:.1} GB", mem as f64 / 1_048_576.0);

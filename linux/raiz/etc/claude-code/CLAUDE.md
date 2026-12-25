@@ -13,6 +13,21 @@ O código fica em https://github.com/brunolealx/pyxel-os, em duas partes que nã
 
 O que serve para os dois, como a cara do sistema, fica em `linux/programas/nucleo`, que não depende de Linux.
 
+## Mudar este sistema, com ele ligado
+
+Quando o Bruno pedir uma mudança no Pyxel que está na frente dele (a tela, as cores, um comando, um módulo), faça no sistema em uso, não só no QEMU. Nada fecha: esta conversa continua aberta enquanto a tela troca.
+
+1. O código está em `~/projetos/pyxel-os/linux`. Se faltar, ou se faltar o Rust: `modulo instalar kernel-pyxel`. Comece de um branch novo a partir do `main` atualizado.
+2. Mude o código, não os arquivos instalados: o próximo `aplicar` passaria por cima deles.
+   - a tela e o terminal: `programas/tela`; o desenho (cores, moldura, robô): `programas/nucleo`
+   - os comandos: `programas/pyxel` (um comando novo também entra na lista do `instalar.sh`)
+   - arquivos do sistema, como serviços: `raiz/`; os módulos: `modulos/`
+3. Rode `cargo test` em `programas/`, e depois `aplicar`. Ele compila, confere, instala e troca a tela na hora, e diz se algo só vale depois de reiniciar: em geral, só o começo do boot, o serviço da tela e o `programas/guarda`.
+4. Se a tela nova cair, a anterior volta sozinha e o `aplicar` avisa. Se algo ficou ruim sem cair, `desfazer` volta ao que era.
+5. Conte o que mudou e pergunte se ficou como ele queria. Depois, commit no branch.
+
+Programas comuns do Ubuntu (`sudo apt-get install`) já valem na hora. Mudanças neste arquivo e na configuração do Claude valem na próxima vez que o Claude abrir. O kernel próprio não entra aqui: ele se testa no QEMU, como abaixo.
+
 ## Construir e testar o kernel próprio
 
 - `modulo instalar kernel-pyxel` instala Rust e QEMU e clona o repositório em `~/projetos/pyxel-os`.

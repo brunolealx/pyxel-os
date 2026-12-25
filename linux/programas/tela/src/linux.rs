@@ -4,8 +4,6 @@ use std::ffi::CStr;
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
-use std::os::unix::process::CommandExt;
-use std::process::{Child, Command};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 const FBIOGET_VSCREENINFO: libc::c_ulong = 0x4600;
@@ -95,6 +93,19 @@ impl Video {
         })
     }
 
+    /// Uma tela so na memoria, para o teste.
+    pub fn de_teste(larg: usize, alt: usize) -> Self {
+        let tamanho = larg * alt * 4;
+        let memoria = unsafe {
+            libc::mmap(std::ptr::null_mut(), tamanho, libc::PROT_READ | libc::PROT_WRITE,
+                       libc::MAP_PRIVATE | libc::MAP_ANONYMOUS, -1, 0)
+        };
+        assert!(memoria != libc::MAP_FAILED);
+        let cor = |inicio| Bits { inicio, tamanho: 8, msb_direita: 0 };
+        Video { memoria: memoria.cast(), tamanho, inicio: 0, bytes_por_linha: larg * 4, bytes: 4,
+                cores: [cor(16), cor(8), cor(0)], larg, alt, marca: String::new() }
+    }
+
     pub fn trocou(&self) -> bool {
         self.marca != marca_do_video()
     }
@@ -130,18 +141,18 @@ fn erro(r: libc::c_int) -> io::Result<libc::c_int> {
 }
 
 /// Teclado cru e console sem texto enquanto a tela do Pyxel estiver aberta.
-pub struct Console { antes: libc::termios }
+/// Quem devolve o console como era e o `pyxel-guarda`, porque esta tela pode dar lugar a outra.
+pub struct Console;
 
 impl Console {
     pub fn assume() -> io::Result<Self> {
         unsafe {
-            let mut antes: libc::termios = std::mem::zeroed();
-            erro(libc::tcgetattr(0, &mut antes))?;
-            let mut cru = antes;
+            let mut cru: libc::termios = std::mem::zeroed();
+            erro(libc::tcgetattr(0, &mut cru))?;
             libc::cfmakeraw(&mut cru);
             erro(libc::tcsetattr(0, libc::TCSANOW, &cru))?;
             erro(libc::ioctl(0, KDSETMODE, 1))?;
-            Ok(Console { antes })
+            Ok(Console)
         }
     }
 
@@ -158,15 +169,6 @@ impl Console {
     }
 }
 
-impl Drop for Console {
-    fn drop(&mut self) {
-        unsafe {
-            libc::ioctl(0, KDSETMODE, 0);
-            libc::tcsetattr(0, libc::TCSANOW, &self.antes);
-        }
-    }
-}
-
 static SAIR: AtomicBool = AtomicBool::new(false);
 extern "C" fn pede_saida(_: libc::c_int) { SAIR.store(true, Ordering::Relaxed); }
 
@@ -179,45 +181,32 @@ pub fn prepara_sinais() {
 }
 pub fn deve_sair() -> bool { SAIR.load(Ordering::Relaxed) }
 
-pub struct Pty { pub mestre: OwnedFd, pub shell: Child }
-
-fn tamanho(colunas: usize, linhas: usize) -> libc::winsize {
-    libc::winsize { ws_row: linhas as u16, ws_col: colunas as u16, ws_xpixel: 0, ws_ypixel: 0 }
-}
+/// O lado de ca do terminal. Quem o abriu, e cuida do shell, e o `pyxel-guarda`.
+pub struct Pty { pub mestre: OwnedFd }
 
 impl Pty {
-    pub fn abre(colunas: usize, linhas: usize) -> io::Result<Self> {
-        let (mut m, mut e) = (0, 0);
-        let ws = tamanho(colunas, linhas);
-        unsafe {
-            erro(libc::openpty(&mut m, &mut e, std::ptr::null_mut(), std::ptr::null(), &ws))?;
-            erro(libc::fcntl(m, libc::F_SETFD, libc::FD_CLOEXEC))?;
-        }
-        let (mestre, escravo) = unsafe { (OwnedFd::from_raw_fd(m), OwnedFd::from_raw_fd(e)) };
-        let mut c = Command::new("/bin/bash");
-        c.arg("-l")
-            .env("TERM", "xterm-256color")
-            .env("COLORTERM", "truecolor")
-            .stdin(escravo.try_clone()?)
-            .stdout(escravo.try_clone()?)
-            .stderr(escravo);
-        unsafe {
-            c.pre_exec(|| {
-                erro(libc::setsid())?;
-                erro(libc::ioctl(0, libc::TIOCSCTTY, 0))?;
-                Ok(())
-            });
-        }
-        let shell = c.spawn()?;
-        // Escrita sem bloquear: um programa que nao le a entrada nao pode travar a tela.
-        unsafe { erro(libc::fcntl(m, libc::F_SETFL, libc::O_NONBLOCK))?; }
-        Ok(Pty { mestre, shell })
-    }
-
     pub fn redimensiona(&self, colunas: usize, linhas: usize) {
-        let ws = tamanho(colunas, linhas);
+        let ws = libc::winsize { ws_row: linhas as u16, ws_col: colunas as u16, ws_xpixel: 0, ws_ypixel: 0 };
         unsafe { libc::ioctl(self.mestre.as_raw_fd(), libc::TIOCSWINSZ, &ws); }
     }
+
+    /// Um terminal sem nada do outro lado, para o teste.
+    pub fn de_teste() -> io::Result<(Self, OwnedFd)> {
+        let (mut m, mut e) = (0, 0);
+        unsafe {
+            erro(libc::openpty(&mut m, &mut e, std::ptr::null_mut(), std::ptr::null(), std::ptr::null()))?;
+            erro(libc::fcntl(m, libc::F_SETFL, libc::O_NONBLOCK))?;
+            Ok((Pty { mestre: OwnedFd::from_raw_fd(m) }, OwnedFd::from_raw_fd(e)))
+        }
+    }
+}
+
+/// Um arquivo que o `pyxel-guarda` deixou aberto para esta tela.
+pub fn recebido(variavel: &str) -> io::Result<OwnedFd> {
+    let fd = std::env::var(variavel).ok().and_then(|v| v.parse::<RawFd>().ok()).filter(|n| *n > 2)
+        .ok_or_else(|| io::Error::other(format!("falta {variavel}: esta tela e aberta pelo pyxel-guarda")))?;
+    unsafe { erro(libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC))?; }
+    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
 }
 
 /// Le o que houver. `Ok(0)` e fim; `WouldBlock` e "nada agora".

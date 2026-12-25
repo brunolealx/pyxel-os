@@ -39,7 +39,7 @@ mmdebstrap --variant=apt --components=main,restricted,universe \
 echo "== A parte do Pyxel"
 "$aqui/instalar.sh" "$r" "$aqui/programas/target/release" "$versao"
 mkdir -p "$r"/usr/share/pyxel/{fontes,teclados}
-curl -fsSL "$SPLEEN/spleen-8x16.bdf" -o "$r/usr/share/pyxel/fontes/spleen-8x16.bdf"
+curl -fsSL --retry 5 --retry-all-errors "$SPLEEN/spleen-8x16.bdf" -o "$r/usr/share/pyxel/fontes/spleen-8x16.bdf"
 echo "$SPLEEN_SHA  $r/usr/share/pyxel/fontes/spleen-8x16.bdf" | sha256sum -c --quiet
 (cd "$temp" && apt-get download unifont >/dev/null && dpkg-deb -x unifont_*.deb unifont)
 cp "$temp/unifont/usr/share/unifont/unifont.hex" "$temp/unifont/usr/share/doc/unifont/copyright" "$r/usr/share/pyxel/fontes/"
