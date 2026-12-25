@@ -104,7 +104,7 @@ fn banner(st: &SystemTable) {
     cor(st, VERDE);
     print_str(st, "\r\n  ================================\r\n");
     cor(st, BRANCO);
-    print_str(st, "        PYXEL OS - v0.9\r\n");
+    print_str(st, "        PYXEL OS - v1.0\r\n");
     cor(st, CIANO);
     print_str(st, "   o sistema operacional do Bruno\r\n");
     cor(st, VERDE);
@@ -159,7 +159,7 @@ fn comando(st: &SystemTable, linha: &[u8]) -> bool {
         } else if contem(linha, "quem") {
             print_str(st, "  Pyxel: Sou o Pyxel, o assistente do Bruno,\r\n  agora dentro do Pyxel OS.\r\n");
         } else if contem(linha, "versao") {
-            print_str(st, "  Pyxel: Estamos na v0.9, Bruno.\r\n");
+            print_str(st, "  Pyxel: Estamos na v1.0, Bruno.\r\n");
         } else if contem(linha, "tchau") {
             print_str(st, "  Pyxel: Tchau, Bruno! Digita 'sair'\r\n  pra desligar.\r\n");
         } else if contem(linha, "obrigado") || contem(linha, "valeu") {
@@ -300,7 +300,10 @@ fn rede_dhcp(st: &SystemTable, snp: *mut Snp) {
     pkt2[282..292].copy_from_slice(&opcoes);
     let _ = &mut opcoes;
     let proto: u16 = 0x0008;
-    let status = (s.transmit)(snp, 14, 292, pkt2.as_ptr(), core::ptr::null(), core::ptr::null(), &proto);
+    let destino = [0xFFu8; 32];
+    let mut origem = [0u8; 32];
+    origem[..6].copy_from_slice(&mac[..6]);
+    let status = (s.transmit)(snp, 14, 292, pkt2.as_ptr(), origem.as_ptr(), destino.as_ptr(), &proto);
     if status != 0 {
         print_str(st, "  Pyxel: Nao consegui enviar o pedido.\r\n");
         cor(st, BRANCO);
