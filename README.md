@@ -12,6 +12,8 @@ Nasceu em 25/12/2026. Arquitetura: interface, serviços, kernel e drivers em Rus
 
 `BOOTX64.EFI.b64` é o sistema pronto (base64). O iniciador baixa e decodifica a cada abertura.
 
+O kernel próprio fica em `src/kernel/`. O comando `kernel` sai da UEFI e passa o computador para ele: por enquanto só no QEMU, escrevendo na serial, com memória, timer e teclado próprios. `python3 testes/kernel.py` testa tudo.
+
 O iniciador para Windows é um programa separado, em [`iniciador/`](iniciador/); não faz parte do sistema.
 
 O comando `claude` precisa da ponte, outro programa separado para Windows, em [`ponte/`](ponte/). Sem ela, por exemplo com boot direto pelo pendrive, o resto do sistema funciona normalmente.

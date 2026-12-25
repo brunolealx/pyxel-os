@@ -2,12 +2,15 @@
 #![no_std]
 #![no_main]
 
+extern crate alloc;
+
 use core::ffi::c_void;
 use core::panic::PanicInfo;
 
 mod arquivo;
 mod claude;
 mod fonte;
+mod kernel;
 mod sha;
 mod tcp;
 mod tela;
@@ -46,7 +49,8 @@ struct Guid { a: u32, b: u16, c: u16, d: [u8; 8] }
 struct BootServices {
     hdr: TableHeader,
     raise_tpl: usize, restore_tpl: usize,
-    allocate_pages: usize, free_pages: usize, get_memory_map: usize,
+    allocate_pages: usize, free_pages: usize,
+    get_memory_map: extern "efiapi" fn(*mut usize, *mut u8, *mut usize, *mut usize, *mut u32) -> Status,
     allocate_pool: usize, free_pool: usize,
     create_event: usize, set_timer: usize, wait_for_event: usize,
     signal_event: usize, close_event: usize, check_event: usize,
@@ -54,7 +58,8 @@ struct BootServices {
     handle_protocol: usize, reserved: usize, register_protocol_notify: usize,
     locate_handle: usize, locate_device_path: usize, install_configuration_table: usize,
     load_image: usize, start_image: usize, exit: usize, unload_image: usize,
-    exit_boot_services: usize, get_next_monotonic: usize,
+    exit_boot_services: extern "efiapi" fn(Handle, usize) -> Status,
+    get_next_monotonic: usize,
     stall: extern "efiapi" fn(usize) -> Status,
     set_watchdog: extern "efiapi" fn(usize, u64, usize, *const u16) -> Status,
     connect_controller: extern "efiapi" fn(Handle, *mut c_void, *mut c_void, u8) -> Status,
@@ -159,6 +164,7 @@ fn comando(st: &SystemTable, imagem: Handle, conversa: &mut claude::Conversa, li
         print_str(st, "    claude  - conversa com o Claude\r\n");
         print_str(st, "    rede    - testa a rede\r\n");
         print_str(st, "    tela    - troca entre janela e texto puro\r\n");
+        print_str(st, "    kernel  - sai da UEFI (teste, no QEMU)\r\n");
     } else if igual(linha, "sobre") {
         cor(st, CIANO);
         print_str(st, "  Pyxel OS v1.7 - feito do zero pelo Bruno\r\n");
@@ -174,6 +180,8 @@ fn comando(st: &SystemTable, imagem: Handle, conversa: &mut claude::Conversa, li
         print_str(st, "\r\n");
     } else if igual(linha, "claude") || linha.starts_with(b"claude ") {
         claude::comando(st, imagem, conversa, linha[6..].trim_ascii());
+    } else if igual(linha, "kernel") || linha.starts_with(b"kernel ") {
+        kernel::comando(st, imagem, linha[6..].trim_ascii());
     } else if contem(linha, "pyxel") || contem(linha, "oi") || contem(linha, "bom dia") || contem(linha, "boa tarde") || contem(linha, "boa noite") {
         cor(st, CIANO);
         if contem(linha, "bom dia") {
@@ -549,4 +557,8 @@ pub extern "efiapi" fn efi_main(imagem: Handle, st: *mut SystemTable) -> Status 
 }
 
 #[panic_handler]
-fn panic(_info: &PanicInfo) -> ! { loop {} }
+fn panic(info: &PanicInfo) -> ! {
+    kernel::serial::liga();
+    serial!("\n[panico] {info}\nPyxel parado.");
+    kernel::para()
+}
