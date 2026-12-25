@@ -46,15 +46,18 @@ class PC:
         self.monitor(f"screendump {pasta}/{nome}.png -f png")
 
     def espera_desligar(self, minutos, nome):
-        fim = time.time() + minutos * 60
+        inicio = time.time()
+        fim = inicio + minutos * 60
+        minuto = 0
         while self.p.poll() is None:
             if time.time() > fim:
                 self.foto(nome + "-parado")
                 self.p.kill()
                 raise SystemExit(f"FALHOU: {nome} não terminou em {minutos} minutos")
             time.sleep(5)
-            if int(fim - time.time()) % 60 < 5:
-                self.foto(nome)
+            if time.time() - inicio > minuto * 60:
+                self.foto(f"{nome}-{minuto:02}")
+                minuto += 1
 
 
 def roda(*c):
@@ -187,7 +190,7 @@ pc = PC("-drive", f"file={iso},media=cdrom,if=none,id=cd,readonly=on", "-device"
 for _ in range(12):  # Press any key to boot from CD
     pc.digita(" ")
     time.sleep(1)
-pc.espera_desligar(25, "1-windows")
+pc.espera_desligar(int(os.environ.get("MINUTOS", 40)), "1-windows")
 antes = particoes()
 print(*antes, sep="\n")
 

@@ -61,10 +61,17 @@ jobs:
         with: { path: /mnt/w/windows.iso, key: windows-avaliacao-26200 }
       - name: Os dois sistemas em um PC virtual
         run: |
-          sudo python3 -u linux/preparar-ssd/testar-dual.py /mnt/w/pc /mnt/w/windows.iso \
+          sudo MINUTOS=8 python3 -u linux/preparar-ssd/testar-dual.py /mnt/w/pc /mnt/w/windows.iso \
             linux/preparar-ssd/target/x86_64-pc-windows-gnu/release/pyxel-espaco.exe /mnt/w/pendrive.img
       - if: always()
         run: mkdir fotos; sudo cp /mnt/w/pc/*.png fotos/ || true; sudo chown -R "$USER" fotos
+      - name: Fotos no log (cada linha e um JPEG em base64)
+        if: always()
+        run: |
+          sudo apt-get install -yq imagemagick >/dev/null
+          for f in $(ls fotos/*.png | tail -40); do
+            echo "FOTO $(basename $f .png) $(convert $f -resize 640x -quality 45 jpg:- | base64 -w0)"
+          done
       - if: always()
         uses: actions/upload-artifact@v4
         with: { name: fotos, path: fotos, retention-days: 3 }
