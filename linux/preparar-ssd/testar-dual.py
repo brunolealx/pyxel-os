@@ -2,13 +2,16 @@
 """Testa o caminho inteiro em um PC virtual (UEFI com Secure Boot, SSD NVMe):
 instala o Windows, separa o espaco, instala o Pyxel pelo pendrive e liga os dois.
 
-Uso: testar-dual.py PASTA windows.iso pyxel-espaco-teste.exe pendrive.img
+Uso: testar-dual.py windows PASTA windows.iso
+     testar-dual.py pyxel PASTA pyxel-espaco-teste.exe pendrive.img
+O primeiro instala o Windows e deixa ssd.img e vars.fd na pasta, para reaproveitar.
 Precisa de: qemu-system-x86 ovmf genisoimage gdisk ntfs-3g, /dev/kvm e root.
 """
 import hashlib, os, shutil, socket, subprocess, sys, time
 from pathlib import Path
 
-pasta, iso, exe, pendrive = (Path(a).resolve() for a in sys.argv[1:5])
+etapa = sys.argv[1]
+pasta = Path(sys.argv[2]).resolve()
 pasta.mkdir(parents=True, exist_ok=True)
 SSD, VARS, MON = pasta / "ssd.img", pasta / "vars.fd", pasta / "mon"
 TECLAS = {" ": "spc", "\n": "ret"}
@@ -20,7 +23,7 @@ class PC:
     def __init__(self, *extra):
         MON.unlink(missing_ok=True)
         self.p = subprocess.Popen([
-            "qemu-system-x86_64", "-accel", "kvm", "-cpu", "host", "-smp", "4", "-m", "6144",
+            "qemu-system-x86_64", "-accel", "kvm", "-cpu", "host,hv-relaxed,hv-vapic,hv-spinlocks=0x1fff,hv-time,hv-vpindex,hv-synic,hv-stimer", "-smp", "4", "-m", "6144",
             "-machine", "q35,smm=on", "-global", "driver=cfi.pflash01,property=secure,value=on",
             "-drive", "if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.ms.fd",
             "-drive", f"if=pflash,format=raw,file={VARS}",
@@ -136,8 +139,19 @@ RESPOSTAS = f"""<?xml version="1.0" encoding="utf-8"?>
    <UserData><AcceptEula>true</AcceptEula></UserData>
   </component>
  </settings>
+ <settings pass="specialize">
+  <component name="Microsoft-Windows-Deployment" {NS}>
+   <RunSynchronous><RunSynchronousCommand wcm:action="add"><Order>1</Order>
+    <Path>reg add HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\OOBE /v BypassNRO /t REG_DWORD /d 1 /f</Path>
+   </RunSynchronousCommand></RunSynchronous>
+  </component>
+ </settings>
  <settings pass="oobeSystem">
+  <component name="Microsoft-Windows-International-Core" {NS}>
+   <InputLocale>en-US</InputLocale><SystemLocale>en-US</SystemLocale><UILanguage>en-US</UILanguage><UserLocale>en-US</UserLocale>
+  </component>
   <component name="Microsoft-Windows-Shell-Setup" {NS}>
+   <TimeZone>E. South America Standard Time</TimeZone>
    <OOBE><HideEULAPage>true</HideEULAPage><HideOnlineAccountScreens>true</HideOnlineAccountScreens><HideWirelessSetupInOOBE>true</HideWirelessSetupInOOBE><ProtectYourPC>3</ProtectYourPC></OOBE>
    <UserAccounts><LocalAccounts><LocalAccount wcm:action="add"><Name>teste</Name><Group>Administrators</Group><Password><Value>teste</Value><PlainText>true</PlainText></Password></LocalAccount></LocalAccounts></UserAccounts>
    <AutoLogon><Enabled>true</Enabled><Username>teste</Username><Password><Value>teste</Value><PlainText>true</PlainText></Password><LogonCount>1</LogonCount></AutoLogon>
@@ -151,19 +165,19 @@ RESPOSTAS = f"""<?xml version="1.0" encoding="utf-8"?>
 PRIMEIRA = r"""
 
 New-Item -ItemType Directory C:\teste -Force | Out-Null
-Copy-Item "$PSScriptRoot\*" C:\teste
 $b = New-Object byte[] 32MB
 1..10 | % { (New-Object Random $_).NextBytes($b); [IO.File]::WriteAllBytes("C:\teste\arquivo$_", $b) }
 Get-FileHash C:\teste\arquivo* | % { $_.Hash } | Set-Content C:\teste\somas.txt
-# Uma instalacao nova costuma pedir para reiniciar: a tarefa roda na proxima ligada
-schtasks /create /tn teste /sc onstart /ru SYSTEM /rl highest /tr "powershell -ExecutionPolicy Bypass -File C:\teste\ligada.ps1"
+# A cada ligada, roda o ligada.ps1 do CD
+'foreach ($d in [IO.DriveInfo]::GetDrives()) { $f = $d.Name + "ligada.ps1"; if (Test-Path $f) { & $f } }' | Set-Content C:\teste\tarefa.ps1
+schtasks /create /tn teste /sc onstart /ru SYSTEM /rl highest /tr "powershell -ExecutionPolicy Bypass -File C:\teste\tarefa.ps1"
 shutdown /s /t 5
 """
 
 LIGADA = r"""
 Start-Sleep 45
 if (-not (Test-Path C:\teste\espaco.txt)) {
-    & C:\teste\espaco.exe 2>&1 | Out-File C:\teste\espaco.txt -Encoding utf8
+    & "$PSScriptRoot\espaco.exe" 2>&1 | Out-File C:\teste\espaco.txt -Encoding utf8
 } else {
     $somas = (Get-FileHash C:\teste\arquivo* | % { $_.Hash }) -join ","
     $iguais = $somas -eq ((Get-Content C:\teste\somas.txt) -join ",")
@@ -172,31 +186,38 @@ if (-not (Test-Path C:\teste\espaco.txt)) {
 shutdown /s /t 5
 """
 
-# ---- 1. Windows
-extras = pasta / "extras"
-extras.mkdir(exist_ok=True)
-(extras / "autounattend.xml").write_text(RESPOSTAS)
-(extras / "primeira.ps1").write_text(PRIMEIRA)
-(extras / "ligada.ps1").write_text(LIGADA)
-shutil.copy(exe, extras / "espaco.exe")
-roda("genisoimage", "-quiet", "-J", "-r", "-o", pasta / "extras.iso", extras)
-SSD.unlink(missing_ok=True)
-roda("truncate", "-s", "120G", SSD)
-shutil.copy("/usr/share/OVMF/OVMF_VARS_4M.ms.fd", VARS)
+def cd(nome, **arquivos):
+    d = pasta / nome
+    d.mkdir(exist_ok=True)
+    for n, conteudo in arquivos.items():
+        (d / n.replace("_", ".")).write_bytes(conteudo if isinstance(conteudo, bytes) else conteudo.encode())
+    roda("genisoimage", "-quiet", "-J", "-r", "-o", pasta / f"{nome}.iso", d)
+    return ["-drive", f"file={pasta}/{nome}.iso,media=cdrom,if=none,id={nome},readonly=on", "-device", f"ide-cd,bus=ide.1,drive={nome}"]
 
-print("Instalando o Windows...", flush=True)
-pc = PC("-drive", f"file={iso},media=cdrom,if=none,id=cd,readonly=on", "-device", "ide-cd,bus=ide.0,drive=cd,bootindex=1",
-        "-drive", f"file={pasta}/extras.iso,media=cdrom,if=none,id=cd2,readonly=on", "-device", "ide-cd,bus=ide.1,drive=cd2")
-for _ in range(12):  # Press any key to boot from CD
-    pc.digita(" ")
-    time.sleep(1)
-pc.espera_desligar(int(os.environ.get("MINUTOS", 40)), "1-windows")
+
+# ---- 1. Windows
+if etapa == "windows":
+    SSD.unlink(missing_ok=True)
+    roda("truncate", "-s", "120G", SSD)
+    shutil.copy("/usr/share/OVMF/OVMF_VARS_4M.ms.fd", VARS)
+    print("Instalando o Windows...", flush=True)
+    pc = PC("-drive", f"file={Path(sys.argv[3]).resolve()},media=cdrom,if=none,id=cd,readonly=on",
+            "-device", "ide-cd,bus=ide.0,drive=cd,bootindex=1",
+            *cd("respostas", autounattend_xml=RESPOSTAS, primeira_ps1=PRIMEIRA))
+    for _ in range(12):  # Press any key to boot from CD
+        pc.digita(" ")
+        time.sleep(1)
+    pc.espera_desligar(60, "1-windows")
+    print(*particoes(), sep="\n")
+    raise SystemExit
+
+exe, pendrive = (Path(a).resolve() for a in sys.argv[3:5])
 antes = particoes()
-print(*antes, sep="\n")
+CD = cd("extras", ligada_ps1=LIGADA, espaco_exe=exe.read_bytes())
 
 # ---- 2. O programa, dentro do Windows
 print("Separando o espaço...", flush=True)
-PC().espera_desligar(20, "2-espaco")
+PC(*CD).espera_desligar(20, "2-espaco")
 windows = max(particoes(), key=lambda p: p[1] - p[0])
 print(le_do_windows(windows, "teste/espaco.txt")[0], flush=True)
 separado = particoes()
@@ -211,7 +232,7 @@ afirmar([p[0::3] for p in do_windows] == [p[0::3] for p in antes], "as outras pa
 
 # ---- 3. O Windows liga depois de encolher
 print("Ligando o Windows...", flush=True)
-PC().espera_desligar(20, "3-windows-encolhido")
+PC(*CD).espera_desligar(20, "3-windows-encolhido")
 ligou = le_do_windows(windows, "teste/ligou.txt")[0].split("\n")[:-1]
 print(ligou)
 afirmar(ligou == ["arquivos=True exame=NoErrorsFound boot=True"], "o Windows liga, com os arquivos iguais")
@@ -246,7 +267,7 @@ afirmar([soma(p[0], p[1]) for p in do_windows] == somas, "ligar o Pyxel não mud
 
 # ---- 6. O Windows, escolhido no menu do Pyxel
 print("Ligando o Windows pelo menu...", flush=True)
-pc = PC()
+pc = PC(*CD)
 time.sleep(6)
 pc.foto("7-menu")
 pc.monitor("sendkey down", "sendkey ret")

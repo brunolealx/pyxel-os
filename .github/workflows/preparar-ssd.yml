@@ -43,28 +43,33 @@ jobs:
           sudo env "PATH=$PATH" "HOME=$HOME" TMPDIR=/mnt/w linux/construir.sh /mnt/w/pyxel
           sudo qemu-img convert -O raw /mnt/w/pyxel/PyxelLinux-*.qcow2 /mnt/w/pendrive.img
           sudo rm -r /mnt/w/pyxel
-      - id: iso
+      # O Windows instalado fica guardado, porque so a instalacao leva uma meia hora
+      - id: pronto
         uses: actions/cache/restore@v4
-        with: { path: /mnt/w/windows.iso, key: windows-avaliacao-26200 }
+        with: { path: /mnt/w/windows.tar.zst, key: windows-instalado-26200-1 }
       - name: Baixar o Windows de avaliação
-        if: steps.iso.outputs.cache-hit != 'true'
+        if: steps.pronto.outputs.cache-hit != 'true'
         run: |
-          base=https://software-static.download.prss.microsoft.com/dbazure
-          for u in \
-            $base/888969d5-f34g-4e03-ac9d-1f9786c66749/26200.6584.250915-1905.25h2_ge_release_svc_refresh_CLIENTENTERPRISEEVAL_OEMRET_x64FRE_en-us.iso \
-            $base/888969d5-f34g-4e03-ac9d-1f9786c66749/26100.1742.240906-0331.ge_release_svc_refresh_CLIENTENTERPRISEEVAL_OEMRET_x64FRE_en-us.iso \
-            $base/988969d5-f34g-4e03-ac9d-1f9786c66750/19045.2006.220908-0225.22h2_release_svc_refresh_CLIENTENTERPRISEEVAL_OEMRET_x64FRE_en-us.iso
-          do echo "$u"; curl -fsSL --retry 2 -o /mnt/w/windows.iso "$u" && break; done
-          ls -l /mnt/w/windows.iso
-      - if: steps.iso.outputs.cache-hit != 'true'
+          base=https://software-static.download.prss.microsoft.com/dbazure/888969d5-f34g-4e03-ac9d-1f9786c66749
+          curl -fsSL --retry 3 -o /mnt/w/windows.iso \
+            $base/26200.6584.250915-1905.25h2_ge_release_svc_refresh_CLIENTENTERPRISEEVAL_OEMRET_x64FRE_en-us.iso
+      - name: Instalar o Windows no PC virtual
+        if: steps.pronto.outputs.cache-hit != 'true'
+        run: |
+          sudo python3 -u linux/preparar-ssd/testar-dual.py windows /mnt/w/pc /mnt/w/windows.iso
+          rm /mnt/w/windows.iso
+          sudo tar -C /mnt/w/pc -Sc ssd.img vars.fd | zstd -q -T0 -3 -o /mnt/w/windows.tar.zst
+          ls -l /mnt/w/windows.tar.zst
+      - if: steps.pronto.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
-        with: { path: /mnt/w/windows.iso, key: windows-avaliacao-26200 }
-      - name: Os dois sistemas em um PC virtual
+        with: { path: /mnt/w/windows.tar.zst, key: windows-instalado-26200-1 }
+      - name: Os dois sistemas no PC virtual
         run: |
-          sudo MINUTOS=8 python3 -u linux/preparar-ssd/testar-dual.py /mnt/w/pc /mnt/w/windows.iso \
+          sudo mkdir -p /mnt/w/pc
+          sudo rm -f /mnt/w/pc/ssd.img
+          zstd -dc /mnt/w/windows.tar.zst | sudo tar -C /mnt/w/pc -xS
+          sudo python3 -u linux/preparar-ssd/testar-dual.py pyxel /mnt/w/pc \
             linux/preparar-ssd/target/x86_64-pc-windows-gnu/release/pyxel-espaco.exe /mnt/w/pendrive.img
-      - if: always()
-        run: mkdir fotos; sudo cp /mnt/w/pc/*.png fotos/ || true; sudo chown -R "$USER" fotos
       - name: Fotos no log (cada linha e um JPEG em base64)
         if: always()
         run: |
