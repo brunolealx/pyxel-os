@@ -1,9 +1,12 @@
-// Pyxel OS v0.3 - kernel em Rust, sem biblioteca (no_std), direto na UEFI
+// Pyxel OS - kernel em Rust, sem biblioteca (no_std), direto na UEFI
 #![no_std]
 #![no_main]
 
 use core::ffi::c_void;
 use core::panic::PanicInfo;
+
+mod fonte;
+mod tela;
 
 type Status = usize;
 type Handle = *mut c_void;
@@ -49,7 +52,7 @@ struct BootServices {
     load_image: usize, start_image: usize, exit: usize, unload_image: usize,
     exit_boot_services: usize, get_next_monotonic: usize,
     stall: extern "efiapi" fn(usize) -> Status,
-    set_watchdog: usize,
+    set_watchdog: extern "efiapi" fn(usize, u64, usize, *const u16) -> Status,
     connect_controller: extern "efiapi" fn(Handle, *mut c_void, *mut c_void, u8) -> Status,
     disconnect_controller: usize,
     open_protocol: usize, close_protocol: usize, open_protocol_information: usize,
@@ -76,11 +79,24 @@ const BRANCO: usize = 0x0F;
 const AMARELO: usize = 0x0E;
 
 fn cor(st: &SystemTable, c: usize) {
+    if tela::ativa() { tela::muda_cor(c); return; }
     unsafe { ((*st.con_out).set_attribute)(st.con_out, c); }
 }
 
 fn print(st: &SystemTable, s: &[u16]) {
+    if tela::ativa() { tela::escreve(s); return; }
     unsafe { ((*st.con_out).output_string)(st.con_out, s.as_ptr()); }
+}
+
+fn limpa_tela(st: &SystemTable) {
+    if tela::ativa() { tela::limpa(); return; }
+    unsafe { ((*st.con_out).clear_screen)(st.con_out); }
+}
+
+// Espera sem deixar o relogio da tela parar
+fn espera(st: &SystemTable, ms: usize) {
+    unsafe { ((*st.boot_services).stall)(ms * 1000); }
+    tela::passa_tempo(st, ms);
 }
 
 fn print_str(st: &SystemTable, s: &str) {
@@ -105,7 +121,7 @@ fn banner(st: &SystemTable) {
     cor(st, VERDE);
     print_str(st, "\r\n  ================================\r\n");
     cor(st, BRANCO);
-    print_str(st, "        PYXEL OS - v1.5\r\n");
+    print_str(st, "        PYXEL OS - v1.6\r\n");
     cor(st, CIANO);
     print_str(st, "   o sistema operacional do Bruno\r\n");
     cor(st, VERDE);
@@ -134,15 +150,15 @@ fn comando(st: &SystemTable, linha: &[u8]) -> bool {
         print_str(st, "    sair    - sai do Pyxel OS\r\n");
         print_str(st, "    pyxel X - fala com o Pyxel\r\n");
         print_str(st, "    rede    - testa a rede\r\n");
-        print_str(st, "    tela    - front grafico\r\n");
+        print_str(st, "    tela    - troca entre janela e texto puro\r\n");
     } else if igual(linha, "sobre") {
         cor(st, CIANO);
-        print_str(st, "  Pyxel OS v0.3 - feito do zero pelo Bruno\r\n");
+        print_str(st, "  Pyxel OS v1.6 - feito do zero pelo Bruno\r\n");
         print_str(st, "  Kernel em Rust, sem biblioteca, direto\r\n");
         print_str(st, "  na UEFI. Nasceu em 25/12/2026.\r\n");
         cor(st, BRANCO);
     } else if igual(linha, "limpar") {
-        unsafe { ((*st.con_out).clear_screen)(st.con_out); }
+        limpa_tela(st);
         banner(st);
     } else if linha.len() > 4 && igual(&linha[..4], "eco ") {
         print_str(st, "  ");
@@ -161,7 +177,7 @@ fn comando(st: &SystemTable, linha: &[u8]) -> bool {
         } else if contem(linha, "quem") {
             print_str(st, "  Pyxel: Sou o Pyxel, o assistente do Bruno,\r\n  agora dentro do Pyxel OS.\r\n");
         } else if contem(linha, "versao") {
-            print_str(st, "  Pyxel: Estamos na v1.5, Bruno.\r\n");
+            print_str(st, "  Pyxel: Estamos na v1.6, Bruno.\r\n");
         } else if contem(linha, "tchau") {
             print_str(st, "  Pyxel: Tchau, Bruno! Digita 'sair'\r\n  pra desligar.\r\n");
         } else if contem(linha, "obrigado") || contem(linha, "valeu") {
@@ -171,7 +187,14 @@ fn comando(st: &SystemTable, linha: &[u8]) -> bool {
         }
         cor(st, BRANCO);
     } else if igual(linha, "tela") {
-        tela_grafica(st);
+        if tela::ativa() {
+            tela::desliga();
+        } else if !tela::liga(st) {
+            print_str(st, "  Pyxel: Sem tela grafica aqui.\r\n");
+            return false;
+        }
+        limpa_tela(st);
+        banner(st);
     } else if igual(linha, "rede") {
         // EFI_TCP4_SERVICE_BINDING_PROTOCOL_GUID
         let guid = Guid { a: 0x00720665, b: 0x67EB, c: 0x4a99, d: [0xBA,0xF7,0xD3,0xC3,0x3A,0x1C,0x7C,0xC9] };
@@ -186,6 +209,7 @@ fn comando(st: &SystemTable, linha: &[u8]) -> bool {
                 let h = unsafe { *handles.add(i) };
                 (bs.connect_controller)(h, core::ptr::null_mut(), core::ptr::null_mut(), 1);
             }
+            tela::redesenha(st);
         }
         let status = (bs.locate_protocol)(&guid, core::ptr::null_mut(), &mut proto);
         // EFI_SIMPLE_NETWORK_PROTOCOL_GUID
@@ -370,7 +394,8 @@ fn envia(bs: &BootServices, snp: *mut Snp, pkt: &[u8]) -> bool {
 }
 
 // Envia e espera a resposta DHCP; reenvia a cada 2 segundos, 4 vezes
-fn conversa_dhcp(bs: &BootServices, snp: *mut Snp, mac: &[u8], oferta: Option<&Resposta>, vistos: &mut u32) -> Option<Resposta> {
+fn conversa_dhcp(st: &SystemTable, snp: *mut Snp, mac: &[u8], oferta: Option<&Resposta>, vistos: &mut u32) -> Option<Resposta> {
+    let bs = unsafe { &*st.boot_services };
     let s = unsafe { &*snp };
     let pkt = monta_dhcp(mac, oferta);
     let mut buf = [0u8; 1514];
@@ -380,7 +405,7 @@ fn conversa_dhcp(bs: &BootServices, snp: *mut Snp, mac: &[u8], oferta: Option<&R
             let mut tam = buf.len();
             let r = (s.receive)(snp, core::ptr::null_mut(), &mut tam, buf.as_mut_ptr(),
                 core::ptr::null_mut(), core::ptr::null_mut(), core::ptr::null_mut());
-            if r != 0 { (bs.stall)(1000); continue; }
+            if r != 0 { espera(st, 1); continue; }
             *vistos += 1;
             if let Some(resp) = le_dhcp(&buf[..tam.min(1514)], mac) {
                 let serve = match oferta {
@@ -396,7 +421,6 @@ fn conversa_dhcp(bs: &BootServices, snp: *mut Snp, mac: &[u8], oferta: Option<&R
 
 // DHCP completo: DISCOVER, OFFER, REQUEST, ACK
 fn rede_dhcp(st: &SystemTable, snp: *mut Snp) {
-    let bs = unsafe { &*st.boot_services };
     let s = unsafe { &*snp };
     let _ = (s.start)(snp);
     let _ = (s.initialize)(snp, 0, 0);
@@ -416,7 +440,7 @@ fn rede_dhcp(st: &SystemTable, snp: *mut Snp) {
     print_str(st, "\r\n  Pedindo IP pra rede (DHCP)...\r\n");
 
     let mut vistos: u32 = 0;
-    let oferta = match conversa_dhcp(bs, snp, mac, None, &mut vistos) {
+    let oferta = match conversa_dhcp(st, snp, mac, None, &mut vistos) {
         Some(r) => r,
         None => {
             print_str(st, "  Pyxel: Ninguem respondeu o DHCP ainda.\r\n  Pacotes vistos: ");
@@ -425,7 +449,7 @@ fn rede_dhcp(st: &SystemTable, snp: *mut Snp) {
             return;
         }
     };
-    match conversa_dhcp(bs, snp, mac, Some(&oferta), &mut vistos) {
+    match conversa_dhcp(st, snp, mac, Some(&oferta), &mut vistos) {
         Some(r) if r.tipo == DHCP_ACK => {
             print_ip(st, "  Pyxel: IP recebido: ", &r.ip);
             print_ip(st, "  Mascara: ", &r.mascara);
@@ -439,71 +463,14 @@ fn rede_dhcp(st: &SystemTable, snp: *mut Snp) {
 }
 
 
-// ===== Front grafico (GOP): desktop do Pyxel OS =====
-#[repr(C)]
-struct GopModeInfo { version: u32, largura: u32, altura: u32, formato: u32, mascara: [u32; 4], pixels_por_linha: u32 }
-#[repr(C)]
-struct GopMode { max_modo: u32, modo: u32, info: *mut GopModeInfo, tam_info: usize, base: u64, tamanho: usize }
-#[repr(C)]
-struct Gop {
-    query: usize, set_mode: usize,
-    blt: extern "efiapi" fn(*mut Gop, *mut u32, u32, usize, usize, usize, usize, usize, usize, usize) -> Status,
-    mode: *mut GopMode,
-}
-
-fn tela_grafica(st: &SystemTable) {
-    // EFI_GRAPHICS_OUTPUT_PROTOCOL_GUID
-    let guid = Guid { a: 0x9042A9DE, b: 0x23DC, c: 0x4A38, d: [0x96,0xFB,0x7A,0xDE,0xD0,0x80,0x51,0x6A] };
-    let mut proto: *mut c_void = core::ptr::null_mut();
-    let bs = unsafe { &*st.boot_services };
-    if (bs.locate_protocol)(&guid, core::ptr::null_mut(), &mut proto) != 0 || proto.is_null() {
-        print_str(st, "  Pyxel: Sem tela grafica aqui.\r\n");
-        return;
-    }
-    let gop = proto as *mut Gop;
-    let (larg, alt, ppl, base) = unsafe {
-        let m = &*(*gop).mode;
-        let i = &*m.info;
-        (i.largura as usize, i.altura as usize, i.pixels_por_linha as usize, m.base as *mut u32)
-    };
-    let px = |x: usize, y: usize, cor: u32| {
-        if x < larg && y < alt { unsafe { *base.add(y * ppl + x) = cor; } }
-    };
-    // fundo degrade roxo -> azul
-    for y in 0..alt {
-        let t = (y * 255 / alt.max(1)) as u32;
-        let cor = ((40 + t / 3) << 16) | ((10 + t / 6) << 8) | (90 + t / 2);
-        for x in 0..larg { px(x, y, cor); }
-    }
-    // janela central branca arredondada (simples)
-    let (jx, jy, jw, jh) = (larg / 4, alt / 4, larg / 2, alt / 2);
-    for y in jy..jy + jh { for x in jx..jx + jw { px(x, y, 0x00F5F7FA); } }
-    for y in jy..jy + 36 { for x in jx..jx + jw { px(x, y, 0x002563EB); } }
-    // robozinho Pyxel: cabeca, olhos, antena
-    let (cx, cy) = (larg / 2, alt / 2);
-    for y in cy - 60..cy + 40 { for x in cx - 70..cx + 70 { px(x, y, 0x001E293B); } }
-    for y in cy - 25..cy + 5 { for x in cx - 45..cx - 15 { px(x, y, 0x0000E5FF); } }
-    for y in cy - 25..cy + 5 { for x in cx + 15..cx + 45 { px(x, y, 0x0000E5FF); } }
-    for y in cy - 95..cy - 60 { for x in cx - 3..cx + 3 { px(x, y, 0x001E293B); } }
-    for y in cy - 110..cy - 95 { for x in cx - 10..cx + 10 { px(x, y, 0x00FFCC00); } }
-    // barra inferior
-    for y in alt - 48..alt { for x in 0..larg { px(x, y, 0x00111827); } }
-    for y in alt - 38..alt - 10 { for x in 16..44 { px(x, y, 0x002563EB); } }
-    print_str(st, "\r\n  Pyxel OS grafico. Aperta Enter pra voltar.\r\n");
-    // espera Enter
-    let entrada = unsafe { &mut *st.con_in };
-    loop {
-        let mut tecla = InputKey { scan_code: 0, unicode_char: 0 };
-        if (entrada.read_key_stroke)(st.con_in, &mut tecla) == 0 && tecla.unicode_char == 13 { break; }
-    }
-    (unsafe { &mut *st.con_out }.clear_screen)(st.con_out);
-    banner(st);
-}
-
 #[no_mangle]
 pub extern "efiapi" fn efi_main(_image: Handle, st: *mut SystemTable) -> Status {
     let st = unsafe { &*st };
-    unsafe { ((*st.con_out).clear_screen)(st.con_out); }
+    // A UEFI reinicia o computador 5 minutos depois do boot se ninguem desligar isto
+    unsafe { ((*st.boot_services).set_watchdog)(0, 0, 0, core::ptr::null()); }
+    // Sem tela grafica, o sistema segue em texto puro
+    tela::liga(st);
+    limpa_tela(st);
     banner(st);
     prompt(st);
     let mut linha = [0u8; 64];
@@ -511,7 +478,7 @@ pub extern "efiapi" fn efi_main(_image: Handle, st: *mut SystemTable) -> Status 
     loop {
         let mut key = InputKey { scan_code: 0, unicode_char: 0 };
         let status = unsafe { ((*st.con_in).read_key_stroke)(st.con_in, &mut key) };
-        if status != 0 { continue; }
+        if status != 0 { espera(st, 10); continue; }
         match key.unicode_char {
             27 => break,
             13 => {
@@ -536,6 +503,10 @@ pub extern "efiapi" fn efi_main(_image: Handle, st: *mut SystemTable) -> Status 
                 }
             }
         }
+    }
+    if tela::ativa() {
+        tela::desliga();
+        limpa_tela(st);
     }
     cor(st, CIANO);
     print_str(st, "\r\n  Tchau, Bruno! Pyxel OS desligando...\r\n");
