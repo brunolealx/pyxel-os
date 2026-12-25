@@ -214,11 +214,8 @@ impl Disco {
     pub fn abrir(&self) -> Result<Aberto, String> {
         let mut travas = Vec::new();
         for v in &self.volumes {
-            let f = OpenOptions::new().access_mode(GENERIC_READ | GENERIC_WRITE).share_mode(3)
-                .open(v.trim_end_matches('\\')).map_err(|e| format!("Não consegui abrir o pendrive.\n\n{e}"))?;
-            travar(&f).map_err(|e| format!(
-                "Outro programa está usando o pendrive.\n\nFeche as janelas e os programas que estão nele e tente de novo.\n\n{e}"))?;
-            travas.push(f);
+            travas.push(travar(v.trim_end_matches('\\')).map_err(|e| format!(
+                "Outro programa está usando o pendrive.\n\nFeche as janelas e os programas que estão nele e tente de novo.\n\n{e}"))?);
         }
         let arquivo = OpenOptions::new().read(true).write(true).share_mode(3)
             .custom_flags(FILE_FLAG_NO_BUFFERING | FILE_FLAG_WRITE_THROUGH)
@@ -233,21 +230,28 @@ impl Disco {
     }
 }
 
-fn travar(f: &File) -> io::Result<()> {
-    let mut erro = None;
-    for tentativa in 0..40 {
-        match comando(f, FSCTL_LOCK_VOLUME, &[], &mut []) {
-            Ok(_) => return comando(f, FSCTL_DISMOUNT_VOLUME, &[], &mut []).map(|_| ()),
-            Err(e) => erro = Some(e),
+/// Tira o volume do ar e segura ele: ninguem mais usa enquanto o arquivo devolvido existir.
+fn travar(volume: &str) -> io::Result<File> {
+    let mut tentativa = 0;
+    loop {
+        let f = OpenOptions::new().access_mode(GENERIC_READ | GENERIC_WRITE).share_mode(3).open(volume)?;
+        match comando(&f, FSCTL_LOCK_VOLUME, &[], &mut []) {
+            Ok(_) => {
+                comando(&f, FSCTL_DISMOUNT_VOLUME, &[], &mut [])?;
+                return Ok(f);
+            }
+            Err(e) if tentativa == 40 => return Err(e),
+            Err(_) => {}
         }
-        // Um antivirus pode segurar arquivos do pendrive; desmontar solta eles.
-        if tentativa >= 20 {
-            let _ = comando(f, FSCTL_DISMOUNT_VOLUME, &[], &mut []);
+        tentativa += 1;
+        // Um antivirus pode segurar arquivos do pendrive; desmontar solta eles. Depois
+        // disso o arquivo aberto nao vale mais, e a trava precisa de um novo.
+        if tentativa > 12 {
+            let _ = comando(&f, FSCTL_DISMOUNT_VOLUME, &[], &mut []);
         } else {
             sleep(Duration::from_millis(250));
         }
     }
-    Err(erro.unwrap())
 }
 
 impl Aberto {
