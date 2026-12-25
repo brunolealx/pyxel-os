@@ -84,6 +84,11 @@ fn tela() -> &'static mut Tela { unsafe { &mut *addr_of_mut!(TELA) } }
 
 pub fn ativa() -> bool { tela().ativa }
 pub fn desliga() { tela().ativa = false; }
+// (colunas, linhas) de texto; sem tela grafica, o padrao da UEFI
+pub fn tamanho() -> (usize, usize) {
+    let t = tela();
+    if t.ativa { (t.colunas, t.linhas) } else { (80, 25) }
+}
 pub fn muda_cor(c: usize) { tela().cor = c as u8; }
 
 // Liga a tela grafica. Devolve false se o computador nao tiver uma que sirva.

@@ -5,7 +5,11 @@
 use core::ffi::c_void;
 use core::panic::PanicInfo;
 
+mod arquivo;
+mod claude;
 mod fonte;
+mod sha;
+mod tcp;
 mod tela;
 
 type Status = usize;
@@ -55,7 +59,8 @@ struct BootServices {
     set_watchdog: extern "efiapi" fn(usize, u64, usize, *const u16) -> Status,
     connect_controller: extern "efiapi" fn(Handle, *mut c_void, *mut c_void, u8) -> Status,
     disconnect_controller: usize,
-    open_protocol: usize, close_protocol: usize, open_protocol_information: usize,
+    open_protocol: extern "efiapi" fn(Handle, *const Guid, *mut *mut c_void, Handle, Handle, u32) -> Status,
+    close_protocol: usize, open_protocol_information: usize,
     protocols_per_handle: usize,
     locate_handle_buffer: extern "efiapi" fn(usize, *const Guid, *mut c_void, *mut usize, *mut *mut Handle) -> Status,
     locate_protocol: extern "efiapi" fn(*const Guid, *mut c_void, *mut *mut c_void) -> Status,
@@ -77,6 +82,9 @@ const VERDE: usize = 0x0A;
 const CIANO: usize = 0x0B;
 const BRANCO: usize = 0x0F;
 const AMARELO: usize = 0x0E;
+
+const ESC: u16 = 27;
+const LINHA_MAX: usize = 512;
 
 fn cor(st: &SystemTable, c: usize) {
     if tela::ativa() { tela::muda_cor(c); return; }
@@ -100,12 +108,11 @@ fn espera(st: &SystemTable, ms: usize) {
 }
 
 fn print_str(st: &SystemTable, s: &str) {
-    let mut buf = [0u16; 160];
-    for (i, b) in s.bytes().enumerate() {
-        if i >= 159 { break; }
-        buf[i] = b as u16;
+    for parte in s.as_bytes().chunks(159) {
+        let mut buf = [0u16; 160];
+        for (i, b) in parte.iter().enumerate() { buf[i] = *b as u16; }
+        print(st, &buf);
     }
-    print(st, &buf);
 }
 
 fn igual(a: &[u8], b: &str) -> bool {
@@ -121,13 +128,13 @@ fn banner(st: &SystemTable) {
     cor(st, VERDE);
     print_str(st, "\r\n  ================================\r\n");
     cor(st, BRANCO);
-    print_str(st, "        PYXEL OS - v1.6\r\n");
+    print_str(st, "        PYXEL OS - v1.7\r\n");
     cor(st, CIANO);
     print_str(st, "   o sistema operacional do Bruno\r\n");
     cor(st, VERDE);
     print_str(st, "  ================================\r\n\r\n");
     cor(st, BRANCO);
-    print_str(st, "  Digite 'ajuda', ou fale comigo: pyxel oi\r\n\r\n");
+    print_str(st, "  Digite 'ajuda', ou 'claude' para conversar\r\n\r\n");
 }
 
 fn prompt(st: &SystemTable) {
@@ -137,7 +144,7 @@ fn prompt(st: &SystemTable) {
 }
 
 // Retorna true se deve sair
-fn comando(st: &SystemTable, linha: &[u8]) -> bool {
+fn comando(st: &SystemTable, imagem: Handle, conversa: &mut claude::Conversa, linha: &[u8]) -> bool {
     if linha.is_empty() { return false; }
     if igual(linha, "ajuda") {
         cor(st, AMARELO);
@@ -149,11 +156,12 @@ fn comando(st: &SystemTable, linha: &[u8]) -> bool {
         print_str(st, "    eco X   - repete o texto X\r\n");
         print_str(st, "    sair    - sai do Pyxel OS\r\n");
         print_str(st, "    pyxel X - fala com o Pyxel\r\n");
+        print_str(st, "    claude  - conversa com o Claude\r\n");
         print_str(st, "    rede    - testa a rede\r\n");
         print_str(st, "    tela    - troca entre janela e texto puro\r\n");
     } else if igual(linha, "sobre") {
         cor(st, CIANO);
-        print_str(st, "  Pyxel OS v1.6 - feito do zero pelo Bruno\r\n");
+        print_str(st, "  Pyxel OS v1.7 - feito do zero pelo Bruno\r\n");
         print_str(st, "  Kernel em Rust, sem biblioteca, direto\r\n");
         print_str(st, "  na UEFI. Nasceu em 25/12/2026.\r\n");
         cor(st, BRANCO);
@@ -164,6 +172,8 @@ fn comando(st: &SystemTable, linha: &[u8]) -> bool {
         print_str(st, "  ");
         for b in &linha[4..] { let buf = [*b as u16, 0]; print(st, &buf); }
         print_str(st, "\r\n");
+    } else if igual(linha, "claude") || linha.starts_with(b"claude ") {
+        claude::comando(st, imagem, conversa, linha[6..].trim_ascii());
     } else if contem(linha, "pyxel") || contem(linha, "oi") || contem(linha, "bom dia") || contem(linha, "boa tarde") || contem(linha, "boa noite") {
         cor(st, CIANO);
         if contem(linha, "bom dia") {
@@ -173,17 +183,17 @@ fn comando(st: &SystemTable, linha: &[u8]) -> bool {
         } else if contem(linha, "boa noite") {
             print_str(st, "  Pyxel: Boa noite, Bruno! Descansa,\r\n  eu guardo o sistema.\r\n");
         } else if contem(linha, "oi") || contem(linha, "ola") {
-            print_str(st, "  Pyxel: Oi, Bruno! Ja moro aqui dentro,\r\n  mesmo que por enquanto so com respostas\r\n  prontas. Rede e o proximo passo.\r\n");
+            print_str(st, "  Pyxel: Oi, Bruno! Eu so sei respostas\r\n  prontas. Para conversar de verdade,\r\n  digite: claude\r\n");
         } else if contem(linha, "quem") {
             print_str(st, "  Pyxel: Sou o Pyxel, o assistente do Bruno,\r\n  agora dentro do Pyxel OS.\r\n");
         } else if contem(linha, "versao") {
-            print_str(st, "  Pyxel: Estamos na v1.6, Bruno.\r\n");
+            print_str(st, "  Pyxel: Estamos na v1.7, Bruno.\r\n");
         } else if contem(linha, "tchau") {
             print_str(st, "  Pyxel: Tchau, Bruno! Digita 'sair'\r\n  pra desligar.\r\n");
         } else if contem(linha, "obrigado") || contem(linha, "valeu") {
             print_str(st, "  Pyxel: Imagina, Bruno. Tamo junto.\r\n");
         } else {
-            print_str(st, "  Pyxel: Ainda nao entendo isso, Bruno.\r\n  Minha rede ainda nao chegou.\r\n");
+            print_str(st, "  Pyxel: Isso eu nao sei, Bruno.\r\n  Pergunta pro Claude: digite claude\r\n");
         }
         cor(st, BRANCO);
     } else if igual(linha, "tela") {
@@ -196,35 +206,7 @@ fn comando(st: &SystemTable, linha: &[u8]) -> bool {
         limpa_tela(st);
         banner(st);
     } else if igual(linha, "rede") {
-        // EFI_TCP4_SERVICE_BINDING_PROTOCOL_GUID
-        let guid = Guid { a: 0x00720665, b: 0x67EB, c: 0x4a99, d: [0xBA,0xF7,0xD3,0xC3,0x3A,0x1C,0x7C,0xC9] };
-        let mut proto: *mut c_void = core::ptr::null_mut();
-        let bs = unsafe { &*st.boot_services };
-        // Acorda todos os drivers (inclusive o de rede)
-        let mut qtd: usize = 0;
-        let mut handles: *mut Handle = core::ptr::null_mut();
-        (bs.locate_handle_buffer)(0, core::ptr::null(), core::ptr::null_mut(), &mut qtd, &mut handles);
-        if !handles.is_null() {
-            for i in 0..qtd {
-                let h = unsafe { *handles.add(i) };
-                (bs.connect_controller)(h, core::ptr::null_mut(), core::ptr::null_mut(), 1);
-            }
-            tela::redesenha(st);
-        }
-        let status = (bs.locate_protocol)(&guid, core::ptr::null_mut(), &mut proto);
-        // EFI_SIMPLE_NETWORK_PROTOCOL_GUID
-        let snp_guid = Guid { a: 0xA19832B9, b: 0xAC25, c: 0x11D3, d: [0x9A,0x2D,0x00,0x90,0x27,0x3F,0xC1,0x4D] };
-        let mut snp: *mut c_void = core::ptr::null_mut();
-        let snp_status = (bs.locate_protocol)(&snp_guid, core::ptr::null_mut(), &mut snp);
-        cor(st, CIANO);
-        if snp_status == 0 && !snp.is_null() {
-            rede_dhcp(st, snp as *mut Snp);
-        } else if status == 0 && !proto.is_null() {
-            print_str(st, "  Pyxel: Rede encontrada! Protocolo TCP4\r\n  da UEFI respondeu. Proximo passo:\r\n  conectar e conversar de verdade.\r\n");
-        } else {
-            print_str(st, "  Pyxel: Sem rede por aqui ainda, Bruno.\r\n  A placa nao respondeu na UEFI.\r\n");
-        }
-        cor(st, BRANCO);
+        liga_rede(st, imagem, true);
     } else if igual(linha, "sair") {
         return true;
     } else {
@@ -419,25 +401,73 @@ fn conversa_dhcp(st: &SystemTable, snp: *mut Snp, mac: &[u8], oferta: Option<&Re
     None
 }
 
+// Acorda a placa de rede e pega um IP. `detalhes` mostra tudo que recebeu.
+fn liga_rede(st: &SystemTable, imagem: Handle, detalhes: bool) -> Option<tcp::Rede> {
+    let snp = acha_placa(st, imagem);
+    cor(st, CIANO);
+    let rede = if snp.is_null() {
+        print_str(st, "  Pyxel: Sem rede por aqui ainda, Bruno.\r\n  A placa nao respondeu na UEFI.\r\n");
+        None
+    } else {
+        rede_dhcp(st, snp, detalhes)
+    };
+    cor(st, BRANCO);
+    rede
+}
+
+// Procura uma placa com cabo ligado; sem nenhuma, fica com a primeira
+fn acha_placa(st: &SystemTable, imagem: Handle) -> *mut Snp {
+    const POR_PROTOCOLO: usize = 2;
+    let bs = unsafe { &*st.boot_services };
+    // Acorda todos os drivers (inclusive o de rede)
+    let mut qtd: usize = 0;
+    let mut handles: *mut Handle = core::ptr::null_mut();
+    (bs.locate_handle_buffer)(0, core::ptr::null(), core::ptr::null_mut(), &mut qtd, &mut handles);
+    if !handles.is_null() {
+        for i in 0..qtd {
+            let h = unsafe { *handles.add(i) };
+            (bs.connect_controller)(h, core::ptr::null_mut(), core::ptr::null_mut(), 1);
+        }
+        tela::redesenha(st);
+    }
+    // EFI_SIMPLE_NETWORK_PROTOCOL_GUID
+    let guid = Guid { a: 0xA19832B9, b: 0xAC25, c: 0x11D3, d: [0x9A,0x2D,0x00,0x90,0x27,0x3F,0xC1,0x4D] };
+    let mut qtd: usize = 0;
+    let mut placas: *mut Handle = core::ptr::null_mut();
+    (bs.locate_handle_buffer)(POR_PROTOCOLO, &guid, core::ptr::null_mut(), &mut qtd, &mut placas);
+    let mut primeira: *mut Snp = core::ptr::null_mut();
+    if placas.is_null() { return primeira; }
+    for i in 0..qtd {
+        let snp = tcp::reserva(st, imagem, unsafe { *placas.add(i) }, &guid);
+        if snp.is_null() { continue; }
+        let s = unsafe { &*snp };
+        let _ = (s.start)(snp);
+        let _ = (s.initialize)(snp, 0, 0);
+        let m = unsafe { &*s.mode };
+        if m.media_present_supported == 0 || m.media_present != 0 { return snp; }
+        if primeira.is_null() { primeira = snp; }
+    }
+    primeira
+}
+
 // DHCP completo: DISCOVER, OFFER, REQUEST, ACK
-fn rede_dhcp(st: &SystemTable, snp: *mut Snp) {
+fn rede_dhcp(st: &SystemTable, snp: *mut Snp, detalhes: bool) -> Option<tcp::Rede> {
     let s = unsafe { &*snp };
-    let _ = (s.start)(snp);
-    let _ = (s.initialize)(snp, 0, 0);
     // unicast + broadcast, so o que a placa suporta
     let filtros = 0x05 & unsafe { (*s.mode).receive_filter_mask };
     let _ = (s.receive_filters)(snp, filtros, 0, 0, 0, core::ptr::null());
     let endereco = unsafe { (*s.mode).current_address };
     let mac = &endereco[..6];
-    cor(st, CIANO);
-    print_str(st, "  Pyxel: Placa ");
-    for i in 0..6 {
-        let hex = b"0123456789ABCDEF";
-        let b = [hex[(mac[i] >> 4) as usize] as u16, hex[(mac[i] & 15) as usize] as u16, 0];
-        print(st, &b);
-        if i < 5 { print_str(st, ":"); }
+    if detalhes {
+        print_str(st, "  Pyxel: Placa ");
+        for i in 0..6 {
+            let hex = b"0123456789ABCDEF";
+            let b = [hex[(mac[i] >> 4) as usize] as u16, hex[(mac[i] & 15) as usize] as u16, 0];
+            print(st, &b);
+            if i < 5 { print_str(st, ":"); }
+        }
+        print_str(st, "\r\n  Pedindo IP pra rede (DHCP)...\r\n");
     }
-    print_str(st, "\r\n  Pedindo IP pra rede (DHCP)...\r\n");
 
     let mut vistos: u32 = 0;
     let oferta = match conversa_dhcp(st, snp, mac, None, &mut vistos) {
@@ -446,25 +476,55 @@ fn rede_dhcp(st: &SystemTable, snp: *mut Snp) {
             print_str(st, "  Pyxel: Ninguem respondeu o DHCP ainda.\r\n  Pacotes vistos: ");
             print_num(st, vistos);
             print_str(st, "\r\n");
-            return;
+            return None;
         }
     };
     match conversa_dhcp(st, snp, mac, Some(&oferta), &mut vistos) {
         Some(r) if r.tipo == DHCP_ACK => {
-            print_ip(st, "  Pyxel: IP recebido: ", &r.ip);
-            print_ip(st, "  Mascara: ", &r.mascara);
-            print_ip(st, "  Gateway: ", &r.gateway);
-            print_ip(st, "  DNS:     ", &r.dns);
-            print_str(st, "  Estamos na rede, Bruno!\r\n");
+            if detalhes {
+                print_ip(st, "  Pyxel: IP recebido: ", &r.ip);
+                print_ip(st, "  Mascara: ", &r.mascara);
+                print_ip(st, "  Gateway: ", &r.gateway);
+                print_ip(st, "  DNS:     ", &r.dns);
+                print_str(st, "  Estamos na rede, Bruno!\r\n");
+            }
+            let mut mac6 = [0u8; 6];
+            mac6.copy_from_slice(mac);
+            return Some(tcp::Rede { snp, mac: mac6, ip: r.ip, mascara: r.mascara, gateway: r.gateway });
         }
-        Some(_) => print_str(st, "  Pyxel: O servidor recusou o IP. Tenta\r\n  'rede' de novo.\r\n"),
+        Some(_) => print_str(st, "  Pyxel: O servidor recusou o IP. Tenta\r\n  de novo.\r\n"),
         None => print_ip(st, "  Pyxel: O servidor nao confirmou o IP ", &oferta.ip),
+    }
+    None
+}
+
+fn le_tecla(st: &SystemTable) -> Option<u16> {
+    let mut key = InputKey { scan_code: 0, unicode_char: 0 };
+    if unsafe { ((*st.con_in).read_key_stroke)(st.con_in, &mut key) } != 0 { return None; }
+    // a tecla Esc chega sem letra, so com o codigo 0x17
+    Some(if key.scan_code == 0x17 { ESC } else { key.unicode_char })
+}
+
+// Le uma linha do teclado; None se a pessoa apertou Esc
+fn le_linha(st: &SystemTable, linha: &mut [u8; LINHA_MAX]) -> Option<usize> {
+    let mut tam = 0;
+    loop {
+        match le_tecla(st) {
+            None => espera(st, 10),
+            Some(ESC) => return None,
+            Some(13) => { print_str(st, "\r\n"); return Some(tam); }
+            Some(8) => if tam > 0 { tam -= 1; print_str(st, "\x08 \x08"); },
+            Some(c) => if (32..127).contains(&c) && tam < LINHA_MAX {
+                linha[tam] = c as u8;
+                tam += 1;
+                print(st, &[c, 0]);
+            },
+        }
     }
 }
 
-
 #[no_mangle]
-pub extern "efiapi" fn efi_main(_image: Handle, st: *mut SystemTable) -> Status {
+pub extern "efiapi" fn efi_main(imagem: Handle, st: *mut SystemTable) -> Status {
     let st = unsafe { &*st };
     // A UEFI reinicia o computador 5 minutos depois do boot se ninguem desligar isto
     unsafe { ((*st.boot_services).set_watchdog)(0, 0, 0, core::ptr::null()); }
@@ -473,36 +533,11 @@ pub extern "efiapi" fn efi_main(_image: Handle, st: *mut SystemTable) -> Status 
     limpa_tela(st);
     banner(st);
     prompt(st);
-    let mut linha = [0u8; 64];
-    let mut tam = 0usize;
-    loop {
-        let mut key = InputKey { scan_code: 0, unicode_char: 0 };
-        let status = unsafe { ((*st.con_in).read_key_stroke)(st.con_in, &mut key) };
-        if status != 0 { espera(st, 10); continue; }
-        match key.unicode_char {
-            27 => break,
-            13 => {
-                print_str(st, "\r\n");
-                if comando(st, &linha[..tam]) { break; }
-                tam = 0;
-                prompt(st);
-            }
-            8 => {
-                if tam > 0 {
-                    tam -= 1;
-                    print_str(st, "\x08 \x08");
-                }
-            }
-            0 => {}
-            c => {
-                if tam < 63 && c < 128 {
-                    linha[tam] = c as u8;
-                    tam += 1;
-                    let buf = [c, 0];
-                    print(st, &buf);
-                }
-            }
-        }
+    let mut linha = [0u8; LINHA_MAX];
+    let mut conversa = claude::Conversa::default();
+    while let Some(tam) = le_linha(st, &mut linha) {
+        if comando(st, imagem, &mut conversa, &linha[..tam]) { break; }
+        prompt(st);
     }
     if tela::ativa() {
         tela::desliga();
