@@ -1,0 +1,11 @@
+[Unit]
+Description=Tela de abertura do Pyxel
+DefaultDependencies=no
+Conflicts=shutdown.target
+
+[Service]
+ExecStart=/usr/lib/pyxel/pyxel-tela abertura
+TimeoutStopSec=2
+
+[Install]
+WantedBy=sysinit.target

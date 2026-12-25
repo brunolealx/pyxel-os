@@ -1,5 +1,6 @@
 //! Comandos do Pyxel na base Linux. Cada comando e um atalho para este programa.
 mod claude;
+mod discos;
 mod entrar;
 mod modulos;
 
@@ -14,6 +15,8 @@ pub const VERDE: &str = "\x1b[92m";
 pub const CIANO: &str = "\x1b[96m";
 pub const AMARELO: &str = "\x1b[93m";
 pub const NORMAL: &str = "\x1b[0m";
+
+const ATUALIZADOR: &str = "https://raw.githubusercontent.com/brunolealx/pyxel-os/main/linux/atualizar";
 
 fn main() -> ExitCode {
     let mut args: Vec<String> = env::args().collect();
@@ -31,7 +34,8 @@ fn main() -> ExitCode {
         "teclado" => teclado(args.first().map(String::as_str)),
         "claude" => claude::abre(&args),
         "entrar" => claude::entra(),
-        "atualizar" => claude::atualiza(),
+        "atualizar" => atualiza(),
+        "discos" => discos::comando(&args),
         "modulo" | "modulos" => modulos::comando(&args),
         "desligar" => troca_por(&["sudo", "systemctl", "poweroff"]),
         "reiniciar" => troca_por(&["sudo", "systemctl", "reboot"]),
@@ -48,6 +52,16 @@ fn main() -> ExitCode {
 
 pub fn casa() -> PathBuf {
     PathBuf::from(env::var("HOME").unwrap_or("/home/pyxel".into()))
+}
+
+fn atualiza() -> Resultado {
+    claude::espera_rede()?;
+    let script = saida(&["curl", "-fsSL", "--proto", "=https", "--retry", "3", "--max-time", "60", ATUALIZADOR])
+        .ok_or("Não consegui falar com o GitHub. Confira a internet com: rede")?;
+    if !Command::new("bash").args(["-c", &script]).status().is_ok_and(|s| s.success()) {
+        return Err("A atualização do Pyxel parou com um erro.".into());
+    }
+    claude::atualiza()
 }
 
 /// Substitui este programa por outro.
@@ -72,11 +86,12 @@ fn ajuda() {
     for (c, o) in [
         ("claude", "abre o Claude Code (instala e faz o login na primeira vez)"),
         ("entrar", "faz o login na sua conta Claude de novo"),
-        ("atualizar", "baixa a versão nova do Claude Code"),
+        ("atualizar", "baixa a versão nova do Pyxel e do Claude Code"),
         ("rede", "mostra se estamos na internet"),
         ("wifi", "escolhe uma rede Wi-Fi"),
         ("teclado", "troca o teclado: br, us ou us-intl"),
         ("modulos", "mostra e instala as partes do Pyxel"),
+        ("discos", "mostra os discos e libera os protegidos"),
         ("sobre", "mostra a versão e o computador"),
         ("desligar", "desliga o computador"),
         ("reiniciar", "reinicia o computador"),

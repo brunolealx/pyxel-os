@@ -1,0 +1,8 @@
+#!/bin/bash
+# protege DISCO: deixa so para leitura, a nao ser que seja o disco do Pyxel ou um USB.
+disco=$1
+[ -b "/dev/$disco" ] || exit 0
+case $(readlink -f "/sys/block/$disco") in */usb[0-9]*) exit 0 ;; esac
+raiz=$(readlink -f "/dev/block/$(mountpoint -d /)")
+[ "$(basename "$(dirname "$(readlink -f "/sys/class/block/$(basename "$raiz")")")")" = "$disco" ] && exit 0
+exec blockdev --setro "/dev/$disco"

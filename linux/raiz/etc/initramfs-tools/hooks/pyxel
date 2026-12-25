@@ -1,0 +1,6 @@
+#!/bin/sh
+# Leva a tela de abertura para o comeco do boot.
+[ "$1" = prereqs ] && exit 0
+. /usr/share/initramfs-tools/hook-functions
+copy_exec /usr/lib/pyxel/pyxel-tela
+copy_file fonte /usr/share/pyxel/fontes/spleen-8x16.bdf

@@ -1,0 +1,15 @@
+# Drivers para achar o disco do Pyxel. Os que faltam aqui ja estao no kernel (USB 2 e 3,
+# virtio, ext4); video, som e rede carregam depois, do proprio disco.
+usb_storage
+uas
+xhci_pci_renesas
+nvme
+ahci
+vmd
+mmc_block
+sdhci_pci
+rtsx_pci_sdmmc
+rtsx_usb_sdmmc
+# Teclado, para o console de emergencia
+usbhid
+hid_generic

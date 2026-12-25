@@ -26,7 +26,7 @@ Um módulo é uma pasta em `modulos/` com:
 
 No Pyxel: `modulos` lista, `modulo instalar NOME` instala e `modulo abrir NOME` abre.
 
-Hoje existem `linux` (a base) e `kernel-pyxel` (Rust, QEMU e o código do Pyxel feito do zero, para desenvolver o kernel próprio daqui de dentro). Programas do Windows, apps Android e outros kernels em máquina virtual entram do mesmo jeito.
+Hoje existem `linux` (a base), `kernel-pyxel` (Rust, QEMU e o código do Pyxel feito do zero, para desenvolver o kernel próprio daqui de dentro) e `github` (login pelo celular, para enviar o código). Programas do Windows, apps Android e outros kernels em máquina virtual entram do mesmo jeito.
 
 ## Login no Claude
 
@@ -49,6 +49,20 @@ No Windows, deixe o `PyxelPendrive.exe` na mesma pasta dos arquivos `PyxelPendri
 Na primeira vez que liga, o Pyxel cresce até ocupar o pendrive todo.
 
 O `testar.ps1` testa o gravador com discos virtuais. Ele roda no GitHub Actions a cada mudança.
+
+## Atualizar
+
+`atualizar`, dentro do Pyxel, baixa a versão nova do GitHub e instala por cima, sem apagar o login nem os arquivos. A inicialização anterior continua no menu de boot, caso a nova não ligue. Na versão 0.1.0, que ainda não sabia fazer isso, digite uma vez:
+
+    curl -L https://github.com/brunolealx/pyxel-os/raw/main/linux/atualizar | bash
+
+Para publicar uma versão, mude o número em `programas/pyxel/Cargo.toml`: ao chegar no `main`, o GitHub Actions cria a release. O que muda no sistema instalado fica em `instalar.sh`, usado tanto pela imagem nova quanto pela atualização. Pacotes novos do Ubuntu na lista do `construir.sh` só entram na imagem.
+
+## Discos do computador
+
+Os discos internos entram só para leitura, para um erro aqui dentro não alcançar o Windows. `discos` mostra o estado de cada um, e `discos liberar NOME` libera até desligar. É uma proteção contra acidentes, não contra quem tem `sudo` e quer passar por ela.
+
+O arquivo `/etc/claude-code/CLAUDE.md` explica o Pyxel e essas regras ao Claude Code de dentro.
 
 ## Construir
 

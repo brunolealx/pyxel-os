@@ -37,15 +37,8 @@ mmdebstrap --variant=apt --components=main,restricted,universe \
   "deb http://security.ubuntu.com/ubuntu noble-security main restricted universe"
 
 echo "== A parte do Pyxel"
-cp -r "$aqui/raiz/." "$r/"
-chmod 440 "$r/etc/sudoers.d/pyxel"
-install -m755 "$aqui/programas/target/release/pyxel-tela" "$r/usr/lib/pyxel/"
-install -m755 "$aqui/programas/target/release/pyxel" "$r/usr/local/bin/"
-for c in ajuda sobre rede wifi teclado claude entrar atualizar modulo modulos desligar reiniciar; do
-  ln -s pyxel "$r/usr/local/bin/$c"
-done
+"$aqui/instalar.sh" "$r" "$aqui/programas/target/release" "$versao"
 mkdir -p "$r"/usr/share/pyxel/{fontes,teclados}
-cp -r "$aqui/modulos" "$r/usr/share/pyxel/"
 curl -fsSL "$SPLEEN/spleen-8x16.bdf" -o "$r/usr/share/pyxel/fontes/spleen-8x16.bdf"
 echo "$SPLEEN_SHA  $r/usr/share/pyxel/fontes/spleen-8x16.bdf" | sha256sum -c --quiet
 (cd "$temp" && apt-get download unifont >/dev/null && dpkg-deb -x unifont_*.deb unifont)
@@ -57,7 +50,6 @@ ln -s /usr/share/pyxel/teclados/br.kmap "$r/etc/pyxel/teclado.kmap"
 
 echo pyxel > "$r/etc/hostname"
 printf '127.0.0.1 localhost\n127.0.1.1 pyxel\n::1 localhost\n' > "$r/etc/hosts"
-sed -i "s/^PRETTY_NAME=.*/PRETTY_NAME=\"Pyxel OS $versao (base Ubuntu 24.04)\"/" "$r/usr/lib/os-release"
 ln -sf /usr/share/zoneinfo/America/Sao_Paulo "$r/etc/localtime"
 echo America/Sao_Paulo > "$r/etc/timezone"
 # O Windows guarda a hora local no relogio do PC; em UTC, um bagunçaria a hora do outro
@@ -66,14 +58,15 @@ echo LANG=pt_BR.UTF-8 > "$r/etc/default/locale"
 echo 'pt_BR.UTF-8 UTF-8' > "$r/etc/locale.gen"
 chroot "$r" locale-gen
 chroot "$r" useradd -m -s /bin/bash -G sudo,video,render,kvm pyxel
-chroot "$r" systemctl enable pyxel-tela pyxel-cresce NetworkManager systemd-resolved systemd-timesyncd
-chroot "$r" systemctl disable getty@tty1 NetworkManager-wait-online
-# O console-setup (dependencia do kbd) recarregaria o teclado americano por cima do nosso
-chroot "$r" systemctl mask apt-daily.timer apt-daily-upgrade.timer keyboard-setup console-setup
-ln -s /dev/null "$r/etc/udev/rules.d/90-console-setup.rules"
 ln -sf ../run/systemd/resolve/stub-resolv.conf "$r/etc/resolv.conf"
+# De novo, agora com a lista de drivers e a tela de abertura do Pyxel
+chroot "$r" update-initramfs -u
 : > "$r/etc/machine-id"
 rm -rf "$r"/var/lib/apt/lists/* "$r"/var/cache/apt/*.bin "$r"/var/log/*.log "$r"/var/lib/dbus/machine-id
+
+# Sem isto, o primeiro boot refaz tabelas que ja vem prontas
+chroot "$r" journalctl --update-catalog
+touch "$r/etc/.updated" "$r/var/.updated"
 
 echo "== Imagem de disco"
 uuid=$(cat /proc/sys/kernel/random/uuid)
@@ -83,19 +76,7 @@ cat > "$r/etc/fstab" <<F
 UUID=$uuid / ext4 noatime,errors=remount-ro 0 1
 UUID=${esp:0:4}-${esp:4} /boot/efi vfat umask=0077,nofail 0 2
 F
-cat > "$temp/grub.cfg" <<F
-set timeout=2
-set default=0
-search --no-floppy --fs-uuid --set=root $uuid
-menuentry "Pyxel OS" {
-  linux /boot/vmlinuz root=UUID=$uuid ro quiet loglevel=3 fsck.repair=yes vt.global_cursor_default=0 fbcon=nodefer
-  initrd /boot/initrd.img
-}
-menuentry "Pyxel OS (video basico, se a tela ficar preta)" {
-  linux /boot/vmlinuz root=UUID=$uuid ro nomodeset fsck.repair=yes
-  initrd /boot/initrd.img
-}
-F
+"$aqui/grub.sh" "$uuid" > "$temp/grub.cfg"
 mkdir -p "$r/boot/grub" && cp "$temp/grub.cfg" "$r/boot/grub/"
 
 # GPT: 1 = boot de PCs antigos (BIOS), 2 = boot UEFI, 3 = sistema

@@ -27,6 +27,13 @@ impl Letras {
         de_bdf(&le("spleen-8x16.bdf"), &mut mapa);
         Letras(mapa)
     }
+
+    /// So o alfabeto, que carrega na hora.
+    pub fn basica(pasta: &str) -> Self {
+        let mut mapa = HashMap::new();
+        de_bdf(&std::fs::read_to_string(format!("{pasta}/spleen-8x16.bdf")).unwrap_or_default(), &mut mapa);
+        Letras(mapa)
+    }
 }
 
 /// Linha do Unifont: `0041:` e 32 digitos (8x16) ou 64 digitos (16x16).

@@ -1,0 +1,3 @@
+# Os discos internos do computador (o do Windows, por exemplo) entram so para leitura.
+# O comando `discos` libera, se a pessoa quiser.
+ACTION=="add", SUBSYSTEM=="block", ENV{DEVTYPE}=="disk", KERNEL=="sd*|nvme*|vd*|mmcblk*", RUN+="/usr/lib/pyxel/protege %k"

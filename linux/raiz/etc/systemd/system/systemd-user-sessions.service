@@ -1,0 +1,10 @@
+# O mesmo do systemd, sem esperar a rede: assim a tela do Pyxel abre antes dela.
+[Unit]
+Description=Permit User Sessions
+After=nss-user-lookup.target home.mount
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/systemd/systemd-user-sessions start
+ExecStop=/usr/lib/systemd/systemd-user-sessions stop

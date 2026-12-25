@@ -49,11 +49,11 @@ pub fn entra() -> Resultado {
 }
 
 pub fn atualiza() -> Resultado {
-    println!("Procurando versão nova...");
+    println!("Procurando versão nova do Claude Code...");
     instala()
 }
 
-fn espera_rede() -> Resultado {
+pub fn espera_rede() -> Resultado {
     for i in 0..20 {
         if ip().is_some() { return Ok(()); }
         if i == 0 { println!("Esperando a rede..."); }

@@ -41,11 +41,41 @@ struct Celula { letra: char, frente: u32, fundo: u32, risco: u8, largo: bool }
 const APAGADA: Celula = Celula { letra: '\0', frente: 0, fundo: 0, risco: 0, largo: false };
 
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("abertura") {
+        return abertura();
+    }
     if let Err(e) = roda() {
         // Sem tela grafica o sistema continua usavel, em texto puro.
         eprintln!("Tela do Pyxel indisponivel ({e}). Abrindo em texto.");
         let e = std::process::Command::new("/bin/bash").arg("-l").env("TERM", "linux").exec();
         eprintln!("{e}");
+    }
+}
+
+/// Mostra que o sistema esta ligando, ate alguem mandar parar. A placa de video pode
+/// trocar de driver no meio do caminho.
+fn abertura() {
+    linux::prepara_sinais();
+    let letras = Letras::basica(PASTA_FONTES);
+    let mut video: Option<Video> = None;
+    let mut pixels = Vec::new();
+    // Se a tela do Pyxel nunca vier, nao fica para sempre por cima de uma mensagem de erro.
+    for volta in 0..1200 {
+        if linux::deve_sair() {
+            break;
+        }
+        let novo = video.as_ref().is_none_or(Video::trocou);
+        if novo {
+            video = Video::abre().ok();
+        }
+        if let Some(v) = video.as_mut().filter(|_| novo || volta % 4 == 0) {
+            if let Some(m) = medidas(v, false) {
+                pixels.resize(m.larg * m.alt, 0);
+                Tela { pixels: &mut pixels, m }.abrindo(&letras, volta / 4);
+                v.mostra(&pixels, Area { x: 0, y: 0, l: m.larg, a: m.alt });
+            }
+        }
+        std::thread::sleep(Duration::from_millis(100));
     }
 }
 

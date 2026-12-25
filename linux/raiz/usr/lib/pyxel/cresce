@@ -5,6 +5,7 @@ raiz=$(findmnt -no SOURCE /)
 nome=$(basename "$(readlink -f "$raiz")")
 disco=$(lsblk -no PKNAME "$raiz" | head -1)
 numero=$(cat "/sys/class/block/$nome/partition")
-# growpart devolve 1 quando nao ha o que crescer
-growpart "/dev/$disco" "$numero" && resize2fs "$raiz"
-exit 0
+# growpart devolve 1 quando nao ha o que crescer; o resize2fs roda mesmo assim, para
+# terminar o servico se o computador desligou no meio
+growpart "/dev/$disco" "$numero"
+[ $? -le 1 ] && resize2fs "$raiz" && mkdir -p /var/lib/pyxel && touch /var/lib/pyxel/cresceu
