@@ -104,7 +104,7 @@ fn banner(st: &SystemTable) {
     cor(st, VERDE);
     print_str(st, "\r\n  ================================\r\n");
     cor(st, BRANCO);
-    print_str(st, "        PYXEL OS - v0.7\r\n");
+    print_str(st, "        PYXEL OS - v0.8\r\n");
     cor(st, CIANO);
     print_str(st, "   o sistema operacional do Bruno\r\n");
     cor(st, VERDE);
@@ -159,7 +159,7 @@ fn comando(st: &SystemTable, linha: &[u8]) -> bool {
         } else if contem(linha, "quem") {
             print_str(st, "  Pyxel: Sou o Pyxel, o assistente do Bruno,\r\n  agora dentro do Pyxel OS.\r\n");
         } else if contem(linha, "versao") {
-            print_str(st, "  Pyxel: Estamos na v0.7, Bruno.\r\n");
+            print_str(st, "  Pyxel: Estamos na v0.8, Bruno.\r\n");
         } else if contem(linha, "tchau") {
             print_str(st, "  Pyxel: Tchau, Bruno! Digita 'sair'\r\n  pra desligar.\r\n");
         } else if contem(linha, "obrigado") || contem(linha, "valeu") {
@@ -184,9 +184,15 @@ fn comando(st: &SystemTable, linha: &[u8]) -> bool {
             }
         }
         let status = (bs.locate_protocol)(&guid, core::ptr::null_mut(), &mut proto);
+        // EFI_SIMPLE_NETWORK_PROTOCOL_GUID
+        let snp_guid = Guid { a: 0xA19832B9, b: 0xAC25, c: 0x11D3, d: [0x9A,0x2D,0x00,0x90,0x27,0x3F,0xC1,0x4D] };
+        let mut snp: *mut c_void = core::ptr::null_mut();
+        let snp_status = (bs.locate_protocol)(&snp_guid, core::ptr::null_mut(), &mut snp);
         cor(st, CIANO);
         if status == 0 && !proto.is_null() {
             print_str(st, "  Pyxel: Rede encontrada! Protocolo TCP4\r\n  da UEFI respondeu. Proximo passo:\r\n  conectar e conversar de verdade.\r\n");
+        } else if snp_status == 0 && !snp.is_null() {
+            print_str(st, "  Pyxel: Placa de rede vista (SNP), mas\r\n  sem TCP4 da UEFI. Vou precisar do\r\n  meu proprio driver de rede.\r\n");
         } else {
             print_str(st, "  Pyxel: Sem rede por aqui ainda, Bruno.\r\n  A placa nao respondeu na UEFI.\r\n");
         }
