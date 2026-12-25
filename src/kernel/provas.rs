@@ -5,7 +5,7 @@ use core::hint::black_box;
 
 use super::{interrupcoes, memoria, monte};
 use super::memoria::{Mapa, QUADRO};
-use crate::serial;
+use crate::diz;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Prova { Nenhuma, Memoria, Tempo, Pagina, Nulo, Escrita, Executa, Pilha, Panico }
@@ -38,12 +38,12 @@ impl Prova {
                 percorre(mapa);
                 quadros();
                 reaproveita();
-                serial!("[prova] memoria certa");
+                diz!("[prova] memoria certa");
             }
             Self::Tempo => {
-                serial!("[prova] contando 3 segundos");
+                diz!("[prova] contando 3 segundos");
                 interrupcoes::espera(3000);
-                serial!("[prova] passaram 3 segundos");
+                diz!("[prova] passaram 3 segundos");
             }
             Self::Pagina => le_em(VAZIO),
             Self::Nulo => le_em(0),
@@ -76,7 +76,7 @@ fn percorre(mapa: &Mapa) {
             n += 1;
         }
     }
-    serial!("[prova] {n} pontos da memoria lidos");
+    diz!("[prova] {n} pontos da memoria lidos");
 }
 
 // Encadeia muitos quadros pelo proprio conteudo: se dois fossem o mesmo, a corrente quebraria
@@ -103,7 +103,7 @@ fn quadros() {
     let junto = memoria::pega(1024).expect("4 MB seguidos");
     memoria::devolve(junto, 1024);
     assert!(memoria::livres() == antes);
-    serial!("[prova] {total} quadros pegos e devolvidos");
+    diz!("[prova] {total} quadros pegos e devolvidos");
 }
 
 #[repr(align(8192))]
@@ -137,5 +137,5 @@ fn reaproveita() {
     // Com tudo devolvido, os pedacos tem que ter se juntado; o terminal ainda guarda a linha dele
     let (buracos, agora) = monte::estado();
     assert!(agora == uso && buracos <= 4, "{buracos} buracos, {uso} bytes em uso antes e {agora} depois");
-    serial!("[prova] monte de volta ao que era, em {buracos} buracos");
+    diz!("[prova] monte de volta ao que era, em {buracos} buracos");
 }

@@ -1,0 +1,175 @@
+// A tela do Pyxel sem a UEFI: o `nucleo` desenha em um buffer comum, e daqui so vai para a
+// memoria de video o pedaco que mudou.
+use alloc::{format, string::String, vec, vec::Vec};
+use core::fmt;
+use core::ptr::addr_of_mut;
+use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
+
+use pyxel_nucleo::{Area, Fonte, Glifo, Medidas, Tela, CLARO, FUNDO_JANELA};
+
+use super::relogio;
+use crate::fonte::{FONTE, PRIMEIRO, ULTIMO};
+use crate::tela::Quadro;
+
+pub const VERDE: u32 = 0x4ADE80;
+pub const AMARELO: u32 = 0xFACC15;
+pub const NORMAL: u32 = CLARO;
+
+struct Spleen;
+impl Fonte for Spleen {
+    fn glifo(&self, letra: char) -> Glifo {
+        let l = if (PRIMEIRO as char..=ULTIMO as char).contains(&letra) { letra as u8 } else { b'?' };
+        Glifo { linhas: FONTE[(l - PRIMEIRO) as usize].map(|b| (b as u16) << 8), largo: false }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct Celula { letra: char, cor: u32, cursor: bool }
+const VAZIA: Celula = Celula { letra: ' ', cor: CLARO, cursor: false };
+
+struct Janela {
+    video: *mut u32, por_linha: usize, vermelho_primeiro: bool,
+    pixels: Vec<u32>, m: Medidas,
+    // O texto que deve aparecer e o que ja esta na tela
+    quer: Vec<Celula>, mostra: Vec<Celula>,
+    x: usize, y: usize, cor: u32,
+    piscando: bool, segundo: u64,
+}
+
+static mut JANELA: Option<Janela> = None;
+// Um erro no meio de um desenho tambem quer escrever: nesse caso ele sai so pela serial
+static OCUPADA: AtomicBool = AtomicBool::new(false);
+
+fn usa(f: impl FnOnce(&mut Janela)) {
+    if OCUPADA.swap(true, Relaxed) { return; }
+    if let Some(j) = unsafe { (*addr_of_mut!(JANELA)).as_mut() } { f(j); }
+    OCUPADA.store(false, Relaxed);
+}
+
+/// Mostra a janela. Devolve false se a tela nao servir; ai fica so a serial.
+///
+/// # Safety
+/// Com a memoria de video de `q` nas tabelas de pagina, e uma vez so.
+pub unsafe fn abre(q: &Quadro) -> bool {
+    let (larg, alt, por_linha) = (q.largura as usize, q.altura as usize, q.por_linha as usize);
+    // 0 = vermelho primeiro, 1 = azul primeiro; os outros formatos sao raros
+    if q.formato > 1 || por_linha < larg || q.tamanho < por_linha * alt * 4 { return false; }
+    let Some(m) = Medidas::novas(larg, alt, Medidas::escala_natural(larg)) else { return false };
+    let mut j = Janela {
+        video: q.base as *mut u32, por_linha, vermelho_primeiro: q.formato == 0,
+        pixels: vec![0; larg * alt], m,
+        quer: vec![VAZIA; m.colunas * m.linhas], mostra: vec![VAZIA; m.colunas * m.linhas],
+        x: 0, y: 0, cor: NORMAL,
+        piscando: false, segundo: u64::MAX,
+    };
+    j.tela().moldura(&Spleen, "Terminal");
+    j.desenha_relogio();
+    j.copia(Area { x: 0, y: 0, l: larg, a: alt });
+    j.mostra_texto();
+    *addr_of_mut!(JANELA) = Some(j);
+    true
+}
+
+pub fn escreve(texto: fmt::Arguments) {
+    usa(|j| {
+        let _ = fmt::write(j, texto);
+        j.mostra_texto();
+    });
+}
+
+pub fn cor(c: u32) { usa(|j| j.cor = c); }
+
+pub fn limpa() {
+    usa(|j| {
+        j.quer.fill(VAZIA);
+        (j.x, j.y) = (0, 0);
+        j.mostra_texto();
+    });
+}
+
+/// Chamada enquanto o kernel espera: move o relogio e o robozinho
+pub fn anima(ms: u64) {
+    usa(|j| {
+        if ms / 1000 != j.segundo {
+            j.segundo = ms / 1000;
+            let area = j.desenha_relogio();
+            j.copia(area);
+        }
+        let piscando = ms % 4000 >= 3800;
+        if piscando != j.piscando {
+            j.piscando = piscando;
+            let area = j.tela().olhos(piscando);
+            j.copia(area);
+        }
+    });
+}
+
+impl fmt::Write for Janela {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        for c in s.chars() {
+            match c {
+                '\x08' => {
+                    if self.x > 0 { self.x -= 1; } else if self.y > 0 { self.y -= 1; self.x = self.m.colunas - 1; }
+                }
+                '\r' => self.x = 0,
+                '\n' => { self.x = 0; self.pula_linha(); }
+                c => {
+                    if self.x == self.m.colunas { self.x = 0; self.pula_linha(); }
+                    let i = self.y * self.m.colunas + self.x;
+                    self.quer[i] = Celula { letra: c, cor: self.cor, cursor: false };
+                    self.x += 1;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Janela {
+    fn tela(&mut self) -> Tela<'_> { Tela { pixels: &mut self.pixels, m: self.m } }
+
+    fn copia(&self, a: Area) {
+        for y in a.y..a.y + a.a {
+            let de = &self.pixels[y * self.m.larg + a.x..][..a.l];
+            // `abre` conferiu que a tela inteira cabe na memoria de video
+            let para = unsafe { self.video.add(y * self.por_linha + a.x) };
+            if self.vermelho_primeiro {
+                for (i, p) in de.iter().enumerate() { unsafe { para.add(i).write_volatile(p.swap_bytes() >> 8); } }
+            } else {
+                unsafe { core::ptr::copy_nonoverlapping(de.as_ptr(), para, de.len()); }
+            }
+        }
+    }
+
+    fn pula_linha(&mut self) {
+        if self.y + 1 < self.m.linhas { self.y += 1; return; }
+        let c = self.m.colunas;
+        self.quer.copy_within(c.., 0);
+        let ultima = self.quer.len() - c;
+        self.quer[ultima..].fill(VAZIA);
+    }
+
+    // Desenha so as letras que mudaram
+    fn mostra_texto(&mut self) {
+        let colunas = self.m.colunas;
+        for i in 0..self.quer.len() {
+            let (linha, coluna) = (i / colunas, i % colunas);
+            let cel = Celula { cursor: linha == self.y && coluna == self.x, ..self.quer[i] };
+            if cel == self.mostra[i] { continue; }
+            self.mostra[i] = cel;
+            let (frente, fundo) = if cel.cursor { (FUNDO_JANELA, CLARO) } else { (cel.cor, FUNDO_JANELA) };
+            let mut t = self.tela();
+            let area = t.area_celula(coluna, linha, false);
+            t.glifo(area.x, area.y, &Spleen.glifo(cel.letra), frente, fundo);
+            self.copia(area);
+        }
+    }
+
+    fn desenha_relogio(&mut self) -> Area {
+        let (data, hora) = match relogio::le() {
+            Some(h) => (format!("{:02}/{:02}/{}", h.dia, h.mes, h.ano), format!("{:02}:{:02}:{:02}", h.hora, h.minuto, h.segundo)),
+            None => (String::from("--/--/----"), String::from("--:--:--")),
+        };
+        self.tela().relogio(&Spleen, &data, &hora)
+    }
+}
