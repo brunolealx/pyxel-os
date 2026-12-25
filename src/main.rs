@@ -105,7 +105,7 @@ fn banner(st: &SystemTable) {
     cor(st, VERDE);
     print_str(st, "\r\n  ================================\r\n");
     cor(st, BRANCO);
-    print_str(st, "        PYXEL OS - v1.4\r\n");
+    print_str(st, "        PYXEL OS - v1.5\r\n");
     cor(st, CIANO);
     print_str(st, "   o sistema operacional do Bruno\r\n");
     cor(st, VERDE);
@@ -134,6 +134,7 @@ fn comando(st: &SystemTable, linha: &[u8]) -> bool {
         print_str(st, "    sair    - sai do Pyxel OS\r\n");
         print_str(st, "    pyxel X - fala com o Pyxel\r\n");
         print_str(st, "    rede    - testa a rede\r\n");
+        print_str(st, "    tela    - front grafico\r\n");
     } else if igual(linha, "sobre") {
         cor(st, CIANO);
         print_str(st, "  Pyxel OS v0.3 - feito do zero pelo Bruno\r\n");
@@ -160,7 +161,7 @@ fn comando(st: &SystemTable, linha: &[u8]) -> bool {
         } else if contem(linha, "quem") {
             print_str(st, "  Pyxel: Sou o Pyxel, o assistente do Bruno,\r\n  agora dentro do Pyxel OS.\r\n");
         } else if contem(linha, "versao") {
-            print_str(st, "  Pyxel: Estamos na v1.4, Bruno.\r\n");
+            print_str(st, "  Pyxel: Estamos na v1.5, Bruno.\r\n");
         } else if contem(linha, "tchau") {
             print_str(st, "  Pyxel: Tchau, Bruno! Digita 'sair'\r\n  pra desligar.\r\n");
         } else if contem(linha, "obrigado") || contem(linha, "valeu") {
@@ -169,6 +170,8 @@ fn comando(st: &SystemTable, linha: &[u8]) -> bool {
             print_str(st, "  Pyxel: Ainda nao entendo isso, Bruno.\r\n  Minha rede ainda nao chegou.\r\n");
         }
         cor(st, BRANCO);
+    } else if igual(linha, "tela") {
+        tela_grafica(st);
     } else if igual(linha, "rede") {
         // EFI_TCP4_SERVICE_BINDING_PROTOCOL_GUID
         let guid = Guid { a: 0x00720665, b: 0x67EB, c: 0x4a99, d: [0xBA,0xF7,0xD3,0xC3,0x3A,0x1C,0x7C,0xC9] };
@@ -433,6 +436,68 @@ fn rede_dhcp(st: &SystemTable, snp: *mut Snp) {
         Some(_) => print_str(st, "  Pyxel: O servidor recusou o IP. Tenta\r\n  'rede' de novo.\r\n"),
         None => print_ip(st, "  Pyxel: O servidor nao confirmou o IP ", &oferta.ip),
     }
+}
+
+
+// ===== Front grafico (GOP): desktop do Pyxel OS =====
+#[repr(C)]
+struct GopModeInfo { version: u32, largura: u32, altura: u32, formato: u32, mascara: [u32; 4], pixels_por_linha: u32 }
+#[repr(C)]
+struct GopMode { max_modo: u32, modo: u32, info: *mut GopModeInfo, base: u64, tamanho: usize }
+#[repr(C)]
+struct Gop {
+    query: usize, set_mode: usize,
+    blt: extern "efiapi" fn(*mut Gop, *mut u32, u32, usize, usize, usize, usize, usize, usize, usize) -> Status,
+    mode: *mut GopMode,
+}
+
+fn tela_grafica(st: &SystemTable) {
+    // EFI_GRAPHICS_OUTPUT_PROTOCOL_GUID
+    let guid = Guid { a: 0x9042A9DE, b: 0x23DC, c: 0x4A38, d: [0x96,0xFB,0x7A,0xDE,0xD0,0x80,0x51,0x6A] };
+    let mut proto: *mut c_void = core::ptr::null_mut();
+    let bs = unsafe { &*st.boot_services };
+    if (bs.locate_protocol)(&guid, core::ptr::null_mut(), &mut proto) != 0 || proto.is_null() {
+        print_str(st, "  Pyxel: Sem tela grafica aqui.\r\n");
+        return;
+    }
+    let gop = proto as *mut Gop;
+    let (larg, alt, ppl, base) = unsafe {
+        let m = &*(*gop).mode;
+        let i = &*m.info;
+        (i.largura as usize, i.altura as usize, i.pixels_por_linha as usize, m.base as *mut u32)
+    };
+    let px = |x: usize, y: usize, cor: u32| {
+        if x < larg && y < alt { unsafe { *base.add(y * ppl + x) = cor; } }
+    };
+    // fundo degrade roxo -> azul
+    for y in 0..alt {
+        let t = (y * 255 / alt.max(1)) as u32;
+        let cor = ((40 + t / 3) << 16) | ((10 + t / 6) << 8) | (90 + t / 2);
+        for x in 0..larg { px(x, y, cor); }
+    }
+    // janela central branca arredondada (simples)
+    let (jx, jy, jw, jh) = (larg / 4, alt / 4, larg / 2, alt / 2);
+    for y in jy..jy + jh { for x in jx..jx + jw { px(x, y, 0x00F5F7FA); } }
+    for y in jy..jy + 36 { for x in jx..jx + jw { px(x, y, 0x002563EB); } }
+    // robozinho Pyxel: cabeca, olhos, antena
+    let (cx, cy) = (larg / 2, alt / 2);
+    for y in cy - 60..cy + 40 { for x in cx - 70..cx + 70 { px(x, y, 0x001E293B); } }
+    for y in cy - 25..cy + 5 { for x in cx - 45..cx - 15 { px(x, y, 0x0000E5FF); } }
+    for y in cy - 25..cy + 5 { for x in cx + 15..cx + 45 { px(x, y, 0x0000E5FF); } }
+    for y in cy - 95..cy - 60 { for x in cx - 3..cx + 3 { px(x, y, 0x001E293B); } }
+    for y in cy - 110..cy - 95 { for x in cx - 10..cx + 10 { px(x, y, 0x00FFCC00); } }
+    // barra inferior
+    for y in alt - 48..alt { for x in 0..larg { px(x, y, 0x00111827); } }
+    for y in alt - 38..alt - 10 { for x in 16..44 { px(x, y, 0x002563EB); } }
+    print_str(st, "\r\n  Pyxel OS grafico. Aperta Enter pra voltar.\r\n");
+    // espera Enter
+    let entrada = unsafe { &mut *st.con_in };
+    loop {
+        let mut tecla = InputKey { scan_code: 0, unicode_char: 0 };
+        if (entrada.read_key_stroke)(st.con_in, &mut tecla) == 0 && tecla.unicode_char == 13 { break; }
+    }
+    (unsafe { &mut *st.con_out }.clear_screen)(st.con_out);
+    banner(st);
 }
 
 #[no_mangle]
