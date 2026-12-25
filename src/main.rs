@@ -104,7 +104,7 @@ fn banner(st: &SystemTable) {
     cor(st, VERDE);
     print_str(st, "\r\n  ================================\r\n");
     cor(st, BRANCO);
-    print_str(st, "        PYXEL OS - v0.8\r\n");
+    print_str(st, "        PYXEL OS - v0.9\r\n");
     cor(st, CIANO);
     print_str(st, "   o sistema operacional do Bruno\r\n");
     cor(st, VERDE);
@@ -159,7 +159,7 @@ fn comando(st: &SystemTable, linha: &[u8]) -> bool {
         } else if contem(linha, "quem") {
             print_str(st, "  Pyxel: Sou o Pyxel, o assistente do Bruno,\r\n  agora dentro do Pyxel OS.\r\n");
         } else if contem(linha, "versao") {
-            print_str(st, "  Pyxel: Estamos na v0.8, Bruno.\r\n");
+            print_str(st, "  Pyxel: Estamos na v0.9, Bruno.\r\n");
         } else if contem(linha, "tchau") {
             print_str(st, "  Pyxel: Tchau, Bruno! Digita 'sair'\r\n  pra desligar.\r\n");
         } else if contem(linha, "obrigado") || contem(linha, "valeu") {
@@ -192,7 +192,7 @@ fn comando(st: &SystemTable, linha: &[u8]) -> bool {
         if status == 0 && !proto.is_null() {
             print_str(st, "  Pyxel: Rede encontrada! Protocolo TCP4\r\n  da UEFI respondeu. Proximo passo:\r\n  conectar e conversar de verdade.\r\n");
         } else if snp_status == 0 && !snp.is_null() {
-            print_str(st, "  Pyxel: Placa de rede vista (SNP), mas\r\n  sem TCP4 da UEFI. Vou precisar do\r\n  meu proprio driver de rede.\r\n");
+            rede_dhcp(st, snp as *mut Snp);
         } else {
             print_str(st, "  Pyxel: Sem rede por aqui ainda, Bruno.\r\n  A placa nao respondeu na UEFI.\r\n");
         }
@@ -205,6 +205,134 @@ fn comando(st: &SystemTable, linha: &[u8]) -> bool {
         cor(st, BRANCO);
     }
     false
+}
+
+
+// ===== Driver de rede proprio sobre SNP (placa vista pela UEFI) =====
+#[repr(C)]
+struct SnpMode {
+    state: u32, hw_addr_size: u32, media_header_size: u32, max_packet_size: u32,
+    nvram_size: u32, nvram_access_size: u32, receive_filter_mask: u32,
+    receive_filter_setting: u32, max_mcast_filter_count: u32, mcast_filter_count: u32,
+    mcast_filter: [[u8; 32]; 16],
+    current_address: [u8; 32], broadcast_address: [u8; 32], permanent_address: [u8; 32],
+    if_type: u8, mac_address_changeable: u8, multiple_tx_supported: u8,
+    media_present_supported: u8, media_present: u8,
+}
+
+#[repr(C)]
+struct Snp {
+    revision: u64,
+    start: extern "efiapi" fn(*mut Snp) -> Status,
+    stop: usize,
+    initialize: extern "efiapi" fn(*mut Snp, usize, usize) -> Status,
+    reset: usize, shutdown: usize,
+    receive_filters: extern "efiapi" fn(*mut Snp, u32, u32, u8, usize, *const u8) -> Status,
+    station_address: usize, statistics: usize, mcast_ip_to_mac: usize, nvdata: usize,
+    get_status: usize,
+    transmit: extern "efiapi" fn(*mut Snp, usize, usize, *const u8, *const u8, *const u8, *const u16) -> Status,
+    receive: extern "efiapi" fn(*mut Snp, *mut usize, *mut usize, *mut u8, *mut u8, *mut u8, *mut u16) -> Status,
+    wait_for_packet: usize,
+    mode: *mut SnpMode,
+}
+
+fn soma16(dados: &[u8]) -> u16 {
+    let mut soma: u32 = 0;
+    let mut i = 0;
+    while i + 1 < dados.len() {
+        soma += ((dados[i] as u32) << 8) | dados[i + 1] as u32;
+        i += 2;
+    }
+    if i < dados.len() { soma += (dados[i] as u32) << 8; }
+    while soma >> 16 != 0 { soma = (soma & 0xFFFF) + (soma >> 16); }
+    !(soma as u16)
+}
+
+fn print_num(st: &SystemTable, mut n: u32) {
+    if n == 0 { print_str(st, "0"); return; }
+    let mut buf = [0u8; 10];
+    let mut i = 0;
+    while n > 0 { buf[i] = b'0' + (n % 10) as u8; n /= 10; i += 1; }
+    while i > 0 { i -= 1; let b = [buf[i] as u16, 0]; print(st, &b); }
+}
+
+// DHCP: pede um IP pra rede e mostra o que recebeu
+fn rede_dhcp(st: &SystemTable, snp: *mut Snp) {
+    let s = unsafe { &mut *snp };
+    let _ = (s.start)(snp);
+    let _ = (s.initialize)(snp, 0, 0);
+    let _ = (s.receive_filters)(snp, 0x01 | 0x02, 0, 0, 0, core::ptr::null());
+    let mac = unsafe { (*s.mode).current_address };
+    cor(st, CIANO);
+    print_str(st, "  Pyxel: Placa ");
+    for i in 0..6 {
+        let hex = b"0123456789ABCDEF";
+        let b = [hex[(mac[i] >> 4) as usize] as u16, hex[(mac[i] & 15) as usize] as u16, 0];
+        print(st, &b);
+        if i < 5 { print_str(st, ":"); }
+    }
+    print_str(st, "\r\n  Pedindo IP pra rede (DHCP)...\r\n");
+
+    // Pacote: Ethernet(14) + IP(20) + UDP(8) + DHCP(240)
+    let mut pkt = [0u8; 282];
+    for i in 0..6 { pkt[i] = 0xFF; pkt[6 + i] = mac[i]; }
+    pkt[12] = 0x08; pkt[13] = 0x00;
+    let ip = 14;
+    pkt[ip] = 0x45; pkt[ip + 2] = 0; pkt[ip + 3] = 268u16.to_be_bytes()[1];
+    pkt[ip + 2] = 268u16.to_be_bytes()[0];
+    pkt[ip + 8] = 64; pkt[ip + 9] = 17;
+    for i in 0..4 { pkt[ip + 16 + i] = 0xFF; }
+    let c = soma16(&pkt[ip..ip + 20]);
+    pkt[ip + 10] = (c >> 8) as u8; pkt[ip + 11] = c as u8;
+    let udp = ip + 20;
+    pkt[udp] = 0; pkt[udp + 1] = 68; pkt[udp + 2] = 0; pkt[udp + 3] = 67;
+    pkt[udp + 4] = 0; pkt[udp + 5] = 248;
+    let d = udp + 8;
+    pkt[d] = 1; pkt[d + 1] = 1; pkt[d + 2] = 6;
+    pkt[d + 4] = 0x12; pkt[d + 5] = 0x34; pkt[d + 6] = 0x56; pkt[d + 7] = 0x78;
+    pkt[d + 10] = 0x80;
+    for i in 0..6 { pkt[d + 28 + i] = mac[i]; }
+    pkt[d + 236] = 0x63; pkt[d + 237] = 0x82; pkt[d + 238] = 0x53; pkt[d + 239] = 0x63;
+    // opcao 53 = discover, opcao 55 = parametros, fim
+    let mut opcoes = [53u8, 1, 1, 55, 4, 1, 3, 6, 15, 255];
+    let mut pkt2 = [0u8; 292];
+    pkt2[..282].copy_from_slice(&pkt);
+    pkt2[282..292].copy_from_slice(&opcoes);
+    let _ = &mut opcoes;
+    let proto: u16 = 0x0008;
+    let status = (s.transmit)(snp, 14, 292, pkt2.as_ptr(), core::ptr::null(), core::ptr::null(), &proto);
+    if status != 0 {
+        print_str(st, "  Pyxel: Nao consegui enviar o pedido.\r\n");
+        cor(st, BRANCO);
+        return;
+    }
+    // Espera a resposta
+    let mut buf = [0u8; 1514];
+    for _ in 0..2_000_000u32 {
+        let mut tam: usize = 1514;
+        let mut cab: usize = 0;
+        let r = (s.receive)(snp, &mut cab, &mut tam, buf.as_mut_ptr(),
+            core::ptr::null_mut(), core::ptr::null_mut(), core::ptr::null_mut());
+        if r == 0 && tam > 14 + 20 + 8 + 20 {
+            let ihl = ((buf[14] & 0x0F) as usize) * 4;
+            let udp_r = 14 + ihl;
+            if buf[udp_r + 2] == 0 && buf[udp_r + 3] == 68 {
+                let dhcp = udp_r + 8;
+                if buf[dhcp] == 2 {
+                    print_str(st, "  Pyxel: IP recebido: ");
+                    for i in 0..4 {
+                        print_num(st, buf[dhcp + 16 + i] as u32);
+                        if i < 3 { print_str(st, "."); }
+                    }
+                    print_str(st, "\r\n  Estamos na rede, Bruno!\r\n");
+                    cor(st, BRANCO);
+                    return;
+                }
+            }
+        }
+    }
+    print_str(st, "  Pyxel: Ninguem respondeu o DHCP ainda.\r\n");
+    cor(st, BRANCO);
 }
 
 #[no_mangle]
