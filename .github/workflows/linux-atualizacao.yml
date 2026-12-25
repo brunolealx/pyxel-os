@@ -1,0 +1,25 @@
+# Publica o pacote que o comando atualizar baixa. So quando a versao do Pyxel Linux muda.
+name: linux-atualizacao
+on:
+  push:
+    branches: [main]
+    paths: ["linux/**"]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  publicar:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          versao=$(sed -n 's/^version = "\(.*\)"/\1/p' linux/programas/pyxel/Cargo.toml)
+          if gh release view "linux-v$versao" >/dev/null 2>&1; then
+            echo "A versão $versao já foi publicada."
+            exit 0
+          fi
+          (cd linux/programas && cargo test --locked)
+          linux/empacotar-atualizacao.sh saida
+          gh release create "linux-v$versao" saida/pyxel-atualizacao.tar.gz --target "$GITHUB_SHA" \
+            --title "Pyxel com base Linux $versao" --notes "Para instalar, digite no Pyxel: atualizar"

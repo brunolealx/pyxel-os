@@ -1,0 +1,12 @@
+#!/bin/bash
+# Login no GitHub sem navegador neste computador: o codigo e digitado no celular.
+set -euo pipefail
+sudo apt-get update
+sudo apt-get install -y --no-install-recommends gh
+echo
+echo "Abra no celular: https://github.com/login/device"
+echo "e digite o código que vai aparecer aqui."
+echo
+# O login fica em ~/.config/gh, neste disco
+BROWSER=true gh auth login --hostname github.com --git-protocol https --web
+gh auth setup-git

@@ -1,0 +1,3 @@
+# So os drivers da lista em ../modules, para ligar mais rapido
+MODULES=list
+RESUME=none

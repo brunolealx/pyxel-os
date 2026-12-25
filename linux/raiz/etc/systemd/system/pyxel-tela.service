@@ -1,6 +1,6 @@
 [Unit]
 Description=Tela do Pyxel
-After=systemd-user-sessions.service getty-pre.target pyxel-cresce.service
+After=systemd-user-sessions.service getty-pre.target
 Conflicts=getty@tty1.service
 After=getty@tty1.service
 StartLimitIntervalSec=0
@@ -10,6 +10,8 @@ User=pyxel
 PAMName=login
 WorkingDirectory=/home/pyxel
 ExecStartPre=+-/usr/bin/loadkeys -u -q -C /dev/tty1 /etc/pyxel/teclado.kmap
+# Com Conflicts= o systemd nem chegaria a abrir a tela de abertura
+ExecStartPre=+-/usr/bin/systemctl stop pyxel-abertura.service
 ExecStart=/usr/lib/pyxel/pyxel-tela
 TTYPath=/dev/tty1
 TTYReset=yes

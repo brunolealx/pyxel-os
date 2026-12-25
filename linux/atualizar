@@ -1,0 +1,23 @@
+#!/bin/bash
+# Baixa e instala a versao nova do Pyxel com base Linux. No Pyxel, e o comando atualizar.
+set -euo pipefail
+site=https://github.com/brunolealx/pyxel-os/releases/latest
+principal() {
+  local nova atual temp
+  nova=$(curl -fsSLo /dev/null --proto '=https' -w '%{url_effective}' "$site") || { echo "Sem resposta do GitHub. Confira a internet com: rede"; exit 1; }
+  nova=${nova##*/linux-v}
+  atual=$(cat /usr/lib/pyxel/versao 2>/dev/null || echo 0.1.0)
+  if [ "$nova" = "$atual" ]; then
+    echo "O Pyxel já está na versão $atual."
+    return
+  fi
+  echo "Atualizando o Pyxel da versão $atual para a $nova..."
+  temp=$(mktemp -d)
+  trap "rm -rf '$temp'" EXIT
+  curl -fL --proto '=https' --retry 3 -# -o "$temp/pacote" "$site/download/pyxel-atualizacao.tar.gz"
+  tar -xzf "$temp/pacote" -C "$temp" --no-same-owner
+  sudo "$temp/pyxel-atualizacao/aplicar.sh"
+  echo "Pronto. A versão $nova começa a valer depois de: reiniciar"
+}
+# Em funcao, para um download cortado no meio nao rodar pela metade
+principal

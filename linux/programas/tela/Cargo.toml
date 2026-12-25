@@ -1,6 +1,6 @@
 [package]
 name = "pyxel-tela"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 description = "Tela do Pyxel na base Linux: janela com terminal"
 

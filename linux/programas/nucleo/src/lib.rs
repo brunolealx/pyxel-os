@@ -79,6 +79,11 @@ impl Medidas {
     }
 }
 
+fn degrade(y: usize, alt: usize) -> u32 {
+    let g = (y * 255 / alt) as u32;
+    ((40 + g / 3) << 16) | ((10 + g / 6) << 8) | (90 + g / 2)
+}
+
 pub struct Tela<'a> {
     pub pixels: &'a mut [u32],
     pub m: Medidas,
@@ -154,6 +159,31 @@ impl Tela<'_> {
         Area { x: rx, y: ry, l: tam, a: m(100) }
     }
 
+    /// Tela mostrada enquanto o sistema liga. `passo` conta as voltas da animacao.
+    pub fn abrindo(&mut self, fonte: &impl Fonte, passo: usize) {
+        let m = self.m;
+        let e = m.escala;
+        self.fundo();
+        let tam = 210 * e;
+        let (x, y) = ((m.larg - tam) / 2, m.alt / 2 - 80 * e);
+        self.robo(x, y, tam, ESCURO);
+        let texto = "Abrindo o Pyxel";
+        let ty = y + 190 * e;
+        // Sem fundo proprio, a letra mostraria um retangulo por cima do degrade
+        let fundo = degrade(ty, m.alt);
+        self.texto(fonte, (m.larg - texto.len() * LETRA_L * e) / 2, ty, texto, CLARO, fundo);
+        for i in 0..3 {
+            let cor = if i == passo % 3 { OLHO } else { ESCURO };
+            self.caixa(m.larg / 2 + i * 24 * e - 30 * e, ty + 32 * e, 12 * e, 12 * e, cor);
+        }
+    }
+
+    fn fundo(&mut self) {
+        for y in 0..self.m.alt {
+            self.caixa(0, y, self.m.larg, 1, degrade(y, self.m.alt));
+        }
+    }
+
     /// `data` com 10 letras e `hora` com 8.
     pub fn relogio(&mut self, fonte: &impl Fonte, data: &str, hora: &str) -> Area {
         let e = self.m.escala;
@@ -168,10 +198,7 @@ impl Tela<'_> {
     pub fn moldura(&mut self, fonte: &impl Fonte, titulo: &str) {
         let m = self.m;
         let e = m.escala;
-        for y in 0..m.alt {
-            let g = (y * 255 / m.alt) as u32;
-            self.caixa(0, y, m.larg, 1, ((40 + g / 3) << 16) | ((10 + g / 6) << 8) | (90 + g / 2));
-        }
+        self.fundo();
         if m.rtam > 0 {
             self.robo(m.rx, m.ry, m.rtam, ESCURO);
         }
@@ -209,6 +236,7 @@ mod testes {
                 t.moldura(&Cheia, "Terminal");
                 t.relogio(&Cheia, "25/12/2026", "12:00:00");
                 t.olhos(true);
+                t.abrindo(&Cheia, 2);
                 let fim = t.area_celula(m.colunas - 1, m.linhas - 1, false);
                 assert!(fim.x + fim.l <= l && fim.y + fim.a <= a);
             }

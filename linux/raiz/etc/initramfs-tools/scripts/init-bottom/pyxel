@@ -1,0 +1,5 @@
+#!/bin/sh
+# O desenho continua na tela; o pyxel-abertura.service assume a animacao.
+[ "$1" = prereqs ] && exit 0
+kill "$(cat /run/pyxel-abertura.pid)" 2>/dev/null
+rm -f /run/pyxel-abertura.pid

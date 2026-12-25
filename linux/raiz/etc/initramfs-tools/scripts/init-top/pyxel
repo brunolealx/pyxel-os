@@ -1,0 +1,4 @@
+#!/bin/sh
+[ "$1" = prereqs ] && exit 0
+/usr/lib/pyxel/pyxel-tela abertura </dev/null >/dev/null 2>&1 &
+echo $! > /run/pyxel-abertura.pid

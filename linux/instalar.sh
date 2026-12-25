@@ -1,0 +1,26 @@
+#!/bin/bash
+# Poe a parte do Pyxel em um sistema Linux. Uso: instalar.sh RAIZ PASTA_DOS_PROGRAMAS VERSAO
+# Serve para a imagem nova (construir.sh) e para um Pyxel ja em uso (aplicar.sh), entao
+# nao pode mexer no que e da pessoa, como o teclado escolhido.
+set -euo pipefail
+umask 022
+aqui=$(cd "$(dirname "$0")" && pwd)
+r=${1%/} programas=$2 versao=$3
+
+cp -r "$aqui/raiz/." "$r/"
+chmod 440 "$r/etc/sudoers.d/pyxel"
+install -m755 "$programas/pyxel-tela" "$r/usr/lib/pyxel/"
+install -m755 "$programas/pyxel" "$r/usr/local/bin/"
+for c in ajuda sobre rede wifi teclado claude entrar atualizar modulo modulos discos desligar reiniciar; do
+  ln -sfn pyxel "$r/usr/local/bin/$c"
+done
+mkdir -p "$r/usr/share/pyxel/modulos"
+cp -r "$aqui/modulos/." "$r/usr/share/pyxel/modulos/"
+
+systemctl --root="$r/" enable pyxel-abertura pyxel-tela pyxel-cresce NetworkManager systemd-resolved systemd-timesyncd
+systemctl --root="$r/" disable getty@tty1 NetworkManager-wait-online e2scrub_reap
+# O console-setup (dependencia do kbd) recarregaria o teclado americano por cima do nosso
+systemctl --root="$r/" mask apt-daily.timer apt-daily-upgrade.timer keyboard-setup console-setup
+ln -sfn /dev/null "$r/etc/udev/rules.d/90-console-setup.rules"
+sed -i "s/^PRETTY_NAME=.*/PRETTY_NAME=\"Pyxel OS $versao (base Ubuntu 24.04)\"/" "$r/usr/lib/os-release"
+echo "$versao" > "$r/usr/lib/pyxel/versao"

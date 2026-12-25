@@ -1,6 +1,8 @@
 [Unit]
 Description=Usa o disco inteiro para o Pyxel
-After=local-fs.target
+# Em um pendrive lento isso demora; a tela nao espera
+After=local-fs.target pyxel-tela.service
+ConditionPathExists=!/var/lib/pyxel/cresceu
 
 [Service]
 Type=oneshot
