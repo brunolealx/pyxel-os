@@ -1,0 +1,17 @@
+[package]
+name = "pyxel"
+version = "1.0.0"
+edition = "2021"
+description = "Iniciador do Pyxel OS"
+
+[build-dependencies]
+winresource = "0.1"
+
+[profile.release]
+panic = "abort"
+opt-level = "s"
+lto = true
+strip = true
+
+# Pacote separado do sistema, que fica na raiz do repositorio.
+[workspace]
