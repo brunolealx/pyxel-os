@@ -82,6 +82,20 @@ static mut TELA: Tela = Tela {
 // A UEFI roda o sistema em uma linha so, sem interrupcao nossa mexendo na tela
 fn tela() -> &'static mut Tela { unsafe { &mut *addr_of_mut!(TELA) } }
 
+// Memoria da tela, para desenhar sem a UEFI
+pub struct Quadro { pub base: u64, pub tamanho: usize, pub largura: u32, pub altura: u32, pub por_linha: u32, pub formato: u32 }
+const SO_BLT: u32 = 3;
+
+// None sem tela grafica, ou quando ela so aceita o Blt da UEFI
+pub fn quadro() -> Option<Quadro> {
+    let gop = tela().gop;
+    if gop.is_null() { return None; }
+    let m = unsafe { &*(*gop).mode };
+    let i = unsafe { &*m.info };
+    if i.formato >= SO_BLT || m.base == 0 { return None; }
+    Some(Quadro { base: m.base, tamanho: m.tamanho, largura: i.largura, altura: i.altura, por_linha: i.pixels_por_linha, formato: i.formato })
+}
+
 pub fn ativa() -> bool { tela().ativa }
 pub fn desliga() { tela().ativa = false; }
 // (colunas, linhas) de texto; sem tela grafica, o padrao da UEFI
