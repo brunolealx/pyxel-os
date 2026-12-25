@@ -1,8 +1,21 @@
 #!/bin/bash
-# protege DISCO: deixa so para leitura, a nao ser que seja o disco do Pyxel ou um USB.
-disco=$1
-[ -b "/dev/$disco" ] || exit 0
-case $(readlink -f "/sys/block/$disco") in */usb[0-9]*) exit 0 ;; esac
-raiz=$(readlink -f "/dev/block/$(mountpoint -d /)")
-[ "$(basename "$(dirname "$(readlink -f "/sys/class/block/$(basename "$raiz")")")")" = "$disco" ] && exit 0
-exec blockdev --setro "/dev/$disco"
+# protege NOME: deixa um disco ou uma particao so para leitura, a nao ser que seja do Pyxel ou de um USB.
+nome=$1
+[ -b "/dev/$nome" ] || exit 0
+aqui=$(readlink -f "/sys/class/block/$nome")
+case $aqui in */usb[0-9]*) exit 0 ;; esac
+raiz=$(readlink -f "/sys/dev/block/$(mountpoint -d /)")
+if [ -e "$aqui/partition" ]; then
+  # Particao de um disco protegido ja esta protegida. No disco do Pyxel, so a raiz e o boot dele ficam livres.
+  [ "$(dirname "$aqui")" = "$(dirname "$raiz")" ] && [ "$aqui" != "$raiz" ] || exit 0
+  # 21686148... e o pedaco de boot por BIOS da imagem do pendrive
+  [ "${ID_PART_ENTRY_TYPE:-}" != 21686148-6449-6e6f-744e-656564454649 ] || exit 0
+  boot=$(awk '$2 == "/boot/efi" { print $1 }' /etc/fstab)
+  case $boot in
+    UUID=*) [ "${boot#UUID=}" != "$(blkid -po value -s UUID "/dev/$nome")" ] || exit 0 ;;
+    LABEL=*) [ "${boot#LABEL=}" != "$(blkid -po value -s LABEL "/dev/$nome")" ] || exit 0 ;;
+  esac
+elif [ "$aqui" = "$(dirname "$raiz")" ]; then
+  exit 0
+fi
+exec blockdev --setro "/dev/$nome"

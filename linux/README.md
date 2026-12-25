@@ -50,6 +50,15 @@ Na primeira vez que liga, o Pyxel cresce até ocupar o pendrive todo.
 
 O `testar.ps1` testa o gravador com discos virtuais. Ele roda no GitHub Actions a cada mudança.
 
+## Instalar ao lado do Windows
+
+São dois passos, e nenhum formata ou redimensiona algo por conta própria:
+
+1. No Windows, o `PyxelEspaco.exe` (pasta `preparar-ssd/`) examina o disco, mostra o que vai mudar e só continua com um Sim. O próprio Windows encolhe o C: e cria duas partições: um boot só do Pyxel (300 MB) e o espaço do sistema. Ele para se houver BitLocker, disco com erro, atualização pendente ou pouco espaço, e desfaz tudo se algo falhar no meio.
+2. No Pyxel do pendrive, `instalar` copia o sistema, com o login e os projetos, para essas duas partições. O boot do Windows não é tocado, e ele continua sendo o padrão até o Pyxel ligar uma vez pelo SSD. Depois disso, um menu abre com os dois.
+
+O `testar.ps1` dessa pasta testa o primeiro passo com discos virtuais, e o `testar-dual.py` testa o caminho inteiro em um PC virtual com o Windows de avaliação. Os dois rodam no GitHub Actions.
+
 ## Atualizar
 
 `atualizar`, dentro do Pyxel, baixa a versão nova do GitHub e instala por cima, sem apagar o login nem os arquivos. A inicialização anterior continua no menu de boot, caso a nova não ligue. Na versão 0.1.0, que ainda não sabia fazer isso, digite uma vez:
@@ -60,9 +69,10 @@ Para publicar uma versão, mude o número em `programas/pyxel/Cargo.toml`: ao ch
 
 ## Discos do computador
 
-Os discos internos entram só para leitura, para um erro aqui dentro não alcançar o Windows. `discos` mostra o estado de cada um, e `discos liberar NOME` libera até desligar. É uma proteção contra acidentes, não contra quem tem `sudo` e quer passar por ela.
+Os discos internos entram só para leitura, para um erro aqui dentro não alcançar o Windows. `discos` mostra o estado de cada um, e `discos liberar NOME` libera até desligar. Com o Pyxel instalado no mesmo disco do Windows, a proteção vale para cada partição do Windows. É uma proteção contra acidentes, não contra quem tem `sudo` e quer passar por ela.
 
 O arquivo `/etc/claude-code/CLAUDE.md` explica o Pyxel e essas regras ao Claude Code de dentro.
+Ao lado dele, `managed-settings.json` deixa o português do Brasil como a língua das respostas.
 
 ## Construir
 

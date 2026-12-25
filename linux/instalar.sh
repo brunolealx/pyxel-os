@@ -10,14 +10,15 @@ r=${1%/} programas=$2 versao=$3
 cp -r "$aqui/raiz/." "$r/"
 chmod 440 "$r/etc/sudoers.d/pyxel"
 install -m755 "$programas/pyxel-tela" "$r/usr/lib/pyxel/"
+install -m755 "$aqui/grub.sh" "$r/usr/lib/pyxel/"
 install -m755 "$programas/pyxel" "$r/usr/local/bin/"
-for c in ajuda sobre rede wifi teclado claude entrar atualizar modulo modulos discos desligar reiniciar; do
+for c in ajuda sobre rede wifi teclado claude entrar atualizar modulo modulos discos instalar desligar reiniciar; do
   ln -sfn pyxel "$r/usr/local/bin/$c"
 done
 mkdir -p "$r/usr/share/pyxel/modulos"
 cp -r "$aqui/modulos/." "$r/usr/share/pyxel/modulos/"
 
-systemctl --root="$r/" enable pyxel-abertura pyxel-tela pyxel-cresce NetworkManager systemd-resolved systemd-timesyncd
+systemctl --root="$r/" enable pyxel-abertura pyxel-tela pyxel-cresce pyxel-ssd NetworkManager systemd-resolved systemd-timesyncd
 systemctl --root="$r/" disable getty@tty1 NetworkManager-wait-online e2scrub_reap
 # O console-setup (dependencia do kbd) recarregaria o teclado americano por cima do nosso
 systemctl --root="$r/" mask apt-daily.timer apt-daily-upgrade.timer keyboard-setup console-setup

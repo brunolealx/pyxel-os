@@ -22,7 +22,7 @@ PACOTES="linux-image-$KERNEL $(printf 'linux-firmware-%s ' $FIRMWARE) intel-micr
   network-manager wpasupplicant iproute2 iputils-ping curl ca-certificates openssh-client
   sudo git nano less procps jq file unzip pciutils bash-completion python3-minimal
   kbd locales tzdata
-  fdisk cloud-guest-utils e2fsprogs dosfstools"
+  fdisk cloud-guest-utils e2fsprogs dosfstools efibootmgr"
 
 echo "== Programas do Pyxel"
 (cd "$aqui/programas" && cargo build --release --locked)

@@ -1,0 +1,15 @@
+[Unit]
+Description=Poe o menu do Pyxel em primeiro depois que ele ligou pelo SSD
+After=pyxel-tela.service
+ConditionPathExists=/etc/pyxel/windows
+ConditionPathExists=!/var/lib/pyxel/ssd-confirmado
+
+[Service]
+Type=oneshot
+# So depois de a tela ficar de pe por um tempo
+ExecStartPre=/bin/sleep 15
+ExecStartPre=/usr/bin/systemctl is-active pyxel-tela.service
+ExecStart=/usr/lib/pyxel/confirma-ssd
+
+[Install]
+WantedBy=multi-user.target
