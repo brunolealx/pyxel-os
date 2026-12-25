@@ -182,8 +182,8 @@ roda("truncate", "-s", "120G", SSD)
 shutil.copy("/usr/share/OVMF/OVMF_VARS_4M.ms.fd", VARS)
 
 print("Instalando o Windows...", flush=True)
-pc = PC("-drive", f"file={iso},media=cdrom,if=none,id=cd,readonly=on", "-device", "ide-cd,drive=cd,bootindex=1",
-        "-drive", f"file={pasta}/extras.iso,media=cdrom,if=none,id=cd2,readonly=on", "-device", "ide-cd,drive=cd2")
+pc = PC("-drive", f"file={iso},media=cdrom,if=none,id=cd,readonly=on", "-device", "ide-cd,bus=ide.0,drive=cd,bootindex=1",
+        "-drive", f"file={pasta}/extras.iso,media=cdrom,if=none,id=cd2,readonly=on", "-device", "ide-cd,bus=ide.1,drive=cd2")
 for _ in range(12):  # Press any key to boot from CD
     pc.digita(" ")
     time.sleep(1)
