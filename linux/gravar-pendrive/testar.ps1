@@ -38,27 +38,24 @@ function Soma($numero, $bytes) {
     [Convert]::ToHexString($h.GetHashAndReset())
 }
 
-# Quais MB do disco nao batem com a imagem
-function Diferentes($numero) {
+# O disco tem que ficar igual a imagem. A excecao e o cabecalho do GPT: ao ver o disco novo,
+# o Windows leva a copia da tabela para o fim dele e anota isso ali (bytes 0x210 a 0x237).
+function Igual($numero) {
     $d = [IO.File]::Open("\\.\PhysicalDrive$numero", "Open", "Read", "ReadWrite")
     $i = [IO.File]::OpenRead("$pasta\img")
     $x = [byte[]]::new(1MB); $y = [byte[]]::new(1MB)
+    $diferentes = @()
     for ($mb = 0; $mb -lt $tamanhoImg / 1MB; $mb++) {
         $d.ReadExactly($x, 0, 1MB); $i.ReadExactly($y, 0, 1MB)
-        if (-not [Linq.Enumerable]::SequenceEqual($x, $y)) {
-            $mb
-            $n = 0
-            for ($k = 0; $k -lt 1MB -and $n -lt 24; $k++) {
-                if ($x[$k] -ne $y[$k]) { Write-Host ("  MB {0} byte {1:x}: {2:x2} era {3:x2}" -f $mb, $k, $x[$k], $y[$k]); $n++ }
-            }
-        }
+        if ($mb -eq 0) { [Array]::Copy($y, 0x210, $x, 0x210, 0x28) }
+        if (-not [Linq.Enumerable]::SequenceEqual($x, $y)) { $diferentes += $mb }
     }
     $d.Close(); $i.Close()
+    if ($diferentes) { Write-Host "MB diferentes: $diferentes" }
+    -not $diferentes
 }
 
 function Rodar { $script:saida = (& "$pasta\teste.exe" 2>&1) -join "`n"; $script:codigo = $LASTEXITCODE; Write-Host $saida }
-
-$certa = (Get-FileHash "$pasta\img" -Algorithm SHA256).Hash
 
 Rodar
 Afirmar ($codigo -eq 1 -and $saida -match "nenhum pendrive") "sem pendrive, para"
@@ -87,8 +84,7 @@ $preso = [IO.File]::Open("P:\EFI\boot\Pyxel.exe", "Open", "Read", "ReadWrite")
 Rodar
 $preso.Dispose()
 Afirmar ($codigo -eq 0) "grava mesmo com um arquivo aberto"
-$dif = @(Diferentes $a); Write-Host "MB diferentes: $dif"
-Afirmar ((Soma $a $tamanhoImg) -eq $certa) "o disco ficou igual a imagem"
+Afirmar (Igual $a) "o disco ficou igual a imagem"
 Afirmar ((Get-Content "C:\pyxel\copia-do-pendrive\Pyxel.exe") -eq "pyxel do zero") "copiou a EFI\boot"
 Afirmar (Test-Path "C:\pyxel\copia-do-pendrive\repo\.git\objeto") "copiou as subpastas"
 $partes = Get-Partition -DiskNumber $a
@@ -96,6 +92,6 @@ $partes | Format-Table | Out-String | Write-Host
 Afirmar ((Get-Disk $a).PartitionStyle -eq "GPT" -and $partes.Count -eq 3) "o Windows ve as tres particoes novas"
 
 Rodar
-Afirmar ($codigo -eq 0 -and (Soma $a $tamanhoImg) -eq $certa) "grava de novo por cima do Pyxel"
+Afirmar ($codigo -eq 0 -and (Igual $a)) "grava de novo por cima do Pyxel"
 Dismount-DiskImage "$env:TEMP\AAA.vhd" | Out-Null
 Write-Host "TUDO CERTO"
