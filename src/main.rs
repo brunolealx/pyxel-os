@@ -104,7 +104,7 @@ fn banner(st: &SystemTable) {
     cor(st, VERDE);
     print_str(st, "\r\n  ================================\r\n");
     cor(st, BRANCO);
-    print_str(st, "        PYXEL OS - v1.2\r\n");
+    print_str(st, "        PYXEL OS - v1.3\r\n");
     cor(st, CIANO);
     print_str(st, "   o sistema operacional do Bruno\r\n");
     cor(st, VERDE);
@@ -159,7 +159,7 @@ fn comando(st: &SystemTable, linha: &[u8]) -> bool {
         } else if contem(linha, "quem") {
             print_str(st, "  Pyxel: Sou o Pyxel, o assistente do Bruno,\r\n  agora dentro do Pyxel OS.\r\n");
         } else if contem(linha, "versao") {
-            print_str(st, "  Pyxel: Estamos na v1.2, Bruno.\r\n");
+            print_str(st, "  Pyxel: Estamos na v1.3, Bruno.\r\n");
         } else if contem(linha, "tchau") {
             print_str(st, "  Pyxel: Tchau, Bruno! Digita 'sair'\r\n  pra desligar.\r\n");
         } else if contem(linha, "obrigado") || contem(linha, "valeu") {
@@ -229,7 +229,7 @@ struct Snp {
     reset: usize, shutdown: usize,
     receive_filters: extern "efiapi" fn(*mut Snp, u32, u32, u8, usize, *const u8) -> Status,
     station_address: usize, statistics: usize, mcast_ip_to_mac: usize, nvdata: usize,
-    get_status: usize,
+    get_status: extern "efiapi" fn(*mut Snp, *mut u32, *mut *mut u8) -> Status,
     transmit: extern "efiapi" fn(*mut Snp, usize, usize, *const u8, *const u8, *const u8, *const u16) -> Status,
     receive: extern "efiapi" fn(*mut Snp, *mut usize, *mut usize, *mut u8, *mut u8, *mut u8, *mut u16) -> Status,
     wait_for_packet: usize,
@@ -308,8 +308,12 @@ fn rede_dhcp(st: &SystemTable, snp: *mut Snp) {
         cor(st, BRANCO);
         return;
     }
+    let mut lixo: *mut u8 = core::ptr::null_mut();
+    let mut irq: u32 = 0;
+    for _ in 0..1000 { let _ = (s.get_status)(snp, &mut irq, &mut lixo); }
     // Espera a resposta
     let mut buf = [0u8; 1514];
+    let mut recebidos: u32 = 0;
     for rodada in 0..5_000_000u32 {
         if rodada > 0 && rodada % 1_000_000 == 0 {
             let _ = (s.transmit)(snp, 14, 292, pkt2.as_ptr(), origem.as_ptr(), destino.as_ptr(), &proto);
@@ -318,6 +322,7 @@ fn rede_dhcp(st: &SystemTable, snp: *mut Snp) {
         let mut cab: usize = 0;
         let r = (s.receive)(snp, &mut cab, &mut tam, buf.as_mut_ptr(),
             core::ptr::null_mut(), core::ptr::null_mut(), core::ptr::null_mut());
+        if r == 0 { recebidos += 1; }
         if r == 0 && tam > 14 + 20 + 8 + 20 {
             let ihl = ((buf[14] & 0x0F) as usize) * 4;
             let udp_r = 14 + ihl;
@@ -336,7 +341,9 @@ fn rede_dhcp(st: &SystemTable, snp: *mut Snp) {
             }
         }
     }
-    print_str(st, "  Pyxel: Ninguem respondeu o DHCP ainda.\r\n");
+    print_str(st, "  Pyxel: Ninguem respondeu o DHCP ainda.\r\n  Pacotes vistos: ");
+    print_num(st, recebidos);
+    print_str(st, "\r\n");
     cor(st, BRANCO);
 }
 
