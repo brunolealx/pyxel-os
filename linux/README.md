@@ -50,6 +50,17 @@ Na primeira vez que liga, o Pyxel cresce até ocupar o pendrive todo.
 
 O `testar.ps1` testa o gravador com discos virtuais. Ele roda no GitHub Actions a cada mudança.
 
+## Mudar o Pyxel com ele ligado
+
+`aplicar`, dentro do Pyxel, compila o código desta pasta e troca no sistema em uso o que mudou. `desfazer` volta ao que era antes do último `aplicar` ou `atualizar`. Nada do que está aberto fecha:
+
+- o `pyxel-guarda` é o dono do terminal, e abre o `pyxel-tela` só para desenhar;
+- na troca, a tela antiga entrega à nova o que estava escrito, e o shell e o Claude nem percebem;
+- se a tela nova cair ou não responder logo depois de abrir, entra a anterior (`pyxel-tela.anterior`), e o `aplicar` desfaz o resto;
+- se nenhuma das duas funcionar, sobra o console em texto.
+
+Ainda pedem reinício: o começo do boot (`raiz/etc/initramfs-tools`), o menu de boot, o serviço da tela, o próprio guarda (quando a `VERSAO` dele muda) e o kernel do Linux. O `aplicar` diz quando é o caso.
+
 ## Instalar ao lado do Windows
 
 São dois passos, e nenhum formata ou redimensiona algo por conta própria:

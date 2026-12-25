@@ -1,0 +1,8 @@
+[package]
+name = "pyxel-guarda"
+version = "0.1.0"
+edition = "2021"
+description = "Segura o terminal aberto enquanto a tela do Pyxel troca de versao"
+
+[dependencies]
+libc = "0.2"

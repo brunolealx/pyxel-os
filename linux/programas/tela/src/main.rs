@@ -1,5 +1,10 @@
 //! Tela do Pyxel na base Linux: a cara vem do `pyxel-nucleo`, e aqui ela ganha
 //! um terminal de verdade dentro da janela.
+//!
+//! - `janela`: a tela de verdade, aberta pelo `pyxel-guarda`, que e o dono do terminal;
+//! - `abertura`: a animacao do boot;
+//! - `testa`: desenha tudo na memoria e sai, para o `aplicar` conferir uma versao nova.
+mod estado;
 mod fonte;
 mod linux;
 
@@ -11,9 +16,9 @@ use alacritty_terminal::vte::ansi::{Color, CursorShape, NamedColor, Processor, R
 use fonte::Letras;
 use linux::{Console, Pty, Video};
 use pyxel_nucleo::{Area, Fonte, Medidas, Tela, CLARO, FUNDO_JANELA};
-use std::io::ErrorKind;
+use std::fs::File;
+use std::io::{ErrorKind, Read, Seek, Write};
 use std::os::fd::AsRawFd;
-use std::os::unix::process::CommandExt;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::{Duration, Instant};
 
@@ -40,16 +45,36 @@ impl Dimensions for Tamanho {
 struct Celula { letra: char, frente: u32, fundo: u32, risco: u8, largo: bool }
 const APAGADA: Celula = Celula { letra: '\0', frente: 0, fundo: 0, risco: 0, largo: false };
 
+/// O `pyxel-guarda` abre outro shell quando a tela sai com este codigo.
+const SHELL_ACABOU: i32 = 10;
+
 fn main() {
-    if std::env::args().nth(1).as_deref() == Some("abertura") {
-        return abertura();
+    let r = match std::env::args().nth(1).as_deref() {
+        Some("abertura") => { abertura(); Ok(()) }
+        Some("janela") => roda(),
+        Some("testa") => testa(),
+        _ => Err(std::io::Error::other("use janela, abertura ou testa")),
+    };
+    if let Err(e) = r {
+        eprintln!("Tela do Pyxel: {e}");
+        std::process::exit(1);
     }
-    if let Err(e) = roda() {
-        // Sem tela grafica o sistema continua usavel, em texto puro.
-        eprintln!("Tela do Pyxel indisponivel ({e}). Abrindo em texto.");
-        let e = std::process::Command::new("/bin/bash").arg("-l").env("TERM", "linux").exec();
-        eprintln!("{e}");
+}
+
+fn testa() -> std::io::Result<()> {
+    for (larg, alt) in [(1024, 768), (1920, 1080), (3840, 2160)] {
+        let mut video = Video::de_teste(larg, alt);
+        let (pty, _outro_lado) = Pty::de_teste()?;
+        let mut app = App::novo(&video, Letras::carrega(PASTA_FONTES), pty)?;
+        app.leitor.advance(&mut app.term, "pyxel> \x1b[1;32mação\x1b[m 漢字 ─│ \x1b[7mfim".as_bytes());
+        app.desenha_tudo(&mut video);
+        app.tecla(F11);
+        app.desenha_tudo(&mut video);
+        let texto = estado::guarda(&mut app.term);
+        if !texto.contains("ação") { return Err(std::io::Error::other("o terminal perdeu o texto")); }
     }
+    println!("ok");
+    Ok(())
 }
 
 /// Mostra que o sistema esta ligando, ate alguem mandar parar. A placa de video pode
@@ -80,11 +105,21 @@ fn abertura() {
 }
 
 fn roda() -> std::io::Result<()> {
+    linux::prepara_sinais();
+    let pty = Pty { mestre: linux::recebido("PYXEL_TERMINAL")? };
+    let mut passagem = File::from(linux::recebido("PYXEL_ESTADO")?);
+    let vida = linux::recebido("PYXEL_VIDA")?;
     let mut video = abre_video()?;
     let letras = Letras::carrega(PASTA_FONTES);
-    linux::prepara_sinais();
     let console = Console::assume()?;
-    let mut app = App::novo(&video, letras)?;
+    let mut app = App::novo(&video, letras, pty)?;
+    app.continua(&mut passagem)?;
+    if std::env::var_os("PYXEL_REFAZ").is_some() {
+        // A tela de antes caiu: mudar o tamanho faz os programas se desenharem de novo
+        app.pty.redimensiona(app.m.colunas - 1, app.m.linhas);
+        std::thread::sleep(Duration::from_millis(100));
+        app.pty.redimensiona(app.m.colunas, app.m.linhas);
+    }
     app.desenha_tudo(&mut video);
 
     let mut visivel = true;
@@ -101,8 +136,8 @@ fn roda() -> std::io::Result<()> {
                 Err(e) => return Err(e),
             }
         }
-        if le {
-            app.le_terminal(&mut saida)?;
+        if le && !app.le_terminal(&mut saida) {
+            std::process::exit(SHELL_ACABOU);
         }
         app.responde();
         app.envia();
@@ -111,6 +146,7 @@ fn roda() -> std::io::Result<()> {
         let passou = agora - segundo >= Duration::from_millis(500);
         if passou {
             segundo = agora;
+            let _ = linux::escreve(vida.as_raw_fd(), b".");
             if video.trocou() {
                 if let Ok(novo) = Video::abre() {
                     video = novo;
@@ -131,8 +167,7 @@ fn roda() -> std::io::Result<()> {
             app.desenha_barra(&mut video);
         }
     }
-    let _ = app.pty.shell.kill();
-    Ok(())
+    app.guarda(&mut passagem)
 }
 
 /// O driver da placa pode levar alguns segundos para aparecer.
@@ -167,15 +202,36 @@ fn medidas(v: &Video, ampliada: bool) -> Option<Medidas> {
 }
 
 impl App {
-    fn novo(v: &Video, letras: Letras) -> std::io::Result<Self> {
+    fn novo(v: &Video, letras: Letras, pty: Pty) -> std::io::Result<Self> {
         let m = medidas(v, false).ok_or_else(|| std::io::Error::other("tela pequena demais"))?;
         let (envia, avisos) = channel();
         let term = Term::new(Config::default(), &Tamanho(m.colunas, m.linhas), Avisos(envia));
+        pty.redimensiona(m.colunas, m.linhas);
         Ok(App {
             letras, pixels: vec![0; v.larg * v.alt], m, ampliada: false, term,
-            leitor: Processor::new(), avisos, pty: Pty::abre(m.colunas, m.linhas)?,
+            leitor: Processor::new(), avisos, pty,
             pendente: Vec::new(), mostra: Vec::new(), inicio: Instant::now(), piscando: false,
         })
+    }
+
+    /// Deixa para a proxima tela a letra (normal ou ampliada) e o que o terminal mostra.
+    fn guarda(&mut self, f: &mut File) -> std::io::Result<()> {
+        f.set_len(0)?;
+        f.rewind()?;
+        f.write_all(if self.ampliada { b"A" } else { b"N" })?;
+        f.write_all(estado::guarda(&mut self.term).as_bytes())
+    }
+
+    /// Continua de onde a tela anterior parou.
+    fn continua(&mut self, f: &mut File) -> std::io::Result<()> {
+        let mut dados = Vec::new();
+        f.rewind()?;
+        f.read_to_end(&mut dados)?;
+        if let Some((letra, texto)) = dados.split_first() {
+            if *letra == b'A' { self.tecla(F11); }
+            self.leitor.advance(&mut self.term, texto);
+        }
+        Ok(())
     }
 
     fn mede(&mut self, v: &Video) {
@@ -213,26 +269,17 @@ impl App {
         false
     }
 
-    fn le_terminal(&mut self, buf: &mut [u8]) -> std::io::Result<()> {
+    /// Devolve false quando o shell terminou.
+    fn le_terminal(&mut self, buf: &mut [u8]) -> bool {
         // Limite por volta, para o teclado e o relogio nao esperarem uma saida enorme.
         for _ in 0..16 {
             match linux::le(self.pty.mestre.as_raw_fd(), buf) {
                 Ok(n) if n > 0 => self.leitor.advance(&mut self.term, &buf[..n]),
                 Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => break,
-                // O shell terminou: abre outro no lugar.
-                _ => {
-                    let _ = self.pty.shell.kill();
-                    let _ = self.pty.shell.wait();
-                    std::thread::sleep(Duration::from_millis(300));
-                    self.pendente.clear();
-                    self.leitor = Processor::new();
-                    self.leitor.advance(&mut self.term, b"\x1bc");
-                    self.pty = Pty::abre(self.m.colunas, self.m.linhas)?;
-                    break;
-                }
+                _ => return false,
             }
         }
-        Ok(())
+        true
     }
 
     /// Respostas que os programas pedem ao terminal, como posicao do cursor e cores.

@@ -1,0 +1,14 @@
+#!/bin/bash
+# Troca a tela em uso pela que esta instalada. Falha se ela nao funcionar e o guarda usar a anterior.
+set -euo pipefail
+viva=/run/pyxel-tela/viva
+pid=$(systemctl show -P MainPID pyxel-tela)
+rm -f $viva
+kill -HUP "$pid"
+for _ in $(seq 90); do
+  sleep 0.5
+  [ ! -s $viva ] || break
+done
+# Um tempo a mais, para o caso de ela cair logo depois de abrir
+sleep 4
+[ "$(systemctl show -P MainPID pyxel-tela)" = "$pid" ] && [ "$(cat $viva 2>/dev/null)" = /usr/lib/pyxel/pyxel-tela ]

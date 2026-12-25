@@ -11,13 +11,17 @@ principal() {
     echo "O Pyxel já está na versão $atual."
     return
   fi
+  if [[ $atual == *mudanças* ]] && [ "${1:-}" != trocar ]; then
+    echo "Este Pyxel tem mudanças suas, que a versão $nova do GitHub trocaria. O código delas continua em ~/projetos."
+    echo "Para trazer a versão do GitHub mesmo assim: atualizar trocar"
+    return
+  fi
   echo "Atualizando o Pyxel da versão $atual para a $nova..."
   temp=$(mktemp -d)
   trap "rm -rf '$temp'" EXIT
   curl -fL --proto '=https' --retry 3 -# -o "$temp/pacote" "$site/download/pyxel-atualizacao.tar.gz"
   tar -xzf "$temp/pacote" -C "$temp" --no-same-owner
   sudo "$temp/pyxel-atualizacao/aplicar.sh"
-  echo "Pronto. A versão $nova começa a valer depois de: reiniciar"
 }
 # Em funcao, para um download cortado no meio nao rodar pela metade
-principal
+principal "$@"

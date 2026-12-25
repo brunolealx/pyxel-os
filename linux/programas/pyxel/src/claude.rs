@@ -7,7 +7,8 @@ use serde_json::Value;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::{env, fs, thread, time::Duration};
+use std::io::{IsTerminal, Read};
+use std::{env, fs, thread, time::{Duration, Instant}};
 
 const PACOTE: &str = "https://registry.npmjs.org/@anthropic-ai/claude-code-linux-x64/latest";
 const ORIGEM: &str = "https://registry.npmjs.org/";
@@ -20,6 +21,7 @@ pub fn abre(args: &[String]) -> Resultado {
         println!("{CIANO}Primeira vez: vou baixar o Claude Code (uns 160 MB).{NORMAL}");
         instala()?;
     }
+    carrega(true);
     // Com argumentos e uso avancado, como `claude --version`: vai direto.
     if args.is_empty() && !entrou() {
         entra()?;
@@ -33,6 +35,35 @@ pub fn abre(args: &[String]) -> Resultado {
     let e = Command::new(programa()).args(args).env("DISABLE_AUTOUPDATER", "1").exec();
     Err(format!("Não consegui abrir o Claude Code: {e}"))
 }
+
+/// O programa tem uns 320 MB. Lido em ordem ele vem mais rapido do pendrive do que aos
+/// pedacos, e da para mostrar o quanto falta. Se ja estiver na memoria, nem aparece.
+fn carrega(mostra: bool) {
+    let Ok(mut f) = fs::File::open(programa()) else { return };
+    let total = f.metadata().map_or(0, |m| m.len());
+    let livre = fs::read_to_string("/proc/meminfo").unwrap_or_default().lines()
+        .find_map(|l| l.strip_prefix("MemAvailable:")?.split_whitespace().next()?.parse::<u64>().ok()).unwrap_or(0) * 1024;
+    if total == 0 || livre < total * 3 {
+        return;
+    }
+    let mostra = mostra && std::io::stderr().is_terminal();
+    let inicio = Instant::now();
+    let (mut lido, mut mostrado) = (0, None);
+    let mut buf = vec![0; 1 << 20];
+    while let Ok(n) = f.read(&mut buf) {
+        if n == 0 { break; }
+        lido += n as u64;
+        let parte = lido * 100 / total;
+        if mostra && inicio.elapsed() > Duration::from_millis(400) && mostrado != Some(parte) {
+            eprint!("\r{CIANO}Abrindo o Claude... {parte}%{NORMAL}");
+            mostrado = Some(parte);
+        }
+    }
+    if mostrado.is_some() { eprint!("\r\x1b[K"); }
+}
+
+/// Logo depois do boot, para o primeiro `claude` abrir rapido.
+pub fn adianta() { carrega(false); }
 
 pub fn entrou() -> bool {
     let p = programa();

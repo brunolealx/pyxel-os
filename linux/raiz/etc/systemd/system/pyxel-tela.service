@@ -9,10 +9,12 @@ StartLimitIntervalSec=0
 User=pyxel
 PAMName=login
 WorkingDirectory=/home/pyxel
+RuntimeDirectory=pyxel-tela
 ExecStartPre=+-/usr/bin/loadkeys -u -q -C /dev/tty1 /etc/pyxel/teclado.kmap
 # Com Conflicts= o systemd nem chegaria a abrir a tela de abertura
 ExecStartPre=+-/usr/bin/systemctl stop pyxel-abertura.service
-ExecStart=/usr/lib/pyxel/pyxel-tela
+ExecStart=/usr/lib/pyxel/pyxel-guarda
+# Sem ExecReload: ele reabriria o tty1 e derrubaria a tela. A troca e pelo troca-tela.
 TTYPath=/dev/tty1
 TTYReset=yes
 TTYVHangup=yes

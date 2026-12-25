@@ -1,0 +1,13 @@
+[Unit]
+Description=Le o Claude Code do disco antes de alguem pedir
+After=pyxel-tela.service
+
+[Service]
+User=pyxel
+Nice=19
+IOSchedulingClass=idle
+ExecStartPre=/bin/sleep 3
+ExecStart=/usr/local/bin/pyxel adianta
+
+[Install]
+WantedBy=multi-user.target

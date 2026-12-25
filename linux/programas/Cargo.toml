@@ -1,6 +1,6 @@
 # Programas do Pyxel para a base Linux. Separados do sistema feito do zero, na raiz do repositorio.
 [workspace]
-members = ["nucleo", "tela", "pyxel"]
+members = ["nucleo", "tela", "guarda", "pyxel"]
 resolver = "2"
 
 [profile.release]
@@ -8,3 +8,10 @@ panic = "abort"
 opt-level = 2
 lto = true
 strip = true
+
+# Para o comando aplicar: compila rapido dentro do Pyxel
+[profile.rapido]
+inherits = "release"
+opt-level = 1
+lto = false
+incremental = true
