@@ -1,0 +1,26 @@
+[Unit]
+Description=Tela do Pyxel
+After=systemd-user-sessions.service getty-pre.target pyxel-cresce.service
+Conflicts=getty@tty1.service
+After=getty@tty1.service
+StartLimitIntervalSec=0
+
+[Service]
+User=pyxel
+PAMName=login
+WorkingDirectory=/home/pyxel
+ExecStartPre=+-/usr/bin/loadkeys -u -q -C /dev/tty1 /etc/pyxel/teclado.kmap
+ExecStart=/usr/lib/pyxel/pyxel-tela
+TTYPath=/dev/tty1
+TTYReset=yes
+TTYVHangup=yes
+StandardInput=tty
+StandardOutput=tty
+StandardError=tty
+UtmpIdentifier=tty1
+Restart=always
+RestartSec=1
+TimeoutStopSec=5
+
+[Install]
+WantedBy=multi-user.target

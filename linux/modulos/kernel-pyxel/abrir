@@ -1,0 +1,17 @@
+#!/bin/bash
+# Compila o Pyxel feito do zero e abre no QEMU, em texto, dentro deste terminal.
+set -euo pipefail
+cd ~/projetos/pyxel-os
+~/.cargo/bin/cargo build --release --target x86_64-unknown-uefi
+temp=$(mktemp -d)
+trap 'rm -rf "$temp"' EXIT
+mkdir -p "$temp/disco/EFI/BOOT"
+cp target/x86_64-unknown-uefi/release/meu-so.efi "$temp/disco/EFI/BOOT/BOOTX64.EFI"
+cp /usr/share/OVMF/OVMF_VARS_4M.fd "$temp/vars.fd"
+# Sem placa de video o Pyxel cai no modo texto, que sai pela serial
+echo "Para sair: Ctrl+A e depois X"
+qemu-system-x86_64 -accel kvm -accel tcg -m 512 -vga none -display none -serial mon:stdio \
+  -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd \
+  -drive if=pflash,format=raw,file="$temp/vars.fd" \
+  -drive format=raw,file=fat:rw:"$temp/disco" \
+  -netdev user,id=rede -device virtio-net-pci,netdev=rede

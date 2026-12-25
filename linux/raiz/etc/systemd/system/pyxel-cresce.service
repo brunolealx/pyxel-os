@@ -1,0 +1,10 @@
+[Unit]
+Description=Usa o disco inteiro para o Pyxel
+After=local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/pyxel/cresce
+
+[Install]
+WantedBy=multi-user.target

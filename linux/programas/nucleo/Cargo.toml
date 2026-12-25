@@ -1,0 +1,5 @@
+[package]
+name = "pyxel-nucleo"
+version = "0.1.0"
+edition = "2021"
+description = "A cara do Pyxel: desenho sem depender de nenhum kernel"
