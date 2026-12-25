@@ -5,9 +5,12 @@ Sistema operacional do Bruno, feito do zero em Rust (no_std, direto na UEFI).
 - v0.1 - primeiro boot em C puro
 - v0.2 - refeito em Rust
 - v0.3 - shell com comandos: ajuda, sobre, limpar, eco, sair
+- v1.6 - abre direto na tela gráfica, com o terminal na janela e relógio na barra
 
 Nasceu em 25/12/2026. Arquitetura: interface, serviços, kernel e drivers em Rust; Assembly só no baixo nível.
 
 `BOOTX64.EFI.b64` é o sistema pronto (base64). O iniciador baixa e decodifica a cada abertura.
 
 O iniciador para Windows é um programa separado, em [`iniciador/`](iniciador/); não faz parte do sistema.
+
+A fonte da tela é a [Spleen](https://github.com/fcambus/spleen), de Frederic Cambus (licença BSD de 2 cláusulas, em `src/fonte.rs`).
