@@ -1,8 +1,10 @@
 @echo off
 title Pyxel OS
+powershell -Command "$r = Invoke-RestMethod 'https://data.jsdelivr.com/v1/packages/gh/brunolealx/pyxel-os/resolved?branch=main'; $r.version | Out-File -Encoding ascii commit.txt"
+set /p COMMIT=<commit.txt
 if "%PYXEL_ATUALIZADO%"=="1" goto abrir
 echo Atualizando o iniciador...
-powershell -Command "try { Invoke-WebRequest -Uri ('https://cdn.jsdelivr.net/gh/brunolealx/pyxel-os@main/pyxel-os.txt?t=' + [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()) -OutFile 'pyxel-os-novo.txt' } catch {}"
+powershell -Command "try { Invoke-WebRequest -Uri 'https://cdn.jsdelivr.net/gh/brunolealx/pyxel-os@%COMMIT%/pyxel-os.txt' -OutFile 'pyxel-os-novo.txt' } catch {}"
 if exist pyxel-os-novo.txt (
   copy /Y pyxel-os-novo.txt "%~f0" >nul
   del pyxel-os-novo.txt
@@ -11,8 +13,8 @@ if exist pyxel-os-novo.txt (
   exit /b
 )
 :abrir
-echo Buscando a versao mais nova do Pyxel OS no GitHub...
-powershell -Command "Invoke-WebRequest -Uri ('https://cdn.jsdelivr.net/gh/brunolealx/pyxel-os@main/BOOTX64.EFI.b64?t=' + [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()) -OutFile 'BOOTX64.EFI.b64'; [IO.File]::WriteAllBytes('BOOTX64.EFI', [Convert]::FromBase64String((Get-Content 'BOOTX64.EFI.b64' -Raw)))"
+echo Buscando a versao mais nova do Pyxel OS...
+powershell -Command "Invoke-WebRequest -Uri 'https://cdn.jsdelivr.net/gh/brunolealx/pyxel-os@%COMMIT%/BOOTX64.EFI.b64' -OutFile 'BOOTX64.EFI.b64'; [IO.File]::WriteAllBytes('BOOTX64.EFI', [Convert]::FromBase64String((Get-Content 'BOOTX64.EFI.b64' -Raw)))"
 echo Atualizado! Abrindo na maquina virtual com rede...
 mkdir pendrive\EFI\BOOT 2>nul
 copy /Y BOOTX64.EFI pendrive\EFI\BOOT\ >nul
