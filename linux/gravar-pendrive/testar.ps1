@@ -12,7 +12,7 @@ function Afirmar($ok, $texto) {
 
 function DiskPart($linhas) {
     $linhas | Set-Content "$env:TEMP\dp.txt"
-    $saida = diskpart /s "$env:TEMP\dp.txt"
+    $saida = diskpart.exe /s "$env:TEMP\dp.txt"
     if ($LASTEXITCODE) { throw ($saida -join "`n") }
 }
 

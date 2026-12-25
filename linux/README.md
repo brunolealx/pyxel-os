@@ -12,6 +12,7 @@ Uma versão do Pyxel que liga sozinha pelo pendrive e roda o Claude Code dentro 
 | `modulos` | As partes que se encaixam no sistema | Cada uma por si |
 | `raiz` | Arquivos de configuração copiados para o sistema | Sim |
 | `abrir-no-windows` | Programa para testar no QEMU, no Windows | Não faz parte do sistema |
+| `gravar-pendrive` | Programa do Windows que instala o Pyxel em um pendrive | Não faz parte do sistema |
 
 Para levar a tela para outro kernel, reaproveite o `nucleo` e escreva o equivalente do `linux.rs`.
 
@@ -35,17 +36,31 @@ Como não há navegador no sistema, o Pyxel mostra um endereço (e um QR code) p
 
 O login fica em `~/.claude`, no próprio disco ou pendrive, e continua lá depois de desligar. **Quem pegar o pendrive entra no sistema sem senha e usa a sua conta.** Se perder o pendrive, encerre a sessão nas configurações da conta Claude.
 
+## Instalar em um pendrive
+
+No Windows, deixe o `PyxelPendrive.exe` na mesma pasta dos arquivos `PyxelPendrive-VERSAO.001`, `.002`... e abra. Ele:
+
+1. confere os arquivos inteiros antes de tocar em qualquer disco;
+2. procura um pendrive, e para se achar nenhum ou mais de um. Só aceita disco removível ligado por USB, e nunca o disco do Windows;
+3. mostra modelo, tamanho e conteúdo, e só segue com o seu "Sim";
+4. copia a pasta `EFI\boot` do pendrive para `C:\pyxel\copia-do-pendrive`;
+5. **apaga o pendrive inteiro**, grava, lê tudo de volta e compara.
+
+Na primeira vez que liga, o Pyxel cresce até ocupar o pendrive todo.
+
+O `testar.ps1` testa o gravador com discos virtuais. Ele roda no GitHub Actions a cada mudança.
+
 ## Construir
 
 Em Ubuntu 24.04, como root, com os pacotes listados no começo do script:
 
     ./construir.sh saida
 
-Saem um arquivo `.qcow2` e o mesmo arquivo em duas partes, para download. O `.qcow2` abre direto no QEMU e liga em UEFI (com ou sem Secure Boot) e em BIOS antigo.
+Saem um arquivo `.qcow2`, o mesmo arquivo em duas partes, para download, e os arquivos do pendrive (`PyxelPendrive-...`). O `.qcow2` abre direto no QEMU e liga em UEFI (com ou sem Secure Boot) e em BIOS antigo.
 
-O programa para Windows, com o `gcc-mingw-w64-x86-64`:
+Os programas para Windows, com o `gcc-mingw-w64-x86-64`, saem deste comando em `abrir-no-windows` e em `gravar-pendrive`:
 
-    cd abrir-no-windows && cargo build --release --target x86_64-pc-windows-gnu
+    cargo build --release --target x86_64-pc-windows-gnu
 
 ## Licenças
 
