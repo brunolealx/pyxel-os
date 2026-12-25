@@ -48,9 +48,12 @@ struct BootServices {
     locate_handle: usize, locate_device_path: usize, install_configuration_table: usize,
     load_image: usize, start_image: usize, exit: usize, unload_image: usize,
     exit_boot_services: usize, get_next_monotonic: usize, stall: usize,
-    set_watchdog: usize, connect_controller: usize, disconnect_controller: usize,
+    set_watchdog: usize,
+    connect_controller: extern "efiapi" fn(Handle, *mut c_void, *mut c_void, u8) -> Status,
+    disconnect_controller: usize,
     open_protocol: usize, close_protocol: usize, open_protocol_information: usize,
-    protocols_per_handle: usize, locate_handle_buffer: usize,
+    protocols_per_handle: usize,
+    locate_handle_buffer: extern "efiapi" fn(usize, *const Guid, *mut c_void, *mut usize, *mut *mut Handle) -> Status,
     locate_protocol: extern "efiapi" fn(*const Guid, *mut c_void, *mut *mut c_void) -> Status,
 }
 
@@ -101,7 +104,7 @@ fn banner(st: &SystemTable) {
     cor(st, VERDE);
     print_str(st, "\r\n  ================================\r\n");
     cor(st, BRANCO);
-    print_str(st, "        PYXEL OS - v0.6\r\n");
+    print_str(st, "        PYXEL OS - v0.7\r\n");
     cor(st, CIANO);
     print_str(st, "   o sistema operacional do Bruno\r\n");
     cor(st, VERDE);
@@ -156,7 +159,7 @@ fn comando(st: &SystemTable, linha: &[u8]) -> bool {
         } else if contem(linha, "quem") {
             print_str(st, "  Pyxel: Sou o Pyxel, o assistente do Bruno,\r\n  agora dentro do Pyxel OS.\r\n");
         } else if contem(linha, "versao") {
-            print_str(st, "  Pyxel: Estamos na v0.6, Bruno.\r\n");
+            print_str(st, "  Pyxel: Estamos na v0.7, Bruno.\r\n");
         } else if contem(linha, "tchau") {
             print_str(st, "  Pyxel: Tchau, Bruno! Digita 'sair'\r\n  pra desligar.\r\n");
         } else if contem(linha, "obrigado") || contem(linha, "valeu") {
@@ -170,6 +173,16 @@ fn comando(st: &SystemTable, linha: &[u8]) -> bool {
         let guid = Guid { a: 0x00720665, b: 0x67EB, c: 0x4a99, d: [0xBA,0xF7,0xD3,0xC3,0x3A,0x1C,0x7C,0xC9] };
         let mut proto: *mut c_void = core::ptr::null_mut();
         let bs = unsafe { &*st.boot_services };
+        // Acorda todos os drivers (inclusive o de rede)
+        let mut qtd: usize = 0;
+        let mut handles: *mut Handle = core::ptr::null_mut();
+        (bs.locate_handle_buffer)(0, core::ptr::null(), core::ptr::null_mut(), &mut qtd, &mut handles);
+        if !handles.is_null() {
+            for i in 0..qtd {
+                let h = unsafe { *handles.add(i) };
+                (bs.connect_controller)(h, core::ptr::null_mut(), core::ptr::null_mut(), 1);
+            }
+        }
         let status = (bs.locate_protocol)(&guid, core::ptr::null_mut(), &mut proto);
         cor(st, CIANO);
         if status == 0 && !proto.is_null() {
