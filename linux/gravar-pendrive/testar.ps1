@@ -38,6 +38,24 @@ function Soma($numero, $bytes) {
     [Convert]::ToHexString($h.GetHashAndReset())
 }
 
+# Quais MB do disco nao batem com a imagem
+function Diferentes($numero) {
+    $d = [IO.File]::Open("\\.\PhysicalDrive$numero", "Open", "Read", "ReadWrite")
+    $i = [IO.File]::OpenRead("$pasta\img")
+    $x = [byte[]]::new(1MB); $y = [byte[]]::new(1MB)
+    for ($mb = 0; $mb -lt $tamanhoImg / 1MB; $mb++) {
+        $d.ReadExactly($x, 0, 1MB); $i.ReadExactly($y, 0, 1MB)
+        if (-not [Linq.Enumerable]::SequenceEqual($x, $y)) {
+            $mb
+            $n = 0
+            for ($k = 0; $k -lt 1MB -and $n -lt 24; $k++) {
+                if ($x[$k] -ne $y[$k]) { Write-Host ("  MB {0} byte {1:x}: {2:x2} era {3:x2}" -f $mb, $k, $x[$k], $y[$k]); $n++ }
+            }
+        }
+    }
+    $d.Close(); $i.Close()
+}
+
 function Rodar { $script:saida = (& "$pasta\teste.exe" 2>&1) -join "`n"; $script:codigo = $LASTEXITCODE; Write-Host $saida }
 
 $certa = (Get-FileHash "$pasta\img" -Algorithm SHA256).Hash
@@ -69,6 +87,7 @@ $preso = [IO.File]::Open("P:\EFI\boot\Pyxel.exe", "Open", "Read", "ReadWrite")
 Rodar
 $preso.Dispose()
 Afirmar ($codigo -eq 0) "grava mesmo com um arquivo aberto"
+$dif = @(Diferentes $a); Write-Host "MB diferentes: $dif"
 Afirmar ((Soma $a $tamanhoImg) -eq $certa) "o disco ficou igual a imagem"
 Afirmar ((Get-Content "C:\pyxel\copia-do-pendrive\Pyxel.exe") -eq "pyxel do zero") "copiou a EFI\boot"
 Afirmar (Test-Path "C:\pyxel\copia-do-pendrive\repo\.git\objeto") "copiou as subpastas"
