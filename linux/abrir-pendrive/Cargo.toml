@@ -1,0 +1,36 @@
+[package]
+name = "pyxel-do-pendrive"
+version = "0.1.0"
+edition = "2021"
+description = "Abre no QEMU, no Windows, o Pyxel que esta gravado no pendrive"
+
+[features]
+# So para o teste automatico: aceita apenas disco virtual (VHD), le o QEMU de PYXEL_QEMU
+# e escreve o resultado em vez de mostrar janelas.
+teste-vhd = []
+
+[[bin]]
+name = "PyxelDoPendrive"
+path = "src/main.rs"
+
+# QEMU de mentira para o teste: abre o disco como o QEMU abre e grava uma marca.
+[[bin]]
+name = "qemu-falso"
+path = "src/bin/qemu-falso.rs"
+required-features = ["teste-vhd"]
+
+[dependencies.windows-sys]
+version = "0.59"
+features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_IO",
+  "Win32_System_Ioctl", "Win32_System_SystemInformation", "Win32_UI_WindowsAndMessaging"]
+
+[build-dependencies]
+winresource = "0.1"
+
+[profile.release]
+panic = "abort"
+opt-level = "s"
+lto = true
+strip = true
+
+[workspace]

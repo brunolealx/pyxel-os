@@ -230,6 +230,27 @@ impl Disco {
     }
 }
 
+/// Os volumes do pendrive, presos ate isto ser solto.
+pub struct Travas(#[allow(dead_code)] Vec<File>);
+
+/// Pede para o Windows olhar de novo as particoes do disco.
+#[allow(dead_code)]
+pub fn reler(numero: u32) {
+    if let Ok(f) = consultar(&format!(r"\\.\PhysicalDrive{numero}")) {
+        let _ = comando(&f, IOCTL_DISK_UPDATE_PROPERTIES, &[], &mut []);
+    }
+}
+
+/// Le o comeco do disco (tabela de particoes), sem gravar nada.
+#[allow(dead_code)]
+pub fn ler_comeco(numero: u32, bytes: usize) -> io::Result<Vec<u8>> {
+    use std::io::Read;
+    let mut f = OpenOptions::new().read(true).share_mode(3).open(format!(r"\\.\PhysicalDrive{numero}"))?;
+    let mut buf = vec![0; bytes];
+    f.read_exact(&mut buf)?;
+    Ok(buf)
+}
+
 /// Tira o volume do ar e segura ele: ninguem mais usa enquanto o arquivo devolvido existir.
 fn travar(volume: &str) -> io::Result<File> {
     let mut tentativa = 0;
@@ -255,6 +276,12 @@ fn travar(volume: &str) -> io::Result<File> {
 }
 
 impl Aberto {
+    /// Fecha o acesso ao disco inteiro, mas continua segurando os volumes: assim outro
+    /// programa (o QEMU) pode abrir o disco, e o Windows segue sem usar o pendrive.
+    pub fn so_travas(self) -> Travas {
+        Travas(self._travas)
+    }
+
     /// Solta o pendrive e pede para o Windows olhar de novo as particoes dele.
     pub fn terminar(self) {
         let _ = self.arquivo.sync_all();
