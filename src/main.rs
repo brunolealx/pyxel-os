@@ -2,6 +2,8 @@
 #![no_std]
 #![no_main]
 
+extern crate alloc;
+
 use core::ffi::c_void;
 use core::panic::PanicInfo;
 

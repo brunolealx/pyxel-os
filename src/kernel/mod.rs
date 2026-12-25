@@ -1,19 +1,28 @@
 // Kernel proprio do Pyxel: sai da UEFI e assume a maquina. Por enquanto fala so pela serial.
-// Passo 1: serial, mapa de memoria, GDT/IDT. A pilha e as tabelas de pagina ainda sao
-// as que a UEFI deixou, dentro da memoria "da UEFI": trocar antes de reaproveitar essa memoria.
+// Ja sao dele: serial, GDT/IDT, pilha, tabelas de pagina e a distribuicao da memoria.
 use core::arch::asm;
+use core::ptr::addr_of;
 
 use crate::{cor, print_str, serial, tela, Handle, SystemTable, AMARELO, BRANCO};
 
 mod falhas;
 mod memoria;
+mod monte;
+mod paginas;
+mod provas;
 pub mod serial;
 
-// Endereco sem memoria nenhuma por tras, para provocar erros
-const VAZIO: u64 = 0x7FFF_0000_0000;
+use provas::Prova;
 
-#[derive(Clone, Copy, PartialEq)]
-enum Teste { Nenhum, Pagina, Pilha, Panico }
+// A primeira pagina e a guarda: sai do mapa, e uma pilha que estoura bate nela
+const PILHA_TAM: usize = 64 * 1024;
+#[repr(C, align(4096))]
+struct Pilha { guarda: [u8; 4096], uso: [u8; PILHA_TAM] }
+static mut PILHA: Pilha = Pilha { guarda: [0; 4096], uso: [0; PILHA_TAM] };
+
+fn guarda_da_pilha() -> u64 { addr_of!(PILHA) as u64 }
+
+struct Partida { mapa: memoria::Mapa, quadro: Option<tela::Quadro>, prova: Prova }
 
 pub fn para() -> ! {
     loop { unsafe { asm!("cli", "hlt", options(nomem, nostack)); } }
@@ -21,15 +30,11 @@ pub fn para() -> ! {
 
 // So volta se o pedido nao fizer sentido ou se ainda der para continuar na UEFI
 pub fn comando(st: &SystemTable, imagem: Handle, resto: &[u8]) {
-    let teste = match resto {
-        b"" => Teste::Nenhum,
-        b"pagina" => Teste::Pagina,
-        b"pilha" => Teste::Pilha,
-        b"panico" => Teste::Panico,
-        _ => {
-            print_str(st, "  Use: kernel, ou kernel com um erro de\r\n  teste: pagina, pilha ou panico\r\n");
-            return;
-        }
+    let Some(prova) = Prova::le(resto) else {
+        print_str(st, "  Use: kernel, ou kernel com um teste:\r\n  ");
+        print_str(st, provas::NOMES);
+        print_str(st, "\r\n");
+        return;
     };
     cor(st, AMARELO);
     print_str(st, "  Saindo da UEFI. Daqui em diante o Pyxel\r\n  fala so pela porta serial, e para voltar\r\n  e preciso reiniciar.\r\n");
@@ -39,7 +44,19 @@ pub fn comando(st: &SystemTable, imagem: Handle, resto: &[u8]) {
         print_str(st, "  Pyxel: Nao consegui ler o mapa de memoria.\r\n");
         return;
     };
-    assume(mapa, quadro, teste)
+    serial::liga();
+    serial!("\n[kernel] fora da UEFI");
+    let partida = Partida { mapa, quadro, prova };
+    unsafe {
+        falhas::instala();
+        serial!("[kernel] GDT, TSS e IDT proprias");
+        // `assume` copia a partida antes de a pilha antiga ser reaproveitada
+        asm!(
+            "mov rsp, {topo}", "xor ebp, ebp", "call {assume}", "ud2",
+            topo = in(reg) guarda_da_pilha() + size_of::<Pilha>() as u64,
+            assume = sym assume, in("rdi") &partida, options(noreturn),
+        );
+    }
 }
 
 // None so antes da primeira tentativa: depois dela a UEFI ja pode ter desligado partes
@@ -62,26 +79,23 @@ fn sai_da_uefi(st: &SystemTable, imagem: Handle) -> Option<memoria::Mapa> {
     para()
 }
 
-fn assume(mapa: memoria::Mapa, quadro: Option<tela::Quadro>, teste: Teste) -> ! {
-    serial::liga();
-    serial!("\n[kernel] fora da UEFI");
-    unsafe { falhas::instala(); }
-    serial!("[kernel] GDT, TSS e IDT proprias");
-    let r = mapa.resumo();
-    serial!("[memoria] {} trechos, {} MB livres, {} MB da UEFI para recuperar", r.trechos, r.livre >> 20, r.da_uefi >> 20);
-    serial!("[memoria] maior trecho livre: {} MB em {:#x}", r.maior >> 20, r.maior_inicio);
+fn mb(quadros: usize) -> usize { quadros >> 8 }
+
+unsafe extern "sysv64" fn assume(partida: *const Partida) -> ! {
+    let Partida { mapa, quadro, prova } = partida.read();
+    serial!("[kernel] pilha propria");
+    memoria::instala(&mapa);
+    paginas::instala(&mapa, quadro.as_ref(), guarda_da_pilha());
+    serial!("[kernel] tabelas de pagina proprias");
+    let antes = memoria::livres();
+    memoria::recupera(&mapa);
+    serial!("[memoria] {} MB livres, {} MB deles recuperados da UEFI", mb(memoria::livres()), mb(memoria::livres() - antes));
     match quadro {
         Some(q) => serial!("[tela] {}x{}, {} pixels por linha, formato {}, {} KB em {:#x}", q.largura, q.altura, q.por_linha, q.formato, q.tamanho >> 10, q.base),
         None => serial!("[tela] nenhuma; so a serial"),
     }
-    unsafe { asm!("int3"); }
+    asm!("int3");
     serial!("Pyxel no comando.");
-    match teste {
-        Teste::Nenhum => {}
-        Teste::Pagina => unsafe { asm!("mov {0}, [{0}]", inout(reg) VAZIO => _, options(nostack)); },
-        // Sem pilha, o processador nao consegue nem entregar o primeiro erro: vira falha dupla
-        Teste::Pilha => unsafe { asm!("mov rsp, {}", "push 0", "ud2", in(reg) VAZIO, options(noreturn)); },
-        Teste::Panico => panic!("panico de teste"),
-    }
+    prova.roda(&mapa);
     para()
 }

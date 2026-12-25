@@ -10,7 +10,8 @@ from pathlib import Path
 RAIZ = Path(__file__).resolve().parent.parent
 EFI = Path(os.environ.get("CARGO_TARGET_DIR", RAIZ / "target")) / "x86_64-unknown-uefi/release/meu-so.efi"
 OVMF = Path("/usr/share/OVMF")
-SAIU = ["fora da UEFI", "GDT, TSS e IDT proprias", r"[1-9]\d* MB livres", "ponto de parada capturado", "Pyxel no comando"]
+SAIU = ["fora da UEFI", "GDT, TSS e IDT proprias", "pilha propria", "tabelas de pagina proprias",
+        r"[1-9]\d* MB livres, [1-9]\d* MB deles recuperados", "ponto de parada capturado", "Pyxel no comando"]
 
 # nome: (video, [(comando, resposta que encerra a espera)], tudo que precisa aparecer)
 CASOS = {
@@ -18,9 +19,14 @@ CASOS = {
     "com tela": ("std", [("kernel", "Pyxel no comando")], SAIU + [r"\[tela\] \d+x\d+"]),
     "depois da rede": ("none", [("rede", "Estamos na rede"), ("kernel", "Pyxel no comando")], SAIU),
     "pagina": ("none", [("kernel pagina", "Pyxel parado")], SAIU + [r"falha de pagina \(vetor 14", "endereco 0x7fff00000000"]),
-    "pilha": ("none", [("kernel pilha", "Pyxel parado")], SAIU + [r"falha dupla \(vetor 8"]),
-    "panico": ("none", [("kernel panico", "Pyxel parado")], SAIU + [r"\[panico\].*src/kernel/mod.rs", "panico de teste"]),
-    "comandos antigos": ("none", [("sobre", "Nasceu em"), ("eco abc", "  abc"), ("kernel xyz", "pagina, pilha ou panico"), ("sair", "desligando")], []),
+    "pilha": ("none", [("kernel pilha", "Pyxel parado")], SAIU + [r"falha dupla \(vetor 8", "a pilha do kernel estourou"]),
+    "nulo": ("none", [("kernel nulo", "Pyxel parado")], SAIU + [r"vetor 14, erro 0x0", r"endereco 0x0\s"]),
+    "escrita no codigo": ("none", [("kernel escrita", "Pyxel parado")], SAIU + [r"vetor 14, erro 0x3\)"]),
+    "executar dados": ("none", [("kernel executa", "Pyxel parado")], SAIU + [r"vetor 14, erro 0x11\)"]),
+    "memoria": ("none", [("kernel memoria", "memoria certa|Pyxel parado")], SAIU + ["memoria certa"]),
+    "memoria acima de 4 GB": ("std", [("kernel memoria", "memoria certa|Pyxel parado")], SAIU + ["memoria certa", r" [45]\d{3} MB livres"]),
+    "panico": ("none", [("kernel panico", "Pyxel parado")], SAIU + [r"\[panico\].*src/kernel/provas.rs", "panico de teste"]),
+    "comandos antigos": ("none", [("sobre", "Nasceu em"), ("eco abc", "  abc"), ("kernel xyz", "pilha ou panico"), ("sair", "desligando")], []),
 }
 
 
@@ -32,7 +38,7 @@ def roda(nome):
         shutil.copy(EFI, boot / "BOOTX64.EFI")
         shutil.copy(OVMF / "OVMF_VARS_4M.fd", f"{t}/vars.fd")
         q = subprocess.Popen(
-            ["qemu-system-x86_64", "-accel", "kvm", "-accel", "tcg", "-m", "512", "-vga", video, "-display", "none",
+            ["qemu-system-x86_64", "-accel", "kvm", "-accel", "tcg", "-m", "5G" if "4 GB" in nome else "512", "-vga", video, "-display", "none",
              "-serial", "stdio", "-monitor", "none", "-no-reboot",
              "-drive", f"if=pflash,format=raw,readonly=on,file={OVMF}/OVMF_CODE_4M.fd",
              "-drive", f"if=pflash,format=raw,file={t}/vars.fd",
@@ -88,7 +94,7 @@ def main():
     if not EFI.exists():
         sys.exit(__doc__)
     falhou = False
-    with ThreadPoolExecutor(4) as p:
+    with ThreadPoolExecutor(6) as p:
         for nome, faltou, texto in p.map(roda, CASOS):
             print(f"{'FALHOU' if faltou else 'ok    '} {nome}")
             if faltou or "-v" in sys.argv:

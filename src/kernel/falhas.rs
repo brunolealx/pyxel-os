@@ -88,10 +88,12 @@ extern "sysv64" fn trata(q: &Quadro) {
         return;
     }
     serial!("\n[falha] {} (vetor {}, erro {:#x})", nome(q.vetor), q.vetor, q.erro);
-    if q.vetor == 14 {
+    // Na falha dupla, o endereco e o da falha de pagina que nao coube na pilha
+    if q.vetor == 14 || q.vetor == 8 {
         let cr2: u64;
         unsafe { asm!("mov {}, cr2", out(reg) cr2, options(nomem, nostack, preserves_flags)); }
         serial!("  endereco {cr2:#x}");
+        if cr2.wrapping_sub(super::guarda_da_pilha()) < 4096 { serial!("  a pilha do kernel estourou"); }
     }
     serial!("  rip {:#018x}  cs {:#x}  rflags {:#x}", q.rip, q.cs, q.rflags);
     serial!("  rsp {:#018x}  ss {:#x}", q.rsp, q.ss);
