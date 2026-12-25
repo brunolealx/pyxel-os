@@ -46,19 +46,22 @@ Rodar
 Afirmar ($codigo -eq 1 -and $saida -match "nenhum pendrive") "sem pendrive, para"
 
 $a = NovoDisco "AAA" "P"
-$antes = Soma $a 200MB
+# O Windows mexe sozinho nos arquivos de sistema de um disco montado, entao a prova e o
+# primeiro MB (a tabela de particoes, que a gravacao apaga antes de tudo) e o arquivo.
+$antes = Soma $a 1MB
+function Intacto { (Soma $a 1MB) -eq $antes -and (Get-Content "P:\EFI\boot\Pyxel.exe") -eq "pyxel do zero" }
 
 # O programa de verdade so aceita USB: o disco virtual nao pode ser tocado
 $p = Start-Process "$pasta\normal.exe" -PassThru
 Start-Sleep 12
 Afirmar (-not $p.HasExited -and $p.MainWindowTitle -eq "Pyxel no pendrive") "o programa normal mostra um aviso"
 $p.Kill()
-Afirmar ((Soma $a 200MB) -eq $antes) "o programa normal nao toca em disco que nao e USB"
+Afirmar (Intacto) "o programa normal nao toca em disco que nao e USB"
 
 $b = NovoDisco "BBB" "Q"
 Rodar
 Afirmar ($codigo -eq 1 -and $saida -match "mais de um") "com dois pendrives, para"
-Afirmar ((Soma $a 200MB) -eq $antes) "com dois pendrives, nao apaga nada"
+Afirmar (Intacto) "com dois pendrives, nao apaga nada"
 Dismount-DiskImage "$env:TEMP\BBB.vhd" | Out-Null
 
 # Um programa com arquivo aberto no pendrive, como um antivirus
