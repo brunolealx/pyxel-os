@@ -8,6 +8,7 @@ aqui=$(cd "$(dirname "$0")" && pwd)
 r=${1%/} programas=$2 versao=$3
 
 cp -r "$aqui/raiz/." "$r/"
+mkdir -p "$r/etc/pyxel"
 chmod 440 "$r/etc/sudoers.d/pyxel"
 install -m755 "$programas/pyxel-tela" "$r/usr/lib/pyxel/"
 install -m755 "$aqui/grub.sh" "$r/usr/lib/pyxel/"
