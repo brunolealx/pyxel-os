@@ -33,13 +33,35 @@ struct TextInput {
 }
 
 #[repr(C)]
+struct Guid { a: u32, b: u16, c: u16, d: [u8; 8] }
+
+#[repr(C)]
+struct BootServices {
+    hdr: TableHeader,
+    raise_tpl: usize, restore_tpl: usize,
+    allocate_pages: usize, free_pages: usize, get_memory_map: usize,
+    allocate_pool: usize, free_pool: usize,
+    create_event: usize, set_timer: usize, wait_for_event: usize,
+    signal_event: usize, close_event: usize, check_event: usize,
+    install_protocol: usize, reinstall_protocol: usize, uninstall_protocol: usize,
+    handle_protocol: usize, reserved: usize, register_protocol_notify: usize,
+    locate_handle: usize, locate_device_path: usize, install_configuration_table: usize,
+    load_image: usize, start_image: usize, exit: usize, unload_image: usize,
+    exit_boot_services: usize, get_next_monotonic: usize, stall: usize,
+    set_watchdog: usize, connect_controller: usize, disconnect_controller: usize,
+    open_protocol: usize, close_protocol: usize, open_protocol_information: usize,
+    protocols_per_handle: usize, locate_handle_buffer: usize,
+    locate_protocol: extern "efiapi" fn(*const Guid, *mut c_void, *mut *mut c_void) -> Status,
+}
+
+#[repr(C)]
 struct SystemTable {
     hdr: TableHeader,
     firmware_vendor: *const u16, firmware_revision: u32,
     console_in_handle: Handle, con_in: *mut TextInput,
     console_out_handle: Handle, con_out: *mut TextOutput,
     standard_error_handle: Handle, std_err: *mut TextOutput,
-    runtime_services: *mut c_void, boot_services: *mut c_void,
+    runtime_services: *mut c_void, boot_services: *mut BootServices,
     number_of_table_entries: usize, configuration_table: *mut c_void,
 }
 
@@ -79,7 +101,7 @@ fn banner(st: &SystemTable) {
     cor(st, VERDE);
     print_str(st, "\r\n  ================================\r\n");
     cor(st, BRANCO);
-    print_str(st, "        PYXEL OS - v0.5\r\n");
+    print_str(st, "        PYXEL OS - v0.6\r\n");
     cor(st, CIANO);
     print_str(st, "   o sistema operacional do Bruno\r\n");
     cor(st, VERDE);
@@ -107,6 +129,7 @@ fn comando(st: &SystemTable, linha: &[u8]) -> bool {
         print_str(st, "    eco X   - repete o texto X\r\n");
         print_str(st, "    sair    - sai do Pyxel OS\r\n");
         print_str(st, "    pyxel X - fala com o Pyxel\r\n");
+        print_str(st, "    rede    - testa a rede\r\n");
     } else if igual(linha, "sobre") {
         cor(st, CIANO);
         print_str(st, "  Pyxel OS v0.3 - feito do zero pelo Bruno\r\n");
@@ -133,13 +156,26 @@ fn comando(st: &SystemTable, linha: &[u8]) -> bool {
         } else if contem(linha, "quem") {
             print_str(st, "  Pyxel: Sou o Pyxel, o assistente do Bruno,\r\n  agora dentro do Pyxel OS.\r\n");
         } else if contem(linha, "versao") {
-            print_str(st, "  Pyxel: Estamos na v0.5, Bruno.\r\n");
+            print_str(st, "  Pyxel: Estamos na v0.6, Bruno.\r\n");
         } else if contem(linha, "tchau") {
             print_str(st, "  Pyxel: Tchau, Bruno! Digita 'sair'\r\n  pra desligar.\r\n");
         } else if contem(linha, "obrigado") || contem(linha, "valeu") {
             print_str(st, "  Pyxel: Imagina, Bruno. Tamo junto.\r\n");
         } else {
             print_str(st, "  Pyxel: Ainda nao entendo isso, Bruno.\r\n  Minha rede ainda nao chegou.\r\n");
+        }
+        cor(st, BRANCO);
+    } else if igual(linha, "rede") {
+        // EFI_TCP4_SERVICE_BINDING_PROTOCOL_GUID
+        let guid = Guid { a: 0x00720665, b: 0x67EB, c: 0x4a99, d: [0xBA,0xF7,0xD3,0xC3,0x3A,0x1C,0x7C,0xC9] };
+        let mut proto: *mut c_void = core::ptr::null_mut();
+        let bs = unsafe { &*st.boot_services };
+        let status = (bs.locate_protocol)(&guid, core::ptr::null_mut(), &mut proto);
+        cor(st, CIANO);
+        if status == 0 && !proto.is_null() {
+            print_str(st, "  Pyxel: Rede encontrada! Protocolo TCP4\r\n  da UEFI respondeu. Proximo passo:\r\n  conectar e conversar de verdade.\r\n");
+        } else {
+            print_str(st, "  Pyxel: Sem rede por aqui ainda, Bruno.\r\n  A placa nao respondeu na UEFI.\r\n");
         }
         cor(st, BRANCO);
     } else if igual(linha, "sair") {
