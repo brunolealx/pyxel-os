@@ -158,6 +158,7 @@ ruins=$(dpkg --root="$alvo" --verify 2>/dev/null | awk '$2 != "c" { print $NF }'
 [ -z "$ruins" ] || {
   echo "O pendrive tem arquivos do sistema estragados ou faltando:"
   head -5 <<< "$ruins"
+  echo "Para consertar, peça ao claude para reinstalar os pacotes desses arquivos."
   exit 1
 }
 cmp /boot/vmlinuz "$alvo/boot/$(readlink /boot/vmlinuz)"
