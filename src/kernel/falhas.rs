@@ -1,14 +1,16 @@
-// GDT, TSS e IDT proprias: todo erro do processador cai em `trata` e aparece na serial.
+// GDT, TSS e IDT proprias: erros do processador e interrupcoes dos aparelhos caem em `trata`.
 use core::arch::{asm, global_asm};
 use core::mem::size_of;
 use core::ptr::{addr_of, addr_of_mut};
 
+use super::interrupcoes;
 use crate::serial;
 
 const CODIGO: u16 = 0x08;
 const DADOS: u16 = 0x10;
 const TSS_SEL: u16 = 0x18;
 const FALHA_DUPLA: usize = 8;
+const VETORES: usize = interrupcoes::VETOR as usize + interrupcoes::QUANTAS;
 
 // Pilha so da falha dupla, para quando a pilha normal for o problema
 const PILHA_TAM: usize = 16 * 1024;
@@ -38,13 +40,13 @@ struct Quadro {
     rip: u64, cs: u64, rflags: u64, rsp: u64, ss: u64,
 }
 
-// 32 entradas de 16 bytes. Onde o processador nao empilha um codigo de erro, vai um zero.
+// Uma entrada por vetor, de 16 bytes. Onde o processador nao empilha um codigo de erro, vai um zero.
 // O alvo UEFI nao usa SSE, entao bastam os registradores comuns.
 global_asm!(
     ".p2align 4",
     "pyxel_entradas:",
     ".set n, 0",
-    ".rept 32",
+    ".rept {quantas}",
     ".p2align 4",
     ".if (n == 8) || ((n >= 10) && (n <= 14)) || (n == 17) || (n == 21) || (n == 29) || (n == 30)",
     ".else",
@@ -65,6 +67,7 @@ global_asm!(
     "addq $16, %rsp",
     "iretq",
     trata = sym trata,
+    quantas = const VETORES,
     options(att_syntax)
 );
 extern "C" { static pyxel_entradas: u8; }
@@ -83,6 +86,7 @@ fn nome(vetor: u64) -> &'static str {
 }
 
 extern "sysv64" fn trata(q: &Quadro) {
+    if q.vetor >= interrupcoes::VETOR { return interrupcoes::trata(q.vetor); }
     if q.vetor == 3 {
         serial!("[falha] ponto de parada capturado em {:#x}; seguindo", q.rip);
         return;
@@ -131,7 +135,7 @@ pub unsafe fn instala() {
 
     let entradas = addr_of!(pyxel_entradas) as u64;
     let idt = &mut *addr_of_mut!(IDT);
-    for (i, porta) in idt.iter_mut().take(32).enumerate() {
+    for (i, porta) in idt.iter_mut().take(VETORES).enumerate() {
         let e = entradas + i as u64 * 16;
         *porta = Porta {
             baixo: e as u16, seletor: CODIGO, ist: (i == FALHA_DUPLA) as u8, tipo: 0x8E,

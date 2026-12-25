@@ -1,16 +1,20 @@
-// Kernel proprio do Pyxel: sai da UEFI e assume a maquina. Por enquanto fala so pela serial.
-// Ja sao dele: serial, GDT/IDT, pilha, tabelas de pagina e a distribuicao da memoria.
+// Kernel proprio do Pyxel: sai da UEFI e assume a maquina. Por enquanto escreve so na serial.
+// Ja sao dele: serial, GDT/IDT, pilha, tabelas de pagina, memoria, timer e teclado.
 use core::arch::asm;
 use core::ptr::addr_of;
 
 use crate::{cor, print_str, serial, tela, Handle, SystemTable, AMARELO, BRANCO};
 
 mod falhas;
+mod interrupcoes;
 mod memoria;
 mod monte;
 mod paginas;
+mod portas;
 mod provas;
 pub mod serial;
+mod teclado;
+mod terminal;
 
 use provas::Prova;
 
@@ -37,7 +41,7 @@ pub fn comando(st: &SystemTable, imagem: Handle, resto: &[u8]) {
         return;
     };
     cor(st, AMARELO);
-    print_str(st, "  Saindo da UEFI. Daqui em diante o Pyxel\r\n  fala so pela porta serial, e para voltar\r\n  e preciso reiniciar.\r\n");
+    print_str(st, "  Saindo da UEFI. Daqui em diante o Pyxel\r\n  escreve so na porta serial, e para voltar\r\n  e preciso reiniciar.\r\n");
     cor(st, BRANCO);
     let quadro = tela::quadro();
     let Some(mapa) = sai_da_uefi(st, imagem) else {
@@ -95,7 +99,12 @@ unsafe extern "sysv64" fn assume(partida: *const Partida) -> ! {
         None => serial!("[tela] nenhuma; so a serial"),
     }
     asm!("int3");
+    if interrupcoes::instala() {
+        serial!("[kernel] timer e teclado proprios");
+    } else {
+        serial!("[kernel] o timer nao respondeu: sem contagem de tempo");
+    }
     serial!("Pyxel no comando.");
     prova.roda(&mapa);
-    para()
+    terminal::abre(&mapa)
 }

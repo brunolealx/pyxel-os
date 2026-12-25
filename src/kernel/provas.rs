@@ -1,16 +1,16 @@
-// Testes pedidos com `kernel NOME`: um confere a memoria, os outros provocam erros de proposito.
+// Testes pedidos com `kernel NOME` ou `prova NOME`: dois conferem memoria e tempo, os outros provocam erros de proposito.
 use alloc::{boxed::Box, format, string::String, vec, vec::Vec};
 use core::arch::asm;
 use core::hint::black_box;
 
-use super::{memoria, monte};
+use super::{interrupcoes, memoria, monte};
 use super::memoria::{Mapa, QUADRO};
 use crate::serial;
 
 #[derive(Clone, Copy, PartialEq)]
-pub enum Prova { Nenhuma, Memoria, Pagina, Nulo, Escrita, Executa, Pilha, Panico }
+pub enum Prova { Nenhuma, Memoria, Tempo, Pagina, Nulo, Escrita, Executa, Pilha, Panico }
 
-pub const NOMES: &str = "memoria, pagina, nulo,\r\n  escrita, executa, pilha ou panico";
+pub const NOMES: &str = "memoria, tempo, pagina, nulo,\r\n  escrita, executa, pilha ou panico";
 
 // Endereco sem memoria nenhuma por tras
 const VAZIO: u64 = 0x7FFF_0000_0000;
@@ -20,6 +20,7 @@ impl Prova {
         Some(match nome {
             b"" => Self::Nenhuma,
             b"memoria" => Self::Memoria,
+            b"tempo" => Self::Tempo,
             b"pagina" => Self::Pagina,
             b"nulo" => Self::Nulo,
             b"escrita" => Self::Escrita,
@@ -38,6 +39,11 @@ impl Prova {
                 quadros();
                 reaproveita();
                 serial!("[prova] memoria certa");
+            }
+            Self::Tempo => {
+                serial!("[prova] contando 3 segundos");
+                interrupcoes::espera(3000);
+                serial!("[prova] passaram 3 segundos");
             }
             Self::Pagina => le_em(VAZIO),
             Self::Nulo => le_em(0),
@@ -104,6 +110,7 @@ fn quadros() {
 struct Alinhado(u8);
 
 fn reaproveita() {
+    let (_, uso) = monte::estado();
     let mut sorte = 0x2545_F491_4F6C_DD1Du64;
     let mut vivos: Vec<Vec<u8>> = Vec::with_capacity(64);
     for i in 0..20_000u32 {
@@ -127,8 +134,8 @@ fn reaproveita() {
     let frase: String = format!("{}-{}", "py", "xel");
     assert!(frase == "py-xel");
     drop(frase);
-    // Com tudo devolvido, os pedacos tem que ter se juntado: um buraco por pedido de quadros
-    let (buracos, bytes) = monte::estado();
-    assert!(buracos <= 4 && bytes % QUADRO as usize == 0, "sobraram {buracos} buracos, {bytes} bytes");
-    serial!("[prova] monte inteiro de volta: {} KB em {buracos} buracos", bytes >> 10);
+    // Com tudo devolvido, os pedacos tem que ter se juntado; o terminal ainda guarda a linha dele
+    let (buracos, agora) = monte::estado();
+    assert!(agora == uso && buracos <= 4, "{buracos} buracos, {uso} bytes em uso antes e {agora} depois");
+    serial!("[prova] monte de volta ao que era, em {buracos} buracos");
 }

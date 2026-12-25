@@ -9,6 +9,7 @@ const CRESCE: usize = 64; // quadros por vez, no minimo
 
 struct Buraco { tam: usize, prox: *mut Buraco }
 static mut BURACOS: *mut Buraco = null_mut();
+static mut TOTAL: usize = 0;
 
 pub struct Monte;
 #[global_allocator]
@@ -72,6 +73,7 @@ unsafe impl GlobalAlloc for Monte {
         let minimo = precisa.div_ceil(QUADRO as usize);
         let n = minimo.max(CRESCE);
         let Some((q, n)) = memoria::pega(n).map(|q| (q, n)).or_else(|| memoria::pega(minimo).map(|q| (q, minimo))) else { return null_mut() };
+        TOTAL += n * QUADRO as usize;
         poe(q as usize, n * QUADRO as usize);
         tira(tam, l.align())
     }
@@ -80,7 +82,7 @@ unsafe impl GlobalAlloc for Monte {
     }
 }
 
-// (buracos, bytes livres), para os testes
+// (buracos, bytes em uso), para os testes
 pub fn estado() -> (usize, usize) {
     let (mut n, mut bytes) = (0, 0);
     let mut b = unsafe { BURACOS };
@@ -89,5 +91,5 @@ pub fn estado() -> (usize, usize) {
         bytes += unsafe { (*b).tam };
         b = unsafe { (*b).prox };
     }
-    (n, bytes)
+    (n, unsafe { TOTAL } - bytes)
 }
