@@ -1,0 +1,44 @@
+# Testa o gravador de pendrive em um Windows de verdade, com discos virtuais.
+name: gravar-pendrive
+on:
+  push:
+    paths: ["linux/gravar-pendrive/**", "iniciador/src/janela.rs", ".github/workflows/gravar-pendrive.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  construir:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          sudo apt-get update -q && sudo apt-get install -yq gcc-mingw-w64-x86-64 zstd gdisk
+          rustup target add x86_64-pc-windows-gnu
+      - run: |
+          alvo="--release --locked --target x86_64-pc-windows-gnu"
+          cargo build $alvo
+          cargo build $alvo --features teste-vhd --target-dir teste
+          mkdir pacote
+          cp target/x86_64-pc-windows-gnu/release/pyxel-pendrive.exe pacote/normal.exe
+          cp teste/x86_64-pc-windows-gnu/release/pyxel-pendrive.exe pacote/teste.exe
+          # Uma imagem pequena, com as mesmas particoes da verdadeira
+          truncate -s 300M img
+          sgdisk -n 1:2048:+1M -t 1:ef02 -n 2:4096:+64M -t 2:ef00 -n 3:135168:0 -t 3:8300 img
+          truncate -s 64M esp && mkfs.vfat -F 32 -n PYXEL esp
+          dd if=esp of=img bs=512 seek=4096 conv=notrunc
+          dd if=/dev/urandom of=img bs=1M seek=66 count=200 conv=notrunc
+          ./empacotar.py img pacote/PyxelPendrive-0.0.1 3
+          mv img pacote/
+        working-directory: linux/gravar-pendrive
+      - uses: actions/upload-artifact@v4
+        with: { name: pacote, path: linux/gravar-pendrive/pacote, retention-days: 1 }
+  windows:
+    needs: construir
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: pacote, path: pacote }
+      - run: linux/gravar-pendrive/testar.ps1 pacote
+        shell: pwsh

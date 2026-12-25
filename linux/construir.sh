@@ -139,6 +139,8 @@ P
 sgdisk -i 3 "$img" | grep -q "Partition name: 'pyxel'"
 
 echo "== Compactando"
+# Para o gravar-pendrive: a imagem crua, em partes
+"$aqui/gravar-pendrive/empacotar.py" "$img" "$saida/PyxelPendrive-$versao" 12
 destino=$saida/PyxelLinux-$versao.qcow2
 qemu-img convert -O qcow2 -c -o compression_type=zstd "$img" "$destino"
 # Espaco para crescer no QEMU; o arquivo so ocupa o que for usado
