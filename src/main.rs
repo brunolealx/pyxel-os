@@ -79,7 +79,7 @@ fn banner(st: &SystemTable) {
     cor(st, VERDE);
     print_str(st, "\r\n  ================================\r\n");
     cor(st, BRANCO);
-    print_str(st, "        PYXEL OS - v0.4\r\n");
+    print_str(st, "        PYXEL OS - v0.5\r\n");
     cor(st, CIANO);
     print_str(st, "   o sistema operacional do Bruno\r\n");
     cor(st, VERDE);
@@ -120,16 +120,26 @@ fn comando(st: &SystemTable, linha: &[u8]) -> bool {
         print_str(st, "  ");
         for b in &linha[4..] { let buf = [*b as u16, 0]; print(st, &buf); }
         print_str(st, "\r\n");
-    } else if linha.len() >= 5 && igual(&linha[..5], "pyxel") {
+    } else if contem(linha, "pyxel") || contem(linha, "oi") || contem(linha, "bom dia") || contem(linha, "boa tarde") || contem(linha, "boa noite") {
         cor(st, CIANO);
-        if contem(linha, "oi") || contem(linha, "ola") {
+        if contem(linha, "bom dia") {
+            print_str(st, "  Pyxel: Bom dia, Bruno! Bora construir\r\n  o Pyxel OS hoje?\r\n");
+        } else if contem(linha, "boa tarde") {
+            print_str(st, "  Pyxel: Boa tarde, Bruno!\r\n");
+        } else if contem(linha, "boa noite") {
+            print_str(st, "  Pyxel: Boa noite, Bruno! Descansa,\r\n  eu guardo o sistema.\r\n");
+        } else if contem(linha, "oi") || contem(linha, "ola") {
             print_str(st, "  Pyxel: Oi, Bruno! Ja moro aqui dentro,\r\n  mesmo que por enquanto so com respostas\r\n  prontas. Rede e o proximo passo.\r\n");
         } else if contem(linha, "quem") {
             print_str(st, "  Pyxel: Sou o Pyxel, o assistente do Bruno,\r\n  agora dentro do Pyxel OS.\r\n");
         } else if contem(linha, "versao") {
-            print_str(st, "  Pyxel: Estamos na v0.4, Bruno.\r\n");
+            print_str(st, "  Pyxel: Estamos na v0.5, Bruno.\r\n");
+        } else if contem(linha, "tchau") {
+            print_str(st, "  Pyxel: Tchau, Bruno! Digita 'sair'\r\n  pra desligar.\r\n");
+        } else if contem(linha, "obrigado") || contem(linha, "valeu") {
+            print_str(st, "  Pyxel: Imagina, Bruno. Tamo junto.\r\n");
         } else {
-            print_str(st, "  Pyxel: Ainda nao entendo isso, Bruno.\r\n  Tenta: pyxel oi / pyxel quem e voce\r\n");
+            print_str(st, "  Pyxel: Ainda nao entendo isso, Bruno.\r\n  Minha rede ainda nao chegou.\r\n");
         }
         cor(st, BRANCO);
     } else if igual(linha, "sair") {
