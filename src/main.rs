@@ -104,7 +104,7 @@ fn banner(st: &SystemTable) {
     cor(st, VERDE);
     print_str(st, "\r\n  ================================\r\n");
     cor(st, BRANCO);
-    print_str(st, "        PYXEL OS - v1.0\r\n");
+    print_str(st, "        PYXEL OS - v1.1\r\n");
     cor(st, CIANO);
     print_str(st, "   o sistema operacional do Bruno\r\n");
     cor(st, VERDE);
@@ -159,7 +159,7 @@ fn comando(st: &SystemTable, linha: &[u8]) -> bool {
         } else if contem(linha, "quem") {
             print_str(st, "  Pyxel: Sou o Pyxel, o assistente do Bruno,\r\n  agora dentro do Pyxel OS.\r\n");
         } else if contem(linha, "versao") {
-            print_str(st, "  Pyxel: Estamos na v1.0, Bruno.\r\n");
+            print_str(st, "  Pyxel: Estamos na v1.1, Bruno.\r\n");
         } else if contem(linha, "tchau") {
             print_str(st, "  Pyxel: Tchau, Bruno! Digita 'sair'\r\n  pra desligar.\r\n");
         } else if contem(linha, "obrigado") || contem(linha, "valeu") {
@@ -261,7 +261,7 @@ fn rede_dhcp(st: &SystemTable, snp: *mut Snp) {
     let s = unsafe { &mut *snp };
     let _ = (s.start)(snp);
     let _ = (s.initialize)(snp, 0, 0);
-    let _ = (s.receive_filters)(snp, 0x01 | 0x02, 0, 0, 0, core::ptr::null());
+    let _ = (s.receive_filters)(snp, 0x01 | 0x04 | 0x08, 0, 0, 0, core::ptr::null());
     let mac = unsafe { (*s.mode).current_address };
     cor(st, CIANO);
     print_str(st, "  Pyxel: Placa ");
@@ -311,7 +311,10 @@ fn rede_dhcp(st: &SystemTable, snp: *mut Snp) {
     }
     // Espera a resposta
     let mut buf = [0u8; 1514];
-    for _ in 0..2_000_000u32 {
+    for rodada in 0..5_000_000u32 {
+        if rodada > 0 && rodada % 1_000_000 == 0 {
+            let _ = (s.transmit)(snp, 14, 292, pkt2.as_ptr(), origem.as_ptr(), destino.as_ptr(), &proto);
+        }
         let mut tam: usize = 1514;
         let mut cab: usize = 0;
         let r = (s.receive)(snp, &mut cab, &mut tam, buf.as_mut_ptr(),
