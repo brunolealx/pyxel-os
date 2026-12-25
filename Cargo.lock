@@ -5,3 +5,10 @@ version = 4
 [[package]]
 name = "meu-so"
 version = "1.7.0"
+dependencies = [
+ "pyxel-nucleo",
+]
+
+[[package]]
+name = "pyxel-nucleo"
+version = "0.1.0"
