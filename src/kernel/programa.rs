@@ -150,12 +150,12 @@ pub fn chamada(q: &mut Quadro) {
 }
 
 fn mais_memoria(bytes: u64) -> Option<u64> {
-    let inicio = tarefas::programa().monte_fim;
+    let inicio = tarefas::mapa().monte_fim;
     let fim = inicio.checked_add(bytes)?.checked_next_multiple_of(QUADRO)?;
     // Longe da pilha, com sobra
     if bytes == 0 || fim > PILHA_FIM - (1 << 30) { return None; }
     da_memoria(inicio, fim, DADOS | ESCRITA)?;
-    tarefas::programa().monte_fim = fim;
+    tarefas::mapa().monte_fim = fim;
     Some(inicio)
 }
 

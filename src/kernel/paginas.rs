@@ -233,26 +233,53 @@ pub unsafe fn troca_espaco(novo: Espaco) -> Espaco {
 // O processador guarda traducoes: carregar as tabelas de novo faz ele esquecer
 unsafe fn esquece() { asm!("mov {t}, cr3", "mov cr3, {t}", t = out(reg) _, options(nostack)); }
 
-/// Devolve tudo que era do programa.
-///
-/// # Safety
-/// Com o programa ja terminado.
-pub unsafe fn limpa_usuario() {
-    unsafe fn solta(quadro: u64, nivel: u32) {
+// Fora da faixa montada. Tambem serve para desfazer uma copia incompleta.
+pub fn solta(espaco: Espaco) {
+    unsafe fn larga(e: u64, nivel: u32) {
+        if e & EXISTE == 0 { return; }
+        let q = e & ENDERECO;
+        if nivel > 0 {
+            for i in 0..512 { larga(*(q as *const u64).add(i), nivel - 1); }
+        }
+        memoria::devolve(q, 1);
+    }
+    unsafe { larga(espaco.entrada, 3); }
+}
+
+/// So com o programa ja terminado.
+pub unsafe fn limpa_usuario() { solta(troca_espaco(Espaco::VAZIO)); }
+
+// As tabelas sao esparsas. Copie so as entradas existentes, inclusive PROT_NONE.
+// Cada quadro ja esta ligado a raiz quando o dono pode parar.
+pub fn duplica(pausa: fn(&mut Espaco)) -> Option<Espaco> {
+    unsafe fn copia(e: u64, destino: *mut u64, nivel: u32, novo: &mut Espaco, pausa: fn(&mut Espaco)) -> Option<()> {
+        if memoria::livres() <= RESERVA { return None; }
+        let q = memoria::pega(1)?;
+        novo.quadros += 1;
+        let origem = (e & ENDERECO) as *const u64;
+        let t = q as *mut u64;
+        if nivel == 0 { t.copy_from_nonoverlapping(origem, 512); } else { t.write_bytes(0, 512); }
+        let entrada = q | (e & !ENDERECO);
+        if nivel == 3 { novo.entrada = entrada; } else { destino.write(entrada); }
+        if novo.quadros % 256 == 0 { pausa(novo); }
         if nivel > 0 {
             for i in 0..512 {
-                let e = *(quadro as *const u64).add(i);
-                if e & EXISTE != 0 { solta(e & ENDERECO, nivel - 1); }
+                let a = *origem.add(i);
+                if a & EXISTE != 0 { copia(a, t.add(i), nivel - 1, novo, pausa)?; }
             }
         }
-        memoria::devolve(quadro, 1);
-        DO_USUARIO -= 1;
+        Some(())
     }
-    let e = (EM_USO.0 as *mut u64).add(USUARIO_ENTRADA);
-    let antiga = core::mem::replace(&mut *e, 0);
-    esquece();
-    if antiga & EXISTE != 0 { solta(antiga & ENDERECO, 3); }
-    assert!(DO_USUARIO == 0, "o programa ficou com memoria");
+    let mut novo = Espaco::VAZIO;
+    unsafe {
+        if DO_USUARIO > memoria::livres().saturating_sub(RESERVA) { return None; }
+        let e = *(EM_USO.0 as *const u64).add(USUARIO_ENTRADA);
+        if e & EXISTE != 0 && copia(e, core::ptr::null_mut(), 3, &mut novo, pausa).is_none() {
+            solta(novo);
+            return None;
+        }
+    }
+    Some(novo)
 }
 
 /// Faz algo com um mapa como o que a UEFI deixou: toda a memoria no lugar, e o codigo dela podendo executar.

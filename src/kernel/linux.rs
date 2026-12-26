@@ -11,6 +11,7 @@ use super::{interrupcoes, janela, relogio, sorte, terminal};
 use crate::{diz, sha::hmac};
 
 mod fios;
+pub(super) mod processos;
 pub mod sinais;
 
 pub const PILHA_TAM: u64 = 8 << 20;
@@ -63,7 +64,7 @@ pub struct Fio {
     mascara: u64,
     alternativa: [u64; 3],
     /// Onde escrever zero, e acordar quem espera, quando ele terminar
-    tid: u64,
+    pub(super) tid: u64,
     // O endereco em que ele dorme, e com que marcas
     dorme: (u64, u32),
     pub acordado: bool,
@@ -72,8 +73,12 @@ pub struct Fio {
     guardada: Option<u64>,
     // Os pedacos de memoria do readv ou writev em andamento
     vetores: Vec<[u64; 2]>,
+    copia: paginas::Espaco,
 }
-impl Fio { pub const NOVO: Self = Fio { fs: 0, mascara: 0, alternativa: [0, 2, 0], tid: 0, dorme: (0, 0), acordado: false, pendente: 0, guardada: None, vetores: Vec::new() }; }
+impl Fio { pub const NOVO: Self = Fio { fs: 0, mascara: 0, alternativa: [0, 2, 0], tid: 0, dorme: (0, 0), acordado: false, pendente: 0, guardada: None, vetores: Vec::new(), copia: paginas::Espaco::VAZIO }; }
+impl Drop for Fio {
+    fn drop(&mut self) { paginas::solta(core::mem::take(&mut self.copia)); }
+}
 
 pub struct Estado {
     pub arquivos: arquivos::Tabela,
@@ -82,8 +87,7 @@ pub struct Estado {
     fim: usize,
     pronta: bool,
     acoes: [[u8; 32]; 64],
-    // Um fio esta mudando as paginas, e pode parar no meio: os outros esperam
-    mapeando: bool,
+    pub processo: processos::Processo,
     pub sinais: sinais::Sinais,
     // Quando foi o ultimo Ctrl+C que ele recebeu
     ctrl_c: Option<u64>,
@@ -95,10 +99,10 @@ fn estado() -> &'static mut Estado { tarefas::programa().linux.as_deref_mut().un
 fn fio() -> &'static mut Fio { &mut tarefas::atual().fio }
 
 fn so_um<T>(faz: impl FnOnce() -> T) -> T {
-    while estado().mapeando { tarefas::cede(Espera::Nada); }
-    estado().mapeando = true;
+    while tarefas::mapa().mapeando != 0 { tarefas::cede(Espera::Nada); }
+    tarefas::mapa().mapeando = tarefas::atual().numero;
     let r = faz();
-    estado().mapeando = false;
+    tarefas::mapa().mapeando = 0;
     r
 }
 
@@ -129,8 +133,8 @@ pub fn pilha(nome: &str, mut texto: &str, inicio: u64, tabela: u64, n: u64, disc
     let rsp = (topo - v.len() as u64 * 8) & !15;
     for (i, a) in v.iter().enumerate() { poe_no_programa(rsp + i as u64 * 8, &a.to_le_bytes())?; }
     Some((rsp, Box::new(Estado {
-        arquivos: arquivos::Tabela::nova(), disco, linha: [0; 1024], fim: 0, pronta: false,
-        acoes: [[0; 32]; 64], mapeando: false, sinais: sinais::Sinais::NENHUM, ctrl_c: None,
+        arquivos: arquivos::Tabela::nova()?, disco, linha: [0; 1024], fim: 0, pronta: false,
+        acoes: [[0; 32]; 64], processo: processos::Processo::novo(), sinais: sinais::Sinais::NENHUM, ctrl_c: None,
         sorte: bytes[16..].try_into().ok()?, avisos: Vec::new(),
     })))
 }
@@ -309,12 +313,12 @@ fn madvise(de: u64, tam: u64, dica: u64) -> Resultado {
 
 // brk devolve o limite anterior quando nao consegue crescer.
 fn brk(novo: u64) -> u64 {
-    let velho = tarefas::programa().monte_fim;
+    let velho = tarefas::mapa().monte_fim;
     if !(MONTE..=MONTE + LIMITE).contains(&novo) { return velho; }
     let (a, b) = (velho.next_multiple_of(QUADRO), novo.next_multiple_of(QUADRO));
     if b > a && mapeia(a, b, DADOS | ESCRITA, false).is_err() { return velho; }
     for p in paginas(b, a) { paginas::retira(p); }
-    tarefas::programa().monte_fim = novo;
+    tarefas::mapa().monte_fim = novo;
     novo
 }
 
@@ -518,7 +522,7 @@ fn aleatorio(p: u64, tam: u64, marcas: u64) -> Resultado {
 fn limite(pid: u64, recurso: u64, novo: u64, velho: u64) -> Resultado {
     if pid != 0 && pid != tarefas::programa().numero { return Err(3); } // ESRCH
     let max = match recurso {
-        2 => LIMITE, 3 => PILHA_TAM, 4 => 0, 6 => 1, 7 => arquivos::MAX_FD as u64,
+        2 => LIMITE, 3 => PILHA_TAM, 4 => 0, 6 => processos::MAXIMO as u64, 7 => arquivos::MAX_FD as u64,
         _ => return Err(EINVAL),
     };
     if novo != 0 { return Err(EPERM); }
@@ -541,7 +545,7 @@ fn falta(n: u64) -> Resultado {
     };
     // Limita o registro de numeros inventados para nao esgotar o monte.
     let v = &mut estado().avisos;
-    if v.len() < 1024 && !v.contains(&n) {
+    if v.len() < 1024 && !v.contains(&n) && v.try_reserve(1).is_ok() {
         v.push(n);
         tarefas::escreve(&format!("[Linux] chamada {n}{nome} ainda nao implementada\n"));
     }
@@ -564,10 +568,15 @@ fn executa(q: &Quadro) -> Resultado {
         35 => dorme(1, 0, a, b),
         39 => Ok(tarefas::programa().numero),
         186 => Ok(tarefas::atual().numero),
-        56 => fios::clone(q),
+        56 if a & 0x10000 != 0 => fios::clone(q),
+        56..=58 => processos::cria(q),
+        61 | 247 => processos::espera(q),
+        110 => Ok(estado().processo.pai),
+        109 | 112 | 121 | 124 => processos::grupo(q),
         60 => fios::sai(a as u8),
         62 => sinais::mata(a, b, false),
         200 => sinais::mata(a, b, true),
+        234 if a != tarefas::programa().numero => Err(3),
         234 => sinais::mata(b, c, true),
         34 => sinais::aguarda(None),
         127 => sinais::pendentes(a, b),
@@ -607,7 +616,7 @@ pub fn chamada(q: &mut Quadro) {
     unsafe { asm!("sti", options(nostack)); }
     let n = q.rax;
     if n == 15 {
-        if sinais::volta(q).is_err() { tarefas::fecha_atual(Fim::Saiu(139)); }
+        if sinais::volta(q).is_err() { tarefas::fecha_atual(Fim::Sinal(11)); }
     } else { q.rax = executa(q).unwrap_or_else(|errno| (-errno) as u64); }
     unsafe { asm!("cli", options(nostack)); }
     tarefas::confere_vez();

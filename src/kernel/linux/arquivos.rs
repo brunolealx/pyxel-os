@@ -38,13 +38,38 @@ impl Tipo {
 }
 
 #[derive(Clone, Copy)]
-struct Abertura { tipo: Tipo, pos: u64, marcas: u64 }
+struct Abertura { tipo: Tipo, pos: u64, marcas: u64, usos: usize }
+
+// Os indices sobrevivem ao crescimento da lista, referencias nao.
+static mut ABERTOS: Vec<Option<Abertura>> = Vec::new();
+fn abertos() -> &'static mut Vec<Option<Abertura>> { unsafe { &mut *core::ptr::addr_of_mut!(ABERTOS) } }
+fn abertura(i: usize) -> Resultado<&'static mut Abertura> { abertos().get_mut(i).and_then(Option::as_mut).ok_or(EBADF) }
+
+fn inclui(tipo: Tipo, marcas: u64, fecha: bool) -> Resultado<Fd> {
+    let v = abertos();
+    let indice = v.iter().position(Option::is_none).unwrap_or(v.len());
+    if indice == v.len() {
+        v.try_reserve(1).map_err(|_| ENOMEM)?;
+        v.push(None);
+    }
+    v[indice] = Some(Abertura { tipo, pos: 0, marcas, usos: 1 });
+    Ok(Fd { indice, fecha })
+}
+
+fn solta(d: Fd, saiu: bool) {
+    let Ok(a) = abertura(d.indice) else { return };
+    a.usos -= 1;
+    if a.usos != 0 { return; }
+    if let Some(i) = a.tipo.no() { guardados::solta(i, saiu); }
+    abertos()[d.indice] = None;
+    if abertos().iter().all(Option::is_none) { *abertos() = Vec::new(); }
+}
+
 #[derive(Clone, Copy)]
 struct Fd { indice: usize, fecha: bool }
 
 pub struct Tabela {
     fds: [Option<Fd>; MAX_FD],
-    abertos: [Option<Abertura>; MAX_FD],
     atual: Option<usize>,
     mascara: u64,
     // A tarefa pode ser parada em qualquer espera, sem voltar pela pilha.
@@ -54,20 +79,34 @@ pub struct Tabela {
 }
 
 impl Tabela {
-    pub fn nova() -> Self {
+    pub fn nova() -> Option<Self> {
         let mut t = Self {
-            fds: [None; MAX_FD], abertos: [None; MAX_FD], atual: None, mascara: 0o022,
+            fds: [None; MAX_FD], atual: None, mascara: 0o022,
             caminho: String::new(), temporario: None, lista: Vec::new(),
         };
         for i in 0..3 {
-            t.fds[i] = Some(Fd { indice: i, fecha: false });
-            t.abertos[i] = Some(Abertura { tipo: Tipo::Terminal, pos: 0, marcas: (i != 0) as u64 });
+            let Ok(d) = inclui(Tipo::Terminal, (i != 0) as u64, false) else { t.fecha(); return None };
+            t.fds[i] = Some(d);
         }
-        t
+        Some(t)
+    }
+
+    pub fn herda(&self) -> Resultado<Self> {
+        if let Some(i) = self.atual { no(i)?.usos += 1; }
+        let mut t = Self { fds: [None; MAX_FD], atual: self.atual, mascara: self.mascara,
+            caminho: String::new(), temporario: None, lista: Vec::new() };
+        for (k, d) in self.fds.iter().enumerate() {
+            if let Some(d) = d {
+                let Ok(a) = abertura(d.indice) else { t.fecha(); return Err(EBADF) };
+                a.usos += 1;
+                t.fds[k] = Some(*d);
+            }
+        }
+        Ok(t)
     }
 
     fn arquivos(&self) -> impl Iterator<Item = usize> + '_ {
-        self.abertos.iter().flatten().filter_map(|a| match a.tipo { Tipo::Arquivo(i) => Some(i), _ => None }).chain(self.temporario)
+        self.fds.iter().flatten().filter_map(|d| match abertura(d.indice).ok()?.tipo { Tipo::Arquivo(i) => Some(i), _ => None }).chain(self.temporario)
     }
 
     fn cabe(&self, menos: Option<usize>) -> Resultado<usize> {
@@ -82,7 +121,8 @@ impl Tabela {
     }
 
     pub fn fecha(&self) {
-        for i in self.abertos.iter().flatten().filter_map(|a| a.tipo.no()).chain(self.atual).chain(self.temporario) {
+        for d in self.fds.iter().flatten() { solta(*d, true); }
+        for i in self.atual.into_iter().chain(self.temporario) {
             guardados::solta(i, true);
         }
     }
@@ -92,7 +132,7 @@ fn tabela() -> &'static mut Tabela { &mut estado().arquivos }
 fn fd(n: u64) -> Resultado<Fd> { tabela().fds.get(n as usize).copied().flatten().ok_or(EBADF) }
 fn aberto(n: u64) -> Resultado<&'static mut Abertura> {
     let i = fd(n)?.indice;
-    tabela().abertos[i].as_mut().ok_or(EBADF)
+    abertura(i)
 }
 
 pub(super) fn terminal(n: u64) -> Resultado<bool> { Ok(aberto(n)?.tipo == Tipo::Terminal) }
@@ -107,7 +147,7 @@ fn vaga(minimo: u64) -> Resultado<usize> {
 
 fn pede(c: String, o: Ordem) -> Resultado<Resposta> { guardados::pede(Pedido::Linux(c, o)) }
 
-fn copia(s: &str) -> Resultado<String> {
+pub(super) fn copia(s: &str) -> Resultado<String> {
     let mut r = String::new();
     r.try_reserve_exact(s.len()).map_err(|_| ENOMEM)?;
     r.push_str(s);
@@ -180,15 +220,17 @@ fn sincroniza(i: usize) -> Resultado {
 }
 
 fn fecha(n: u64) -> Resultado {
-    let a = fd(n)?.indice;
-    tabela().fds[n as usize] = None;
-    if tabela().fds.iter().flatten().any(|d| d.indice == a) { return Ok(0); }
+    let d = fd(n)?;
+    // Ate o disco responder a tarefa ainda responde pela ultima referencia.
     let mut r = Ok(0);
-    if let Some(i) = tabela().abertos[a].ok_or(EBADF)?.tipo.no() {
-        if no(i)?.usos == 1 { r = sincroniza(i); }
-        guardados::solta(i, false);
+    let a = abertura(d.indice)?;
+    if a.usos == 1 {
+        if let Some(i) = a.tipo.no() {
+            if no(i)?.usos == 1 { r = sincroniza(i); }
+        }
     }
-    tabela().abertos[a] = None;
+    tabela().fds[n as usize] = None;
+    solta(d, r.is_err());
     r
 }
 
@@ -198,6 +240,7 @@ fn dup(n: u64, outro: u64, marcas: u64, igual: bool) -> Resultado {
     if outro >= MAX_FD as u64 { return Err(EBADF); }
     if outro != n {
         if fd(outro).is_ok() { fecha(outro)?; }
+        abertura(d.indice)?.usos += 1;
         tabela().fds[outro as usize] = Some(Fd { indice: d.indice, fecha: marcas != 0 });
     }
     Ok(outro)
@@ -262,11 +305,15 @@ fn abre(dir: u64, p: u64, m: u64) -> Resultado {
     if m & !(3 | CRIA | EXCL | 0o400 | TRUNCA | FIM | NAO_ESPERA | 0o100000 | PASTA | NAO_SEGUE | CLOEXEC) != 0
         || m & 3 == 3 || m & (PASTA | CRIA) == (PASTA | CRIA) { return Err(EINVAL); }
     let n = vaga(0)?;
-    let i = tabela().abertos.iter().position(Option::is_none).ok_or(EMFILE)?;
     let tipo = adquire(caminho(dir, p)?, m)?;
     let marcas = m & (3 | FIM | NAO_ESPERA | PASTA | NAO_SEGUE | 0o100000);
-    tabela().abertos[i] = Some(Abertura { tipo, pos: 0, marcas });
-    tabela().fds[n] = Some(Fd { indice: i, fecha: m & CLOEXEC != 0 });
+    match inclui(tipo, marcas, m & CLOEXEC != 0) {
+        Ok(d) => tabela().fds[n] = Some(d),
+        Err(e) => {
+            if let Some(i) = tipo.no() { guardados::solta(i, true); }
+            return Err(e);
+        }
+    }
     Ok(n as u64)
 }
 
@@ -424,7 +471,7 @@ fn transfere(n: u64, p: u64, tam: u64, grava: bool, vetor: bool, pos: Option<u64
 fn sync() -> Resultado {
     let mut r = Ok(0);
     for k in 0..MAX_FD {
-        if let Some(Abertura { tipo: Tipo::Arquivo(i), .. }) = tabela().abertos[k] {
+        if let Ok(Tipo::Arquivo(i)) = aberto(k as u64).map(|a| a.tipo) {
             if let Err(e) = sincroniza(i) { r = Err(e); }
         }
     }
