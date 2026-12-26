@@ -19,6 +19,7 @@ Sistema operacional do Bruno, feito do zero em Rust (no_std, direto na UEFI).
 - v1.17 - cria, muda, copia e apaga arquivos, e lê os discos do Windows (NTFS). Para guardar arquivos no QEMU, precisa do `Pyxel.exe` novo
 - v1.18 - mouse, PS/2 e USB
 - v1.19 - lê pendrives e cartões grandes (exFAT)
+- v1.20 - copia, muda de lugar e apaga pastas inteiras
 
 Nasceu em 25/12/2026. Arquitetura: interface, serviços, kernel e drivers em Rust; Assembly só no baixo nível.
 
@@ -47,7 +48,7 @@ Escreva o que você quer, em português ou inglês. `help` mostra tudo, e `help 
 | `start "X"`, `iniciar X` | começa o programa X; com `&` no fim, ele roda atrás |
 | `create X`, `criar X` | cria um arquivo; `create folder X` cria uma pasta |
 | `write X texto`, `escrever X texto` | escreve no fim de um texto |
-| `copy X to Y`, `copiar X para Y` | copia um arquivo |
+| `copy X to Y`, `copiar X para Y` | copia um arquivo, ou uma pasta com tudo dentro |
 | `rename X to Y`, `renomear X para Y` | muda o nome ou a pasta |
 | `delete X`, `apagar X` | apaga, depois de perguntar |
 | `close X`, `fechar X` | fecha o programa X; `close all` fecha todos |

@@ -39,9 +39,9 @@ const COMANDOS: [Comando; 33] = [
     c(Acha, &["find", "achar", "acha", "procurar", "buscar"], "X", "procura arquivos com X no nome, desta pasta para dentro", "find txt"),
     c(Cria, &["create", "criar", "cria", "new", "novo", "nova", "mkdir", "touch"], "X", "cria o arquivo X. Uma pasta: create folder X", "create folder fotos"),
     c(Escreve, &["write", "escrever", "escreve", "edit", "editar"], "X", "escreve no fim do texto X", "write notas.txt comprar pao"),
-    c(Copia, &["copy", "copiar", "copia", "cp"], "X", "copia um arquivo: copy X to Y", "copy notas.txt to pendrive"),
+    c(Copia, &["copy", "copiar", "copia", "cp"], "X", "copia um arquivo ou uma pasta: copy X to Y", "copy notas.txt to pendrive"),
     c(Move, &["rename", "renomear", "renomeia", "mover", "move", "mv", "ren"], "X", "muda o nome ou a pasta: rename X to Y", "rename notas.txt to ideias.txt"),
-    c(Apaga, &["delete", "apagar", "apaga", "remover", "remove", "excluir", "rm", "del"], "X", "apaga o arquivo X, ou a pasta X vazia. Pergunta antes", "delete notas.txt"),
+    c(Apaga, &["delete", "apagar", "apaga", "remover", "remove", "excluir", "rm", "del"], "X", "apaga o arquivo X, ou a pasta X com tudo dentro. Pergunta antes", "delete notas.txt"),
     c(Detalhes, &["info", "detalhes"], "X", "diz o que e o arquivo X", "info EFI/BOOT/BOOTX64.EFI"),
     c(Discos, &["disks", "discos"], "", "mostra os discos, e o que ha neles", "disks"),
     c(Placas, &["hardware", "placas"], "", "mostra as pecas do computador", "hardware"),
@@ -370,7 +370,7 @@ impl Terminal {
         // "a pasta fotos", "um arquivo notas.txt"
         while !nome.starts_with(['"', '\'']) {
             let (p, depois) = separa(nome);
-            if ["pasta", "folder"].iter().any(|n| n.eq_ignore_ascii_case(p)) { pasta = true; } else if !["o", "a", "um", "uma", "the", "an", "arquivo", "file", "texto", "text", "novo", "nova", "new"].iter().any(|n| n.eq_ignore_ascii_case(p)) { break; }
+            if ["pasta", "folder"].iter().any(|n| n.eq_ignore_ascii_case(p)) { pasta = true; } else if depois.is_empty() || !["o", "a", "um", "uma", "the", "an", "arquivo", "file", "texto", "text", "novo", "nova", "new"].iter().any(|n| n.eq_ignore_ascii_case(p)) { break; }
             nome = depois;
             if nome.is_empty() { break; }
         }
@@ -438,18 +438,22 @@ impl Terminal {
         if de.is_empty() || para.is_empty() { diz!("{EXEMPLO}"); return; }
         let Some(de) = self.arquivo_dito(de) else { return };
         let Some(a) = disco::acha(&de) else { return };
-        if a.pasta && !muda { avisa!("Ainda nao sei copiar uma pasta inteira, so arquivos."); return; }
         // "para a pasta fotos": se for uma pasta que existe, vai para dentro dela
         let dentro = jeitos(para).map(|j| self.caminho(sem_aspas(j))).find(|c| disco::acha(c).is_some_and(|p| p.pasta));
         let c = match dentro { Some(p) => format!("{p}/{}", a.nome), None => self.caminho(para) };
-        if conta(if muda { disco::muda(&de, &c) } else { disco::copia(&de, &c) }) { diz!("  {}: /{}", if muda { "Agora esta em" } else { "Copiado para" }, mostravel(&c)); }
+        let ja = disco::acha(&c).is_some();
+        let feito = if muda { disco::muda(&de, &c) } else { disco::copia(&de, &c) };
+        if a.pasta && !ja && feito.is_err() && disco::acha(&c).is_some_and(|p| p.pasta) { diz!("  Parei no meio: uma parte ja esta em /{}", mostravel(&c)); }
+        if conta(feito) { diz!("  {}: /{}", if muda { "Agora esta em" } else { "Copiado para" }, mostravel(&c)); }
     }
 
     fn apaga(&mut self, resto: &str) {
         if resto.is_empty() { diz!("  Diga qual, assim: delete notas.txt"); return; }
         let Some(c) = self.arquivo_dito(resto) else { return };
         let Some(a) = disco::acha(&c) else { return };
-        avisa!("Apagar {} /{} para sempre? Escreva sim para confirmar.", if a.pasta { "a pasta" } else { "o arquivo" }, mostravel(&c));
+        let n = match disco::quantas_dentro(&c) { Ok(n) => n, Err(e) => { avisa!("{e}"); return; } };
+        let junto = match n { 0 => String::new(), 1 => String::from(", com 1 coisa dentro,"), n => format!(", com {n} coisas dentro,") };
+        avisa!("Apagar {} /{}{junto} para sempre? Escreva sim para confirmar.", if a.pasta { "a pasta" } else { "o arquivo" }, mostravel(&c));
         let resposta = self.pergunta_algo("  sim ou nao? ");
         if !["sim", "s", "yes", "y"].iter().any(|s| s.eq_ignore_ascii_case(resposta.trim())) { diz!("  Nao apaguei."); return; }
         if conta(disco::apaga(&c)) {

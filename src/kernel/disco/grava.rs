@@ -18,8 +18,9 @@ const NORMAL: u8 = 0x20;
 
 /// Se da para dar esse nome a um arquivo
 fn nome_serve(nome: &str) -> Feito {
-    if nome.is_empty() || nome.len() > 100 { return Err("O nome precisa ter de 1 a 100 letras."); }
-    if nome.bytes().any(|b| !(b' '..=b'~').contains(&b) || b"\\/:*?\"<>|".contains(&b)) { return Err("O nome nao pode ter acentos nem \\ / : * ? \" < > |"); }
+    // Um nome com acentos nao se digita aqui, mas pode vir em uma pasta copiada
+    if !(1..=200).contains(&nome.encode_utf16().count()) { return Err("O nome precisa ter de 1 a 200 letras."); }
+    if nome.chars().any(|c| c.is_control() || "\\/:*?\"<>|".contains(c)) { return Err("O nome nao pode ter \\ / : * ? \" < > |"); }
     if nome.ends_with(['.', ' ']) || nome.starts_with(' ') { return Err("O nome nao pode comecar com espaco, nem terminar com espaco ou ponto."); }
     let sem_fim = nome.split('.').next().unwrap_or("").to_ascii_uppercase();
     let do_windows = matches!(sem_fim.as_str(), "CON" | "PRN" | "AUX" | "NUL") || sem_fim.len() == 4 && (sem_fim.starts_with("COM") || sem_fim.starts_with("LPT")) && sem_fim.as_bytes()[3].is_ascii_digit();
@@ -113,11 +114,16 @@ impl Fat {
         self.grava_setores(setor, &b)
     }
 
-    fn pode(&self) -> Feito {
+    /// Se da para gravar aqui
+    pub fn aceita(&self) -> Feito {
         if self.do_qemu { return Err("Esse disco e a pasta do Windows, emprestada pelo QEMU: ali eu so leio."); }
         if !self.d.grava() { return Err("Nesse disco eu so leio. Gravo em pendrives e em discos virtio."); }
         // Numeros que nao combinam, ou uma tabela so valendo entre as copias
-        if !self.certo { return Err(ESTRAGADO); }
+        if self.certo { Ok(()) } else { Err(ESTRAGADO) }
+    }
+
+    fn pode(&self) -> Feito {
+        self.aceita()?;
         self.esquece_contagem()
     }
 
@@ -255,7 +261,8 @@ impl Fat {
         self.solta(ja.inicio)
     }
 
-    pub fn cria_pasta(&self, pasta: u32, nome: &str) -> Feito {
+    /// Devolve onde ela comeca
+    pub fn cria_pasta(&self, pasta: u32, nome: &str) -> Feito<u32> {
         self.pode()?;
         nome_serve(nome)?;
         let inicio = self.guarda(&vec![0; self.por_bloco * SETOR])?;
@@ -267,7 +274,8 @@ impl Fat {
             preenche(e, para, 0);
         }
         self.grava_setores(self.onde(inicio), &v)?;
-        self.anota(pasta, nome, PASTA, inicio, 0).inspect_err(|e| self.desiste(e, inicio))
+        self.anota(pasta, nome, PASTA, inicio, 0).inspect_err(|e| self.desiste(e, inicio))?;
+        Ok(inicio)
     }
 
     /// Uma pasta so sai vazia
@@ -283,8 +291,17 @@ impl Fat {
     pub fn muda(&self, pasta: u32, a: &Arquivo, para: u32, nome: &str) -> Feito {
         self.pode()?;
         nome_serve(nome)?;
-        if a.pasta && pasta != para { return Err("Ainda nao sei mudar uma pasta de lugar, so o nome dela."); }
         self.anota(para, nome, if a.pasta { PASTA } else { NORMAL }, a.inicio, a.tam as u32)?;
+        if a.pasta && pasta != para {
+            // O `..` dela aponta para a pasta de cima
+            let b = self.bruto(a.inicio)?;
+            let mut novo = b.bytes.clone();
+            if novo[ITEM..].starts_with(b"..         ") {
+                novo[ITEM + 20..ITEM + 22].copy_from_slice(&((para >> 16) as u16).to_le_bytes());
+                novo[ITEM + 26..ITEM + 28].copy_from_slice(&(para as u16).to_le_bytes());
+                self.grava_pasta(&b, &novo)?;
+            }
+        }
         self.risca(pasta, a)
     }
 }
