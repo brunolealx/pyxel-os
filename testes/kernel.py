@@ -166,13 +166,25 @@ def confere_gravado(imagem):
     return erros
 
 
-def confere_inteiro(imagem):
-    """Nada estragado. Blocos perdidos e as copias da tabela diferentes sao o que uma queda de luz pode deixar."""
+def confere_inteiro(imagem, texto):
+    """Nada estragado. Blocos perdidos e as copias da tabela diferentes sao o que uma queda de luz pode deixar.
+
+    No meio de um `move` os dois nomes levam ao mesmo conteudo: o velho so sai depois que o novo esta no disco."""
     r = subprocess.run(["fsck.vfat", "-n", imagem], capture_output=True, text=True).stdout
     if os.environ.get("FSCK"):
         print(r)
     pode = r"fsck\.fat |Free cluster summary|FATs differ|\s*Reclaimed \d+ unused clusters? |Leaving filesystem|.*: \d+ files, |  Using first FAT|  Auto-setting|\s*$"
     ruim = [l for l in r.split("\n") if not re.match(pode, l)]
+    meio = re.search(r'> move "([^"\r\n]+)" to "([^"\r\n]+)"\s*$', texto)
+    if ruim and meio and len(par := {l.removesuffix(" and").strip() for l in ruim if l.startswith("/")}) == 2:
+        de, para = ("/" + n for n in meio.groups())
+        outro = next(iter(par - {de}))
+        # Se o destino era uma pasta, ele entrou nela com o nome que tinha
+        if de in par and outro.lower() in (para.lower(), f"{para}/{de.rsplit('/', 1)[1]}".lower()):
+            resto = r"/|  share clusters\.|  Truncating (second|file) to 0 bytes\.|  File size is \d+ bytes, cluster chain length is 0 bytes\."
+            a, b = (subprocess.run(["mtype", "-i", imagem, f"::{n}"], capture_output=True) for n in (de, outro))
+            if a.returncode == b.returncode == 0 and a.stdout and a.stdout == b.stdout:
+                ruim = [l for l in ruim if not re.match(resto, l)]
     return [f"fsck: {ruim[:20]}"] if ruim else []
 
 
@@ -616,6 +628,9 @@ CASOS = {
     "desligar pela UEFI": ("std", [(None, "pyxel> "), ("prova uefi", "so pela UEFI"), ("sair", "desligando")], SAIU),
     "reiniciar pela UEFI": ("std", [(None, "pyxel> "), ("prova uefi", "so pela UEFI"), ("reiniciar", "Reiniciando")], SAIU),
     "sem placa conhecida": ("std", [(None, "")], []),
+    "tomadas na rede movimentada": ("none", [("kernel", "pyxel> "), ("test tomadas", "tomadas certas"),
+        ("test tomadas @TOMADAS", "4 conexoes certas, 8000006 bytes em cada sentido", (0, 100)),
+        ("claude oi", r"Pronto\.\r"), ("CALA", ""), ("prova memoria", "memoria certa")], SAIU),
     **{f"rede em {k}": ("std", [(None, "pyxel> ")] + ([("prova realtek", "driver das Realtek de 1 Gb"), ("prova memoria", "memoria certa")] if "1 Gb" in k else []) + [("rede", "Estamos na rede"), ("claude oi", r"Pronto\.\r"), ("claude", "voce> "), ("tudo bem?", r"Pronto\.\r"), ("sair", "pyxel> "), ("rede", "Estamos na rede")], SAIU)
        for k in PLACAS if "placa conhecida" not in k and "outra" not in k},
     **{f"rede movimentada em {k}": ("std", [(None, "pyxel> "), ("rede", "Estamos na rede"), ("claude oi", r"Pronto\.\r"), ("claude", "voce> "), ("tudo bem?", r"Pronto\.\r"), ("novo", "Conversa nova(.*\n)*.*voce> "), ("demora", "pensando"), ("\x1b", "Cancelado"), ("sair", "pyxel> ")], SAIU)
@@ -789,6 +804,41 @@ def ponte(pasta, problemas, nome):
 GRANDE = random.Random(9).randbytes(3_000_000)
 
 
+def tomadas(problemas):
+    """As quatro precisam estar abertas antes da primeira resposta. Inverte cada byte, e espera o FIN para mandar o ultimo."""
+    porta = socket.create_server(("127.0.0.1", 0))
+    porta.settimeout(100)
+    numero = porta.getsockname()[1]
+    juntos = threading.Barrier(4, timeout=90)
+    tamanhos = []
+    inverte = bytes(range(255, -1, -1))
+
+    def conversa(c):
+        with c:
+            c.settimeout(90)
+            juntos.wait()
+            n = 0
+            while b := c.recv(32768):
+                n += len(b)
+                c.sendall(b.translate(inverte))
+            tamanhos.append(n)
+            c.sendall(b"!")
+
+    def atende():
+        try:
+            with porta, ThreadPoolExecutor(4) as fios:
+                trabalhos = [fios.submit(conversa, porta.accept()[0]) for _ in range(4)]
+                for trabalho in trabalhos:
+                    trabalho.result()
+            if sorted(tamanhos) != list(range(2_000_000, 2_000_004)):
+                problemas.append(f"tamanhos recebidos nas tomadas: {tamanhos}")
+        except (OSError, threading.BrokenBarrierError) as e:
+            problemas.append(f"servidor das tomadas: {e}")
+
+    threading.Thread(target=atende, daemon=True).start()
+    return numero
+
+
 def site_seguro(t):
     """Um site https de mentira, garantido por uma autoridade que so o disco de teste conhece. Devolve as portas: a do
     certo, a de um com o certificado de outro site, e a de um que ninguem garante."""
@@ -945,7 +995,8 @@ class Cabo:
         while "baixar" not in self.nome:
             time.sleep(0.002)
             # 12 por vez enchem os 10 Mb/s da NE2000 ate o limite, e ela atende porta por porta: uma maquina virtual lenta nao acompanha
-            for _ in range((4 if self.lixo or "NE2000" in self.nome else 12) if self.anda and any(self.mac) else 0):
+            lote = 2 if "tomadas" in self.nome else 4 if self.lixo or "NE2000" in self.nome else 12
+            for _ in range(lote if self.anda and any(self.mac) else 0):
                 if not self.lixo:
                     b = self.alheio()
                 elif self.vistos and s.random() < 0.7:
@@ -1199,6 +1250,8 @@ def roda(nome):
         # Como o disco principal esta ligado
         tipo = "virtio" if "antiga" in nome else next((k for k in ("IDE", "SATA", "NVMe") if k in nome and not any(p in nome for p in ("SSD", "Windows", "exFAT"))), "virtio")
         ligado = {"IDE": ["ide-hd,drive=disco"], "SATA": ["ich9-ahci,id=sata", "-device", "ide-hd,bus=sata.0,drive=disco"], "NVMe": ["nvme,serial=1,drive=disco"], "virtio": ["virtio-blk-pci,drive=disco"]}[tipo]
+        if "tomadas" in nome:
+            portas["@TOMADAS"] = tomadas(faltou)
         if nome == "claude" or "rede em" in nome or "movimentada" in nome or "pacotes" in nome:
             ponte(boot, faltou, nome)
         disco = disco_gpt(f"{t}/disco", f"{t}/disco.img") if "GPT" in nome else f"format=raw,file=fat:rw:{t}/disco"
@@ -1442,7 +1495,7 @@ def roda(nome):
             faltou += [f"{n} baixado com erro" for n, c in certo.items() if ha(n) != c]
             faltou += [f"sobrou {n}" for n in ("cortado", "nada.txt", "devagar") if ha(n)]
         if gravado and not faltou:
-            faltou += gemeo.confere(gravado, t) if gemeo else confere_inteiro(gravado) if "encher" in nome or "a luz" in nome else confere_gravado(gravado)
+            faltou += gemeo.confere(gravado, t) if gemeo else confere_inteiro(gravado, texto()) if "encher" in nome or "a luz" in nome else confere_gravado(gravado)
         return nome, faltou, texto()
 
 

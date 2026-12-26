@@ -156,7 +156,8 @@ impl Motor for Giga {
     }
 
     fn recebe(&mut self, para: &mut [u8]) -> Option<usize> {
-        loop {
+        // Uma fila inteira de erros nao pode prender o kernel aqui.
+        for _ in 0..DE_RECEBER {
             unsafe {
                 let i = self.prox_r;
                 let v = (self.recebidos.add(i) as *const u32).read_volatile();
@@ -171,5 +172,6 @@ impl Motor for Giga {
                 if bom { return Some(tam); }
             }
         }
+        None
     }
 }

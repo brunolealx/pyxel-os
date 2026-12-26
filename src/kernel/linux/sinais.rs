@@ -43,6 +43,21 @@ pub fn chegou_para_mim() -> bool { chegou(tarefas::programa().linux.as_deref(), 
 
 fn anota(e: &mut Estado, s: u64, o: Origem) { e.sinais.origem[s as usize - 1] = o; }
 
+/// Um sinal que este fio causou
+pub fn para_mim(s: u64) {
+    if ignorado(estado(), s) { return; }
+    anota(estado(), s, Origem { codigo: 0x80, valor: 0 });
+    fio().pendente |= bit(s);
+}
+
+/// Se este e o segundo Ctrl+C seguido. O primeiro fica anotado.
+pub fn insistiu(e: &mut Estado) -> bool {
+    let agora = interrupcoes::agora();
+    let sim = e.ctrl_c.is_some_and(|a| agora - a < INSISTE);
+    e.ctrl_c = Some(agora);
+    sim
+}
+
 /// Ctrl+C. Devolve se o programa vai cuidar disso; insistir fecha.
 pub fn interrompe(e: &mut Estado) -> bool {
     let agora = interrupcoes::agora();

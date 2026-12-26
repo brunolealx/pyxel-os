@@ -169,7 +169,8 @@ impl Motor for Intel {
     }
 
     fn recebe(&mut self, para: &mut [u8]) -> Option<usize> {
-        loop {
+        // Uma fila inteira de erros nao pode prender o kernel aqui.
+        for _ in 0..DE_RECEBER {
             let i = self.prox_r;
             unsafe {
                 let d = self.recebidos.add(i);
@@ -200,5 +201,6 @@ impl Motor for Intel {
                 if bom { return Some(tam); }
             }
         }
+        None
     }
 }

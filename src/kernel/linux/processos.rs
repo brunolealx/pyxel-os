@@ -16,10 +16,11 @@ pub struct Processo {
     pub sessao: u64,
     pub emprestado: bool,
     pub executou: bool,
+    pub abrindo: Option<Box<abre::Abrindo>>,
     mortos: Vec<Zumbi>,
 }
 impl Processo {
-    pub fn novo() -> Self { Self { pai: 0, grupo: 0, sessao: 0, emprestado: false, executou: false, mortos: Vec::new() } }
+    pub fn novo() -> Self { Self { pai: 0, grupo: 0, sessao: 0, emprestado: false, executou: false, abrindo: None, mortos: Vec::new() } }
 }
 
 fn processo(i: usize) -> &'static mut Processo { &mut tarefas::tarefa(i).linux.as_deref_mut().unwrap().processo }
@@ -50,6 +51,8 @@ pub fn grupo(q: &Quadro) -> Resultado {
     tarefas::mudou();
     Ok(0)
 }
+
+pub fn tem_grupo(g: u64) -> bool { familia().any(|i| processo(i).grupo == g) }
 
 const AVISA_PAI: u64 = 0x10_0000;
 const LIMPA: u64 = 0x20_0000;
@@ -121,11 +124,12 @@ pub(super) fn reserva() -> Resultado<Box<core::mem::MaybeUninit<Estado>>> {
 fn herda(pai: u64, divide: bool) -> Resultado<Box<Estado>> {
     let mut novo = reserva()?;
     let e = estado();
+    let (exe, origem) = (arquivos::copia(&e.exe)?, arquivos::copia(&e.origem)?);
     let processo = Processo { pai, grupo: e.processo.grupo, sessao: e.processo.sessao, emprestado: divide, ..Processo::novo() };
     let sorte = hmac(&e.sorte, &[b"filho"]);
     e.sorte = hmac(&e.sorte, &[b"pai"]);
     novo.write(Estado {
-        arquivos: e.arquivos.herda()?, disco: e.disco, linha: [0; 1024], fim: 0, pronta: false,
+        arquivos: e.arquivos.herda()?, disco: e.disco, tela: teclas::Tela::NOVA, exe, origem,
         acoes: e.acoes, processo, sinais: sinais::Sinais::NENHUM, ctrl_c: None, sorte, avisos: Vec::new(),
     });
     Ok(unsafe { novo.assume_init() })
@@ -161,6 +165,7 @@ pub fn espera(q: &Quadro) -> Resultado {
     };
     let pai = tarefas::programa().numero;
     loop {
+        let versao = tarefas::versao();
         let meu = estado().processo.grupo;
         let serve = |pid: u64, grupo: u64| match qual {
             -1 => true, 0 => grupo == meu, n if n < 0 => grupo == n.unsigned_abs(), n => pid == n as u64,
@@ -184,6 +189,6 @@ pub fn espera(q: &Quadro) -> Resultado {
             return Ok(0);
         }
         if sinais::chegou_para_mim() { return Err(EINTR); }
-        tarefas::espera_mudanca(u64::MAX);
+        tarefas::espera_mudanca(versao, u64::MAX, false);
     }
 }

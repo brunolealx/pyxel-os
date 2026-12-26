@@ -161,6 +161,9 @@ fn marcas(jeito: u64) -> u64 {
     else { EXISTE | DE_USUARIO | jeito & (ESCREVE | nx | ANONIMA | COMPARTILHADA) }
 }
 
+/// Se uma falha agora e por falta de memoria
+pub fn apertado() -> bool { memoria::livres() < RESERVA + 512 }
+
 /// Um quadro zerado e ate tres tabelas. Nao ha troca de tarefa no meio.
 pub fn da_ao_usuario(a: u64, jeito: u64) -> Option<()> {
     if a >> 39 != USUARIO >> 39 || memoria::livres() < RESERVA + 4 { return None; }

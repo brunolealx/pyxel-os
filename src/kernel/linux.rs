@@ -1,13 +1,20 @@
-// ABI Linux x86-64. Os fios (threads) ficam em `fios`, e os sinais em `sinais`.
+// ABI Linux x86-64. Os fios (threads) ficam em `fios`, os sinais em `sinais`, os processos em `processos` e `abre`,
+// os canos e as esperas em `espera`, e o terminal em `teclas`.
+mod abre;
 mod arquivos;
-use alloc::{boxed::Box, format, vec::Vec};
+mod espera;
+mod teclas;
+use alloc::{boxed::Box, format, string::String, vec::Vec};
 use core::arch::{asm, x86_64::__cpuid};
 use super::falhas::{self, Quadro};
 use super::memoria::QUADRO;
 use super::paginas::{self, ANONIMA, DADOS, ESCRITA, NOVA, SEM_ACESSO, USUARIO};
 use super::programa::{confere, le_em, poe_no_programa, MONTE, PILHA_FIM};
 use super::tarefas::{self, Espera, Fim};
-use super::{interrupcoes, janela, relogio, sorte, terminal};
+pub use abre::Lista;
+pub use teclas::so_letras;
+use teclas::{ioctl, tem_entrada, teclado};
+use super::{interrupcoes, janela, relogio, sorte};
 use crate::{diz, sha::hmac};
 
 mod fios;
@@ -83,9 +90,10 @@ impl Drop for Fio {
 pub struct Estado {
     pub arquivos: arquivos::Tabela,
     pub disco: Option<super::disco::Dados>,
-    linha: [u8; 1024],
-    fim: usize,
-    pronta: bool,
+    pub tela: teclas::Tela,
+    // O caminho que ele ve de si mesmo, e onde ele esta no disco, se nao for um arquivo dele
+    exe: String,
+    origem: String,
     acoes: [[u8; 32]; 64],
     pub processo: processos::Processo,
     pub sinais: sinais::Sinais,
@@ -106,37 +114,52 @@ fn so_um<T>(faz: impl FnOnce() -> T) -> T {
     r
 }
 
-/// As strings ficam acima dos vetores. A pagina antes da pilha fica sempre livre.
-pub fn pilha(nome: &str, mut texto: &str, inicio: u64, tabela: u64, n: u64, disco: Option<super::disco::Dados>) -> Option<(u64, Box<Estado>)> {
+const AMBIENTE: [&str; 4] = ["LANG=C", "PATH=/bin:/usr/bin", "HOME=/", "TERM=dumb"];
+
+/// O programa que a pessoa abriu: a pilha dele e o estado
+pub fn comeca(nome: &str, mut texto: &str, origem: String, (inicio, tabela, n): (u64, u64, u64), disco: Option<super::disco::Dados>) -> Option<(u64, Box<Estado>)> {
     let bytes = sorte::sorteia::<48>();
-    let aleatorio = PILHA_FIM - 16;
-    poe_no_programa(aleatorio, &bytes[..16])?;
-    let mut topo = aleatorio;
-    let mut guarda = |s: &str| {
-        topo = topo.checked_sub(s.len() as u64 + 1)?;
-        poe_no_programa(topo, s.as_bytes())?; // ja tem o zero no fim
-        Some(topo)
-    };
-    let arquivo = guarda(nome)?;
-    let mut v = alloc::vec![0, arquivo];
+    let (mut args, mut ambiente) = (Lista::default(), Lista::default());
+    args.poe(nome.as_bytes()).ok()?;
     while !texto.is_empty() {
-        let (arg, resto) = terminal::separa(texto);
-        v.push(guarda(arg)?);
+        let (arg, resto) = super::terminal::separa(texto);
+        args.poe(arg.as_bytes()).ok()?;
         texto = resto;
     }
-    v[0] = v.len() as u64 - 1;
-    v.extend([0, guarda("LANG=C")?, 0]);
+    for a in AMBIENTE { ambiente.poe(a.as_bytes()).ok()?; }
+    let exe = format!("/bin/{nome}");
+    let rsp = pilha(&args, &ambiente, &exe, inicio, tabela, n, &bytes[..16])?;
+    Some((rsp, Box::new(Estado {
+        arquivos: arquivos::Tabela::nova()?, disco, tela: teclas::Tela::NOVA, exe, origem,
+        acoes: [[0; 32]; 64], processo: processos::Processo::novo(), sinais: sinais::Sinais::NENHUM, ctrl_c: None,
+        sorte: bytes[16..].try_into().ok()?, avisos: Vec::new(),
+    })))
+}
+
+/// As strings ficam acima dos vetores. A pagina antes da pilha fica sempre livre.
+fn pilha(args: &Lista, ambiente: &Lista, exe: &str, inicio: u64, tabela: u64, n: u64, semente: &[u8]) -> Option<u64> {
+    let aleatorio = PILHA_FIM - 16;
+    poe_no_programa(aleatorio, semente)?;
+    let arquivo = aleatorio - exe.len() as u64 - 1;
+    poe_no_programa(arquivo, exe.as_bytes())?; // ja tem o zero no fim
+    let mut topo = arquivo;
+    let mut v = Vec::new();
+    v.try_reserve_exact(args.quantos + ambiente.quantos + 32).ok()?;
+    v.push(args.quantos as u64);
+    for l in [args, ambiente] {
+        topo -= l.bytes.len() as u64;
+        poe_no_programa(topo, &l.bytes)?;
+        let mut a = topo;
+        for s in l.cada() { v.push(a); a += s.len() as u64 + 1; }
+        v.push(0);
+    }
     // PHDR, PHENT, PHNUM, PAGESZ, BASE, ENTRY, ids, HWCAP, SECURE, RANDOM, EXECFN, NULL
     v.extend([3, tabela, 4, 56, 5, n, 6, QUADRO, 7, 0, 9, inicio,
         11, 1000, 12, 1000, 13, 1000, 14, 1000, 16, __cpuid(1).edx as u64,
         23, 0, 25, aleatorio, 31, arquivo, 0, 0]);
     let rsp = (topo - v.len() as u64 * 8) & !15;
     for (i, a) in v.iter().enumerate() { poe_no_programa(rsp + i as u64 * 8, &a.to_le_bytes())?; }
-    Some((rsp, Box::new(Estado {
-        arquivos: arquivos::Tabela::nova()?, disco, linha: [0; 1024], fim: 0, pronta: false,
-        acoes: [[0; 32]; 64], processo: processos::Processo::novo(), sinais: sinais::Sinais::NENHUM, ctrl_c: None,
-        sorte: bytes[16..].try_into().ok()?, avisos: Vec::new(),
-    })))
+    Some(rsp)
 }
 
 type Resultado<T = u64> = Result<T, i64>;
@@ -322,79 +345,6 @@ fn brk(novo: u64) -> u64 {
     novo
 }
 
-fn tecla(c: u8) {
-    let e = estado();
-    match c {
-        b'\r' | b'\n' => {
-            e.linha[e.fim] = b'\n';
-            e.fim += 1;
-            e.pronta = true;
-            tarefas::escreve("\n");
-        }
-        4 => e.pronta = true, // Ctrl+D
-        8 | 127 if e.fim > 0 => {
-            e.fim -= 1;
-            tarefas::escreve("\x08 \x08");
-        }
-        32..=126 if e.fim + 1 < e.linha.len() => {
-            e.linha[e.fim] = c;
-            e.fim += 1;
-            tarefas::escreve((c as char).encode_utf8(&mut [0; 4]));
-        }
-        _ => {}
-    }
-}
-
-fn teclado(p: u64, tam: u64) -> Resultado {
-    if tam > MAX { return Err(EINVAL); }
-    if tam == 0 { return Ok(0); }
-    confere(p, tam, true).ok_or(EFAULT)?;
-    while !estado().pronta {
-        tecla(tarefas::letra_ou(sinais::chegou_para_mim).ok_or(EINTR)?);
-        pausa();
-    }
-    let e = estado();
-    let n = e.fim.min(tam as usize);
-    poe(p, &e.linha[..n])?;
-    e.linha.copy_within(n..e.fim, 0);
-    e.fim -= n;
-    e.pronta = e.fim > 0;
-    Ok(n as u64)
-}
-
-fn poll(p: u64, n: u64, ms: i32) -> Resultado {
-    if n > 1024 { return Err(EINVAL); }
-    confere(p, n * 8, true).ok_or(EFAULT)?;
-    let inicio = interrupcoes::agora();
-    loop {
-        let mut prontos = 0;
-        for i in 0..n {
-            let a = p + i * 8;
-            let v = u64::from_le_bytes(le(a)?);
-            let fd = v as i32;
-            let eventos = (v >> 32) as u16;
-            let r: u16 = match fd {
-                ..0 => 0,
-                _ if arquivos::eventos(fd as u64).is_err() => 32, // POLLNVAL
-                _ if eventos & arquivos::eventos(fd as u64)? & 1 != 0 && arquivos::terminal(fd as u64)? => {
-                    while !estado().pronta && tarefas::na_frente() {
-                        let Some(c) = interrupcoes::letra_pronta() else { break };
-                        tecla(c);
-                        pausa();
-                    }
-                    estado().pronta as u16 | eventos & arquivos::eventos(fd as u64)? & 4
-                }
-                _ => eventos & arquivos::eventos(fd as u64)?,
-            };
-            poe(a + 6, &r.to_le_bytes())?;
-            if r != 0 { prontos += 1; }
-        }
-        if prontos > 0 || ms >= 0 && interrupcoes::agora() - inicio >= ms as u64 { return Ok(prontos); }
-        if sinais::chegou_para_mim() { return Err(EINTR); }
-        interrupcoes::espera(1);
-    }
-}
-
 fn escreve(p: u64, tam: u64) -> Resultado {
     let mut b = [0; 256];
     let mut i = 0;
@@ -409,12 +359,6 @@ fn escreve(p: u64, tam: u64) -> Resultado {
         pausa();
     }
     Ok(tam)
-}
-
-fn ioctl(fd: u64, ordem: u64, p: u64) -> Resultado {
-    if !arquivos::terminal(fd)? || ordem != 0x5413 { return Err(ENOTTY); } // TIOCGWINSZ
-    let (colunas, linhas) = janela::tamanho();
-    devolve(p, &[linhas as u64 | (colunas as u64) << 16])
 }
 
 fn acao(s: u64, nova: u64, velha: u64, tam: u64) -> Resultado {
@@ -540,8 +484,7 @@ fn uname(p: u64) -> Resultado {
 
 fn falta(n: u64) -> Resultado {
     let nome = match n {
-        22 => " pipe", 25 => " mremap", 41 => " socket", 57 => " fork", 58 => " vfork", 59 => " execve", 61 => " wait4",
-        56 => " clone", 110 => " getppid", 158 => " arch_prctl", _ => "",
+        25 => " mremap", 41 => " socket", 158 => " arch_prctl", _ => "",
     };
     // Limita o registro de numeros inventados para nao esgotar o monte.
     let v = &mut estado().avisos;
@@ -552,10 +495,43 @@ fn falta(n: u64) -> Resultado {
     Err(ENOSYS)
 }
 
+// Troca a mascara de sinais so enquanto espera. Quem devolve a de antes e `sinais::entrega`.
+fn com_mascara(p: u64, tam: u64, faz: impl FnOnce() -> Resultado) -> Resultado {
+    if p != 0 {
+        if tam != 8 { return Err(EINVAL); }
+        let nova = u64::from_le_bytes(le(p)?);
+        fio().guardada = Some(fio().mascara);
+        fio().mascara = nova & !(1 << 8 | 1 << 18);
+    }
+    faz()
+}
+
 fn executa(q: &Quadro) -> Resultado {
     let (a, b, c, d) = (q.rdi, q.rsi, q.rdx, q.r10);
     match q.rax {
-        7 => poll(a, b, c as i32),
+        7 => espera::poll(a, b, espera::prazo(c as i32)),
+        271 => com_mascara(d, q.r8, || espera::poll(a, b, espera::prazo_de(c)?)),
+        23 => {
+            let fim = if q.r8 == 0 { u64::MAX } else { let [s, us] = numeros(q.r8)?; espera::prazo_em(s, us.saturating_mul(1000))? };
+            espera::select(a, [b, c, d], fim)
+        }
+        270 => {
+            let [m, tam] = if q.r9 == 0 { [0; 2] } else { numeros(q.r9)? };
+            com_mascara(m, tam, || espera::select(a, [b, c, d], espera::prazo_de(q.r8)?))
+        }
+        22 => espera::pipe(a, 0),
+        293 => espera::pipe(a, b),
+        53 => espera::socketpair(a, b, c, d),
+        284 => espera::eventfd(a, 0),
+        290 => espera::eventfd(a, b),
+        283 => espera::timerfd(a, b),
+        286 => espera::timerfd_acerta(a, b, c, d),
+        287 => espera::timerfd_ve(a, b),
+        213 => espera::epoll(0),
+        291 => espera::epoll(a),
+        233 => espera::epoll_muda(a, b, c, d),
+        232 => espera::epoll_espera(a, b, c, espera::prazo(d as i32)),
+        281 => com_mascara(q.r8, q.r9, || espera::epoll_espera(a, b, c, espera::prazo(d as i32))),
         9 if d & 0x20 != 0 => so_um(|| mmap(a, b, c, d, q.r8, q.r9)),
         10 => so_um(|| mprotect(a, b, c)),
         11 => so_um(|| munmap(a, b)),
@@ -617,7 +593,10 @@ pub fn chamada(q: &mut Quadro) {
     let n = q.rax;
     if n == 15 {
         if sinais::volta(q).is_err() { tarefas::fecha_atual(Fim::Sinal(11)); }
-    } else { q.rax = executa(q).unwrap_or_else(|errno| (-errno) as u64); }
+    } else {
+        let r = if matches!(n, 59 | 322) { abre::execve(q) } else { executa(q) };
+        q.rax = r.unwrap_or_else(|errno| (-errno) as u64);
+    }
     unsafe { asm!("cli", options(nostack)); }
     tarefas::confere_vez();
     sinais::entrega(q, (n != 15).then_some(n));

@@ -89,7 +89,8 @@ impl Motor for Amd {
     }
 
     fn recebe(&mut self, para: &mut [u8]) -> Option<usize> {
-        loop {
+        // Uma fila inteira de erros nao pode prender o kernel aqui.
+        for _ in 0..DE_RECEBER {
             unsafe {
                 let d = self.recebidos.add(self.prox_r);
                 let v = d.read_volatile();
@@ -107,5 +108,6 @@ impl Motor for Amd {
                 if bom { return Some(tam); }
             }
         }
+        None
     }
 }
