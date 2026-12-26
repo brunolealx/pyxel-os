@@ -2,7 +2,7 @@
 
 A história, o estado e o rumo do projeto, para o Bruno e para qualquer Claude que comece sem ter visto as conversas. As regras de trabalho estão no [`CLAUDE.md`](../CLAUDE.md), e o que cada comando faz, no [`README.md`](../README.md).
 
-Retrato de 26/12/2026, com o Pyxel OS na v1.40 e o Pyxel Linux na 0.1.9. Se o `git log` mostrar versões mais novas, ele vale mais que este texto.
+Retrato de 26/12/2026, com o Pyxel OS na v1.41 e o Pyxel Linux na 0.1.9. Se o `git log` mostrar versões mais novas, ele vale mais que este texto.
 
 ## Em resumo
 
@@ -36,6 +36,7 @@ Tudo começou em 25/12/2026. As horas são as de Brasília.
 | 26/12, 15h | v1.38: programas de Linux na internet |
 | 26/12, 18h | v1.39: o Claude Code abre no kernel próprio, até a tela de login |
 | 26/12, 20h | v1.40: o Pyxel instala o Claude Code sozinho, e mostra o login em QR code |
+| 26/12, 21h | v1.41: em um pendrive dividido, o Pyxel guarda na partição de dados, e não na de ligar |
 | 26/12, 12h30 | v1.35: o atendimento passo a passo, por opções numeradas, como o Bruno pediu |
 | 26/12, 12h | v1.34: a casa do Pyxel, com quatro pastas e o arquivo primeiro (`docs/CASA.md`) |
 | 26/12, 11h30 | v1.33: o primeiro programa de Linux roda no kernel próprio |
@@ -49,7 +50,7 @@ A lista de versões está no `README.md`, e o que cada uma mudou e testou, nos [
 
 ### Kernel próprio (`src/kernel/`)
 
-**Estado:** funciona no QEMU. Na v1.40, os 192 casos do `testes/kernel.py` e as 8.067 conferências do `testes/cripto.py` passaram.
+**Estado:** funciona no QEMU. Na v1.41, os 193 casos do `testes/kernel.py` e as 8.067 conferências do `testes/cripto.py` passaram.
 
 **Já faz:** memória, timer, teclado, mouse, janela, até 15 programas isolados, quatro tipos de USB, rede com cabo, download por HTTPS, leitura dos discos mais comuns, gravação em pendrive e disco virtio com FAT, e arquivos para os programas. A lista completa está no `README.md`.
 
@@ -113,6 +114,8 @@ Armadilhas que já custaram tempo:
 **Estado:** pronto e usado de verdade.
 
 O `PyxelPendrive.exe` apaga o pendrive e instala o Pyxel Linux. O pendrive do Bruno tem o Pyxel Linux. Da 0.1.9 em diante, o menu dele abre também o kernel próprio. O Windows não lê o formato e oferece formatar: é normal, e a resposta é cancelar.
+
+A única parte dele que o kernel próprio grava tem 64 MB, e o Claude Code precisa de uns 330 MB. O `linux/abrir-espaco.sh` encolhe o Linux e abre 4 GB em FAT32 no fim, sem apagar nada. Ele deve rodar em uma cópia do pendrive, que só volta para o pendrive depois de testada. O workflow `espaco-no-pendrive` treina isso, liga os dois sistemas e instala o Claude Code lá.
 
 Existe um rascunho não testado, para abrir esse pendrive no QEMU do Windows, no branch `claude/project-thread-wfn1hm`.
 

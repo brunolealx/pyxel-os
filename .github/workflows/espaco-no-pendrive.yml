@@ -1,0 +1,41 @@
+# Treina abrir, no pendrive do Pyxel Linux, o espaco do kernel proprio. Depois liga os dois nele, e poe o Claude Code la.
+name: espaco-no-pendrive
+on:
+  pull_request:
+    paths: ["linux/abrir-espaco.sh", "linux/testar-espaco.sh", ".github/workflows/espaco-no-pendrive.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: espaco-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  treino:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - name: Ferramentas
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/hostedtoolcache/CodeQL
+          sudo apt-get update -q
+          sudo apt-get install -yq mmdebstrap qemu-utils qemu-system-x86 ovmf mtools dosfstools gdisk zstd cloud-guest-utils \
+            grub-efi-amd64-signed grub-pc-bin shim-signed console-setup-linux busybox-static
+          sudo mkdir -p /mnt/w && sudo chown "$USER" /mnt/w
+          df -h / /mnt; ls -l /dev/kvm
+          rustup target add x86_64-unknown-uefi
+          cargo build --release --locked --target x86_64-unknown-uefi
+      - name: Imagem
+        run: sudo env "PATH=$PATH" "HOME=$HOME" TMPDIR=/mnt/w linux/construir.sh /mnt/w/pyxel
+      - name: Abrir o espaco
+        run: sudo linux/testar-espaco.sh /mnt/w/pyxel/PyxelLinux-*.qcow2 /mnt/w/pendrive.img
+      - name: Claude Code no espaco novo, pelo kernel proprio
+        run: |
+          sudo env "PATH=$PATH" python3 -u testes/ensaio_claude.py 2 3 /mnt/w/pendrive.img
+          mdir -i /mnt/w/pendrive.img@@$(( $(sfdisk -d /mnt/w/pendrive.img | sed -n 's/^.*img4 .*start= *\([0-9]*\),.*/\1/p') * 512 )) ::/programas
+          mdir -i /mnt/w/pendrive.img@@2M ::/ | tee esp.txt; ! grep -qi programas esp.txt
+      - name: O Linux e o menu continuam ligando
+        run: |
+          git config --global --add safe.directory "$PWD"
+          sudo env "PATH=$PATH" "HOME=$HOME" python3 -u linux/testar-menu.py /mnt/w/pc /mnt/w/pendrive.img

@@ -317,7 +317,11 @@ fn particoes(d: &Disco) -> Vec<u64> {
         let (onde, tam) = (n32(&b, 72) as u64 * v, n32(&b, 84) as usize);
         let mut t = vec![0; 32 * SETOR];
         if tam < 128 || d.le(onde, &mut t).is_none() { return lista; }
-        lista.extend(t.chunks_exact(tam).filter(|e| e[..16] != [0; 16]).map(|e| (n32(e, 32) as u64 | (n32(e, 36) as u64) << 32).saturating_mul(v)));
+        // A que liga o computador vem por ultimo: ela costuma ser pequena, e o lugar de guardar as coisas e o outro
+        const DE_LIGAR: [u8; 16] = [0x28, 0x73, 0x2A, 0xC1, 0x1F, 0xF8, 0xD2, 0x11, 0xBA, 0x4B, 0, 0xA0, 0xC9, 0x3E, 0xC9, 0x3B];
+        for liga in [false, true] {
+            lista.extend(t.chunks_exact(tam).filter(|e| e[..16] != [0; 16] && (e[..16] == DE_LIGAR) == liga).map(|e| (n32(e, 32) as u64 | (n32(e, 36) as u64) << 32).saturating_mul(v)));
+        }
         return lista;
     }
     for (tipo, inicio) in mbr.into_iter().filter(|p| p.0 != 0 && p.1 != 0) {

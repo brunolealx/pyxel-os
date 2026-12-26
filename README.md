@@ -40,6 +40,7 @@ Sistema operacional do Bruno, feito do zero em Rust (no_std, direto na UEFI).
 - v1.38 - programas de Linux entram na internet: acham sites pelo nome e abrem várias conexões ao mesmo tempo
 - v1.39 - programas grandes de Linux, com bibliotecas e tela completa (cores, cursor, acentos e molduras). O Claude Code já abre no kernel próprio, até a tela de login
 - v1.40 - `instalar claude`: o Pyxel baixa e instala o Claude Code sozinho, com um shell e os comandos comuns de Linux. O endereço do login aparece também como QR code, para abrir no celular
+- v1.41 - em um pendrive dividido em partes, guarda as coisas na de dados, e não na pequena que liga o computador
 
 A história, o estado de cada parte, as decisões e os próximos passos estão no [dossiê](docs/DOSSIE.md). O [`CLAUDE.md`](CLAUDE.md) é a memória que o Claude Code lê ao abrir o projeto.
 
