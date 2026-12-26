@@ -32,6 +32,8 @@ pub const ESCRITA: u64 = ESCREVE;
 pub const SEM_ACESSO: u64 = 1 << 9;
 pub const NOVA: u64 = 1 << 10;
 pub const ANONIMA: u64 = 1 << 11;
+// Bit de software acima do endereco fisico: MAP_SHARED so para leitura.
+pub const COMPARTILHADA: u64 = 1 << 52;
 
 extern "C" { static __ImageBase: u8; }
 
@@ -150,13 +152,13 @@ pub fn do_usuario(a: u64) -> Option<u64> {
 }
 
 pub fn jeito_do_usuario(a: u64) -> Option<u64> {
-    Some(unsafe { *entrada_do_usuario(a)? } & (ESCREVE | NAO_EXECUTA | SEM_ACESSO | NOVA | ANONIMA))
+    Some(unsafe { *entrada_do_usuario(a)? } & (ESCREVE | NAO_EXECUTA | SEM_ACESSO | NOVA | ANONIMA | COMPARTILHADA))
 }
 
 fn marcas(jeito: u64) -> u64 {
     let nx = unsafe { EM_USO.1 } & NAO_EXECUTA;
-    if jeito & SEM_ACESSO != 0 { EXISTE | nx | jeito & (SEM_ACESSO | NOVA | ANONIMA) }
-    else { EXISTE | DE_USUARIO | jeito & (ESCREVE | nx | ANONIMA) }
+    if jeito & SEM_ACESSO != 0 { EXISTE | nx | jeito & (SEM_ACESSO | NOVA | ANONIMA | COMPARTILHADA) }
+    else { EXISTE | DE_USUARIO | jeito & (ESCREVE | nx | ANONIMA | COMPARTILHADA) }
 }
 
 /// Um quadro zerado e ate tres tabelas. Nao ha troca de tarefa no meio.

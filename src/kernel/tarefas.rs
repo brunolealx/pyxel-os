@@ -1,7 +1,7 @@
 // Tarefas: a 0 e o terminal, e as outras sao programas. O processador e um so, e passa de uma para
 // outra quando a vez acaba ou quando ela espera algo. Dentro do kernel ninguem e interrompido por outra
 // tarefa: a troca so acontece em `cede`, e quem chama nao pode estar no meio de uma mudanca.
-use alloc::{boxed::Box, format, string::String, vec::Vec};
+use alloc::{boxed::Box, format, string::String};
 use core::arch::{asm, global_asm};
 use core::mem::{size_of, take};
 use core::ptr::{addr_of, addr_of_mut};
@@ -13,7 +13,7 @@ use super::{falhas, interrupcoes, janela, linux, usb};
 use crate::{diz, escreve};
 
 const TERMINAL: usize = 0;
-const MAX: usize = 16;
+pub const MAX: usize = 16;
 const VEZ: u64 = 5; // batidas do timer, que sao de 1 ms
 const LINHA_MAX: usize = 200; // de um programa que esta atras
 
@@ -35,6 +35,7 @@ pub enum Espera {
     Frente,
     /// O terminal mexer no disco por ela
     Disco,
+    Arquivos,
 }
 
 pub enum Fim { Saiu(u8), Parado, Errou }
@@ -67,7 +68,7 @@ pub struct Tarefa {
     linha: String,
     // O que ela quer do disco, e o que veio. Ficam aqui porque ela pode ser parada enquanto espera.
     pub pedido: Option<Pedido>,
-    pub resposta: Option<Option<Vec<u8>>>,
+    pub resposta: Option<guardados::Resultado>,
     // Nunca se repete, para uma resposta atrasada nao ir para outra na mesma vaga
     pub numero: u64,
 }
@@ -169,6 +170,7 @@ fn pronta(i: usize) -> bool {
         Espera::Letra => chamado || frente && interrupcoes::tem_letra(),
         Espera::Frente => chamado || frente,
         Espera::Disco => t.resposta.is_some(),
+        Espera::Arquivos => guardados::livre(),
     }
 }
 
@@ -259,7 +261,7 @@ pub fn fecha(i: usize, fim: Fim) {
         }
     }
     t.viva = false;
-    t.linux = None;
+    if let Some(e) = t.linux.take() { e.arquivos.fecha(t.numero); }
     t.linha = String::new();
     (t.pedido, t.resposta) = (None, None);
     let nome = take(&mut t.nome);
@@ -351,7 +353,7 @@ pub fn aberto(i: usize) -> bool { (1..MAX).contains(&i) && tarefa(i).viva }
 pub fn abertas() -> impl Iterator<Item = (usize, &'static str, usize, &'static str)> {
     (1..MAX).filter(|&i| aberto(i)).map(|i| {
         let t = tarefa(i);
-        let faz = match t.espera { Espera::Ate(_) => "dormindo", Espera::Letra => "espera voce digitar", Espera::Disco => "usando o disco", _ => "rodando" };
+        let faz = match t.espera { Espera::Ate(_) => "dormindo", Espera::Letra => "espera voce digitar", Espera::Disco | Espera::Arquivos => "usando o disco", _ => "rodando" };
         (i, t.nome.as_str(), t.espaco.quadros, faz)
     })
 }

@@ -353,7 +353,7 @@ def compila_linux():
     LINUX.mkdir(parents=True, exist_ok=True)
     for fonte in (RAIZ / "testes/linux").glob("*.rs"):
         opcoes = ["-C", "panic=abort", "-C", "link-self-contained=no"] if fonte.stem == "testa" else []
-        subprocess.run(["rustc", "-O", "--target", "x86_64-unknown-linux-musl", "-C", "linker=rust-lld", "-C", "strip=symbols",
+        subprocess.run(["rustc", "--edition", "2021", "-O", "--target", "x86_64-unknown-linux-musl", "-C", "linker=rust-lld", "-C", "strip=symbols",
                         *opcoes, fonte, "-o", LINUX / f"{fonte.stem}-linux"], check=True)
 
 
@@ -366,10 +366,10 @@ def confere_linux(nome, texto):
     livres = re.findall(r"\n  (\d+) quadros livres", texto)
     if len(livres) != 2 or livres[0] != livres[1]:
         erros.append(f"quadros livres: {livres}")
-    if "chamadas" in nome:
-        for numero in ("9999", "257 openat"):
-            if texto.count(f"[Linux] chamada {numero} ") != 1:
-                erros.append(f"aviso da chamada {numero}")
+    if "chamadas" in nome and texto.count("[Linux] chamada 9999 ") != 1:
+        erros.append("aviso da chamada 9999")
+    if re.search(r"\[Linux\] chamada (2|40|257|326) ", texto):
+        erros.append("aviso de chamada de arquivos")
     if "terminou com o codigo" in texto or "Pyxel parado" in texto:
         erros.append("erro ao executar o programa")
     return erros
@@ -544,6 +544,22 @@ CASOS = {
         ("start testa-linux a &", "com o numero 2"), ("start testa-linux b &", "com o numero 3"),
         ("", r"(\[\d testa-linux terminou\][\s\S]*){2}"), ("parar 1", "testa parado"), ("abertos", "Nenhum programa"), QUADROS],
         SAIU + [r"\[2 ola-linux\] arg um", r"\[3 ola-linux\] arg dois", r"\[2 testa-linux\] FS A certo", r"\[3 testa-linux\] FS B certo"]),
+    "programa Linux arquivos": ("none", [("kernel", "pyxel> "), ("casa", r"sim ou nao\? $"), ("sim", "Casa pronta"),
+        ("write eu/segredo.txt reservado", "Guardado"), ("programas", r"arquivos-linux  \(Linux\)(.*\n)*pyxel> "), QUADROS,
+        ("start arquivos-linux", r"arquivos do Linux certos\r\npyxel> "),
+        ("open eu/segredo.txt", r"\nreservado\r\npyxel> "), QUADROS, ("prova memoria", "memoria certa")], SAIU),
+    "programa Linux guarda ao sair": ("none", [("kernel", "pyxel> "), ("casa", r"sim ou nao\? $"), ("sim", "Casa pronta"),
+        ("copy programas/arquivos-linux to eu", "Copiado"), ("programas", r"arquivos-linux  \(Linux\)(.*\n)*pyxel> "), QUADROS,
+        ("start arquivos-linux guarda primeiro", "pyxel> "), ("open dados/arquivos-linux/recado.txt", r"\nprimeiro\r"),
+        ("start arquivos-linux le", r"\nprimeiro\r\npyxel> "), ("start eu/arquivos-linux vazio", r"\nraiz vazia\r\npyxel> "),
+        ("start arquivos-linux espera", "esperando Ctrl"), ("\x03", r"arquivos-linux parado\]\r\npyxel> "),
+        ("open dados/arquivos-linux/recado.txt", r"\nespera\r"), ("start arquivos-linux le", r"\nespera\r\npyxel> "),
+        ("start arquivos-linux falha", r"instrucao invalida(.*\n)*.*parado; o kernel continua"),
+        ("open dados/arquivos-linux/recado.txt", r"\nfalha\r"), QUADROS, ("prova memoria", "memoria certa")], SAIU),
+    "programa Linux duas aberturas": ("none", [("kernel", "pyxel> "), ("programas", r"arquivos-linux  \(Linux\)(.*\n)*pyxel> "), QUADROS,
+        ("start arquivos-linux espera &", "esperando Ctrl"), ("start arquivos-linux le", r"\nespera\r\npyxel> "),
+        ("start arquivos-linux guarda segundo", "pyxel> "), ("parar 1", "arquivos-linux parado"),
+        ("open dados/arquivos-linux/recado.txt", r"\nsegundo\r"), QUADROS], SAIU),
     "programa Linux chamadas": ("none", [("kernel", "pyxel> "), ("programas", r"ola-linux  \(Linux\)(.*\n)*pyxel> "), QUADROS,
         ("start testa-linux", r"Linux conferido\r\npyxel> "),
         *[(f"start testa-linux {modo}", r"falha de pagina: .*e dele, mas(.*\n)*.*parado; o kernel continua") for modo in ("nenhum", "ro")],
@@ -1098,7 +1114,7 @@ def roda(nome):
             shutil.copy(f"{t}/p1.img", f"{t}/p2.img")
             for n in (1, 2):
                 extras += ["-drive", f"if=none,id=pen{n},format=raw,file={t}/p{n}.img", "-device", f"usb-storage,bus=x.0,port={n},drive=pen{n},id=p{n}"]
-        if nome in ("casa e programas", "casa passo a passo", "numero entre aspas", "falha ao sincronizar o pendrive"):
+        if nome in ("casa e programas", "casa passo a passo", "programa Linux arquivos", "programa Linux guarda ao sair", "programa Linux duas aberturas", "numero entre aspas", "falha ao sincronizar o pendrive"):
             iniciador(t, f"{t}/fixo.img")
             extras += ["-drive", f"if=none,id=fixo,format=raw,file={t}/fixo.img", "-device", "virtio-blk-pci,drive=fixo"]
         if nome == "falha ao sincronizar o pendrive":

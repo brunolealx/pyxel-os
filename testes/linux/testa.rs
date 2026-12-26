@@ -119,7 +119,7 @@ fn ataca() {
         exige!(chama(11, p, Q, 0, 0) == 0);
         exige!(chama(10, p, Q, 3, 0) == -12);
         exige!(chama(9999, 0, 0, 0, 0) == -38);
-        exige!(chama(257, 0, 0, 0, 0) == -38);
+        exige!(chama(257, 0, 0, 0, 0) == -14);
     }
     let base = chama(12, 0, 0, 0, 0) as u64;
     exige!(chama(12, base + 1, 0, 0, 0) == base as i64 + 1);

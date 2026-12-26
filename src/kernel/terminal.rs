@@ -871,7 +871,9 @@ pub fn abre(mapa: &Mapa, limpo: bool) -> ! {
     let mut t = Terminal { vez: 0, pasta: String::new(), antes: Vec::new(), lista: Vec::new(), historia: Vec::new(), sugestao: String::new(), outra: None, conversa: Conversa::default(), no_menu: false, guiado: false, sai: false, opcoes: false };
     t.mostra_menu();
     loop {
+        super::guardados::antes_do_comando();
         let linha = t.le_linha();
+        super::guardados::antes_do_comando();
         let linha = linha.trim();
         if linha.is_empty() { t.menu(); continue; }
         if core::mem::take(&mut t.no_menu) {

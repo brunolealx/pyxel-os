@@ -6,7 +6,7 @@ use core::arch::asm;
 use super::falhas::Quadro;
 use super::memoria::QUADRO;
 use super::paginas::{self, CODIGO, DADOS, ESCRITA};
-use super::tarefas::{self, Espera, Fim};
+use super::tarefas::{self, Fim};
 use super::guardados::{self, Pedido};
 use super::{casa, disco, interrupcoes, janela, linux};
 use crate::diz;
@@ -89,11 +89,7 @@ pub fn poe_no_programa(para: u64, dados: &[u8]) -> Option<()> {
 
 // Pede ao terminal, que e quem mexe no disco, e espera. Nada do monte pode ficar nesta pilha enquanto isso.
 fn do_disco(pedido: Option<Pedido>) -> Option<Vec<u8>> {
-    let t = tarefas::atual();
-    t.resposta = None;
-    t.pedido = Some(pedido?);
-    tarefas::cede(Espera::Disco);
-    t.resposta.take()?
+    match guardados::pede(pedido?).ok()? { guardados::Resposta::Bytes(v) => Some(v), _ => None }
 }
 
 /// O nome de um arquivo do programa, que so pode estar na pasta dele
@@ -281,22 +277,28 @@ pub fn le(caminho: &str) -> Option<Programa> {
     let arquivo = pasta.map_or(String::from(c), |p| format!("{p}/{}", casa::PROGRAMA));
     let bytes = disco::le(&arquivo, TAM_MAX as usize)?.0;
     let nome = String::from(pasta.map_or(ultimo, |p| p.rsplit('/').next().unwrap_or(p)));
-    Some(Programa { nome, bytes, linux: pasta.is_some_and(de_linux), guarda: casa::tem_dados(&arquivo) })
+    let linux = pasta.is_some_and(de_linux);
+    // O apelido 8.3 e o nome longo tem de abrir os mesmos dados.
+    let nome = if linux { disco::acha(pasta?)?.nome } else { nome };
+    Some(Programa { nome, bytes, linux, guarda: casa::tem_dados(&arquivo) })
 }
 
 /// Abre o programa. Atras, o terminal continua livre; senao, so volta quando o programa sair da frente.
 pub fn roda(nome: &str, p: Programa, texto: &str, atras: bool) {
-    let Programa { bytes: arquivo, linux, guarda, .. } = p;
+    let Programa { bytes: arquivo, linux, guarda, nome: original } = p;
+    let nome = if linux { &original } else { nome };
+    let guarda = guarda && (!linux || disco::nome_serve(nome).is_ok());
     let Some(vaga) = tarefas::vaga() else {
         diz!("  Ha programas demais abertos. Feche um deles: close");
         return;
     };
     if linux && !linux::disponivel() { return; }
+    let disco = if linux && guarda { disco::Dados::escolhe() } else { None };
     let pronto = Elf(&arquivo).carrega(linux).and_then(|(inicio, tabela, n)| {
         let pilha = if linux { linux::PILHA_TAM } else { PILHA_TAM };
         da_memoria(PILHA_FIM - pilha, PILHA_FIM, DADOS | ESCRITA)?;
         if linux {
-            let (rsp, estado) = linux::pilha(nome, texto, inicio, tabela, n)?;
+            let (rsp, estado) = linux::pilha(nome, texto, inicio, tabela, n, disco)?;
             Some((inicio, rsp, 0, 0, Some(estado)))
         } else {
             let texto = &texto.as_bytes()[..texto.len().min(TEXTO_MAX)];

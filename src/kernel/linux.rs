@@ -1,4 +1,5 @@
-// ABI Linux x86-64. Uma tarefa por programa, sem arquivos nem entrega de sinais.
+// ABI Linux x86-64. Uma tarefa por programa, sem entrega de sinais.
+mod arquivos;
 use alloc::{boxed::Box, format, vec::Vec};
 use core::arch::{asm, x86_64::__cpuid};
 use super::falhas::{self, Quadro};
@@ -55,7 +56,8 @@ pub unsafe fn muda(topo: u64, de: Option<&mut Estado>, para: Option<&Estado>) {
 
 pub struct Estado {
     fs: u64,
-    fechado: [bool; 3],
+    pub arquivos: arquivos::Tabela,
+    pub disco: Option<super::disco::Dados>,
     linha: [u8; 1024],
     fim: usize,
     pronta: bool,
@@ -70,7 +72,7 @@ pub struct Estado {
 fn estado() -> &'static mut Estado { tarefas::atual().linux.as_deref_mut().unwrap() }
 
 /// As strings ficam acima dos vetores. A pagina antes da pilha fica sempre livre.
-pub fn pilha(nome: &str, mut texto: &str, inicio: u64, tabela: u64, n: u64) -> Option<(u64, Box<Estado>)> {
+pub fn pilha(nome: &str, mut texto: &str, inicio: u64, tabela: u64, n: u64, disco: Option<super::disco::Dados>) -> Option<(u64, Box<Estado>)> {
     let bytes = sorte::sorteia::<48>();
     let aleatorio = PILHA_FIM - 16;
     poe_no_programa(aleatorio, &bytes[..16])?;
@@ -96,7 +98,7 @@ pub fn pilha(nome: &str, mut texto: &str, inicio: u64, tabela: u64, n: u64) -> O
     let rsp = (topo - v.len() as u64 * 8) & !15;
     for (i, a) in v.iter().enumerate() { poe_no_programa(rsp + i as u64 * 8, &a.to_le_bytes())?; }
     Some((rsp, Box::new(Estado {
-        fs: 0, fechado: [false; 3], linha: [0; 1024], fim: 0, pronta: false,
+        fs: 0, arquivos: arquivos::Tabela::nova(), disco, linha: [0; 1024], fim: 0, pronta: false,
         acoes: [[0; 32]; 64], mascara: 0, alternativa: [0, 2, 0], tid: 0,
         sorte: bytes[16..].try_into().ok()?, avisos: Vec::new(),
     })))
@@ -197,15 +199,23 @@ fn livre(tam: u64) -> Resultado {
     Err(ENOMEM)
 }
 
-fn mmap(a: u64, tam: u64, prot: u64, marcas: u64, offset: u64) -> Resultado {
+fn mmap(a: u64, tam: u64, prot: u64, marcas: u64, fd: u64, offset: u64) -> Resultado {
     const FIXO: u64 = 0x10;
     const SEM_TROCA: u64 = 0x100000;
     if tam == 0 || offset % QUADRO != 0 { return Err(EINVAL); }
     if tam > LIMITE { return Err(ENOMEM); }
-    if marcas & 0x20 == 0 { return Err(EBADF); }
-    // MAP_PRIVATE | MAP_ANONYMOUS, mais STACK, NORESERVE e as duas formas fixas
-    if marcas & !(FIXO | SEM_TROCA | 0x20000 | 0x4000) != 0x22 { return Err(EINVAL); }
+    let tipo = marcas & !(FIXO | SEM_TROCA | 0x20000 | 0x4000);
+    let arquivo = match tipo {
+        0x22 => None,
+        1 if prot & 2 != 0 => return Err(19), // ENODEV
+        1 | 2 => {
+            if offset.checked_add(tam).is_none_or(|n| n > i64::MAX as u64) { return Err(EINVAL); }
+            Some(arquivos::para_mapa(fd)?)
+        }
+        _ => return Err(EINVAL),
+    };
     let jeito = protecao(prot)?;
+    let pedido = tam;
     let fixo = marcas & (FIXO | SEM_TROCA) != 0;
     let tam = tam.next_multiple_of(QUADRO);
     let de = if fixo { a } else {
@@ -219,7 +229,17 @@ fn mmap(a: u64, tam: u64, prot: u64, marcas: u64, offset: u64) -> Resultado {
     if marcas & SEM_TROCA != 0 && paginas(de, fim).any(|p| paginas::jeito_do_usuario(p).is_some()) {
         return Err(17); // EEXIST
     }
-    mapeia(de, fim, jeito, fixo)
+    let Some(i) = arquivo else { return mapeia(de, fim, jeito, fixo) };
+    mapeia(de, fim, DADOS | ESCRITA, fixo)?;
+    for p in paginas(de, fim) {
+        let pos = offset.checked_add(p - de).ok_or(EINVAL)?;
+        let dados = &super::guardados::no(i)?.dados;
+        if let Some(b) = dados.get(pos as usize..) {
+            poe(p, &b[..b.len().min((pedido - (p - de)).min(QUADRO) as usize)])?;
+        }
+        paginas::protege(p, jeito | if tipo == 1 { paginas::COMPARTILHADA } else { 0 }, false);
+    }
+    Ok(de)
 }
 
 fn munmap(de: u64, tam: u64) -> Resultado {
@@ -233,10 +253,13 @@ fn mprotect(de: u64, tam: u64, prot: u64) -> Resultado {
     let fim = faixa(de, tam)?;
     let jeito = protecao(prot)?;
     // Inclui o RELRO que a musl fecha depois de se realocar.
-    if paginas(de, fim).any(|p| paginas::jeito_do_usuario(p).is_none()) { return Err(ENOMEM); }
+    for p in paginas(de, fim) {
+        let j = paginas::jeito_do_usuario(p).ok_or(ENOMEM)?;
+        if j & paginas::COMPARTILHADA != 0 && jeito & ESCRITA != 0 { return Err(EACCES); }
+    }
     for a in paginas(de, fim) {
         let antes = paginas::jeito_do_usuario(a).unwrap();
-        paginas::protege(a, jeito | (antes & ANONIMA), false);
+        paginas::protege(a, jeito | (antes & (ANONIMA | paginas::COMPARTILHADA)), false);
     }
     Ok(0)
 }
@@ -263,11 +286,6 @@ fn brk(novo: u64) -> u64 {
     novo
 }
 
-fn aberto(fd: u64) -> Resultado<usize> {
-    if fd >= 3 || estado().fechado[fd as usize] { return Err(EBADF); }
-    Ok(fd as usize)
-}
-
 fn tecla(c: u8) {
     let e = estado();
     match c {
@@ -291,8 +309,7 @@ fn tecla(c: u8) {
     }
 }
 
-fn read(fd: u64, p: u64, tam: u64) -> Resultado {
-    if aberto(fd)? != 0 { return Err(EBADF); }
+fn teclado(p: u64, tam: u64) -> Resultado {
     if tam > MAX { return Err(EINVAL); }
     if tam == 0 { return Ok(0); }
     confere(p, tam, true).ok_or(EFAULT)?;
@@ -322,17 +339,16 @@ fn poll(p: u64, n: u64, ms: i32) -> Resultado {
             let eventos = (v >> 32) as u16;
             let r: u16 = match fd {
                 ..0 => 0,
-                _ if aberto(fd as u64).is_err() => 32, // POLLNVAL
-                0 if eventos & 1 != 0 => {
+                _ if arquivos::eventos(fd as u64).is_err() => 32, // POLLNVAL
+                _ if eventos & arquivos::eventos(fd as u64)? & 1 != 0 && arquivos::terminal(fd as u64)? => {
                     while !estado().pronta && tarefas::na_frente() {
                         let Some(c) = interrupcoes::letra_pronta() else { break };
                         tecla(c);
                         pausa();
                     }
-                    estado().pronta as u16
+                    estado().pronta as u16 | eventos & arquivos::eventos(fd as u64)? & 4
                 }
-                0 => 0,
-                _ => eventos & 4,
+                _ => eventos & arquivos::eventos(fd as u64)?,
             };
             poe(a + 6, &r.to_le_bytes())?;
             if r != 0 { prontos += 1; }
@@ -358,39 +374,8 @@ fn escreve(p: u64, tam: u64) -> Resultado {
     Ok(tam)
 }
 
-fn write(fd: u64, p: u64, tam: u64, vetor: bool) -> Resultado {
-    if aberto(fd)? == 0 { return Err(EBADF); }
-    if !vetor {
-        if tam > MAX { return Err(EINVAL); }
-        confere(p, tam, false).ok_or(EFAULT)?;
-        return escreve(p, tam);
-    }
-    if tam > 1024 { return Err(EINVAL); }
-    confere(p, tam * 16, false).ok_or(EFAULT)?;
-    let mut total = 0;
-    for i in 0..tam {
-        let [a, n] = numeros(p + i * 16)?;
-        if n > MAX - total { return Err(EINVAL); }
-        confere(a, n, false).ok_or(EFAULT)?;
-        total += n;
-    }
-    for i in 0..tam {
-        let [a, n] = numeros(p + i * 16)?;
-        escreve(a, n)?;
-    }
-    Ok(total)
-}
-
-fn fstat(fd: u64, p: u64) -> Resultado {
-    aberto(fd)?;
-    let mut v = [0; 18];
-    v[..8].copy_from_slice(&[1, 1, 1, 0o20600 | (1000 << 32), 1000, 0x500, 0, QUADRO]);
-    devolve(p, &v)
-}
-
 fn ioctl(fd: u64, ordem: u64, p: u64) -> Resultado {
-    aberto(fd)?;
-    if ordem != 0x5413 { return Err(ENOTTY); } // TIOCGWINSZ
+    if !arquivos::terminal(fd)? || ordem != 0x5413 { return Err(ENOTTY); } // TIOCGWINSZ
     let (colunas, linhas) = janela::tamanho();
     devolve(p, &[linhas as u64 | (colunas as u64) << 16])
 }
@@ -497,7 +482,7 @@ fn aleatorio(p: u64, tam: u64, marcas: u64) -> Resultado {
 fn limite(pid: u64, recurso: u64, novo: u64, velho: u64) -> Resultado {
     if pid != 0 && pid != tarefas::atual().numero { return Err(3); } // ESRCH
     let max = match recurso {
-        2 => LIMITE, 3 => PILHA_TAM, 4 => 0, 6 => 1, 7 => 3,
+        2 => LIMITE, 3 => PILHA_TAM, 4 => 0, 6 => 1, 7 => arquivos::MAX_FD as u64,
         _ => return Err(EINVAL),
     };
     if novo != 0 { return Err(EPERM); }
@@ -515,13 +500,12 @@ fn uname(p: u64) -> Resultado {
 
 fn falta(n: u64) -> Resultado {
     let nome = match n {
-        2 => " open", 4 => " stat", 6 => " lstat", 8 => " lseek", 17 => " pread64", 19 => " readv",
-        21 => " access", 22 => " pipe", 25 => " mremap", 35 => " nanosleep", 41 => " socket",
+        22 => " pipe", 25 => " mremap", 35 => " nanosleep", 41 => " socket",
         56 => " clone", 57 => " fork", 58 => " vfork", 59 => " execve", 61 => " wait4", 62 => " kill",
-        72 => " fcntl", 79 => " getcwd", 89 => " readlink", 97 => " getrlimit", 110 => " getppid",
+        97 => " getrlimit", 110 => " getppid",
         158 => " arch_prctl", 200 => " tkill", 202 => " futex", 204 => " sched_getaffinity",
-        234 => " tgkill", 257 => " openat", 262 => " newfstatat", 273 => " set_robust_list",
-        332 => " statx", 334 => " rseq", 435 => " clone3", _ => "",
+        234 => " tgkill", 273 => " set_robust_list",
+        334 => " rseq", 435 => " clone3", _ => "",
     };
     // Limita o registro de numeros inventados para nao esgotar o monte.
     let v = &mut estado().avisos;
@@ -535,12 +519,8 @@ fn falta(n: u64) -> Resultado {
 fn executa(q: &Quadro) -> Resultado {
     let (a, b, c, d) = (q.rdi, q.rsi, q.rdx, q.r10);
     match q.rax {
-        0 => read(a, b, c),
-        1 | 20 => write(a, b, c, q.rax == 20),
-        3 => { let i = aberto(a)?; estado().fechado[i] = true; Ok(0) }
-        5 => fstat(a, b),
         7 => poll(a, b, c as i32),
-        9 => mmap(a, b, c, d, q.r9),
+        9 if d & 0x20 != 0 => mmap(a, b, c, d, q.r8, q.r9),
         10 => mprotect(a, b, c),
         11 => munmap(a, b),
         12 => Ok(brk(a)),
@@ -572,7 +552,7 @@ fn executa(q: &Quadro) -> Resultado {
         230 => dorme(a, b, c),
         302 => limite(a, b, c, d),
         318 => aleatorio(a, b, c),
-        n => falta(n),
+        _ => arquivos::executa(q),
     }
 }
 
