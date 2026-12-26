@@ -116,6 +116,14 @@ impl Dados {
         self.0.grava_arquivo(p, "", Some(&a), dados).map_err(erro)
     }
 
+    /// Guarda no disco a data de um item, se a de la for outra. Um minuto de diferenca nao vale gastar o pendrive.
+    pub fn data(&self, c: &str, ms: u64) -> Resultado {
+        let (p, a) = self.lugar(c)?;
+        let a = a.ok_or(ENOENT)?;
+        if a.protegido || a.data.abs_diff(ms) <= 60_000 { return Ok(()); }
+        self.0.data(p, &a, ms).map_err(erro)
+    }
+
     fn pode_tirar(&self, a: &Arquivo, pasta: bool) -> Resultado {
         if a.pasta != pasta { return Err(if pasta { ENOTDIR } else { EISDIR }); }
         if a.protegido { return Err(EROFS); }

@@ -300,6 +300,19 @@ impl Fat {
         Ok(inicio)
     }
 
+    /// Troca so a data de um item
+    pub(super) fn data(&self, pasta: u32, a: &Arquivo, ms: u64) -> Feito {
+        self.pode()?;
+        let b = self.bruto(pasta)?;
+        let mut novo = b.copia()?;
+        let i = a.lugar.1.checked_sub(1).ok_or(ESTRAGADO)?;
+        let e = novo.get_mut(i * ITEM..(i + 1) * ITEM).ok_or(ESTRAGADO)?;
+        let (dia, hora) = relogio::para_fat(ms);
+        e[22..24].copy_from_slice(&hora.to_le_bytes());
+        e[24..26].copy_from_slice(&dia.to_le_bytes());
+        self.grava_pasta(&b, &novo)
+    }
+
     /// Uma pasta so sai vazia
     pub fn apaga(&self, pasta: u32, a: &Arquivo) -> Feito {
         self.pode()?;

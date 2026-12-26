@@ -574,6 +574,7 @@ CASOS = {
     "programa Linux arquivos": ("none", [("kernel", "pyxel> "), ("casa", r"sim ou nao\? $"), ("sim", "Casa pronta"),
         ("write eu/segredo.txt reservado", "Guardado"), ("programas", r"arquivos-linux  \(Linux\)(.*\n)*pyxel> "), QUADROS,
         ("start arquivos-linux", r"arquivos do Linux certos\r\npyxel> "),
+        ("start arquivos-linux data", r"\ndata guardada\r\npyxel> "), ("start arquivos-linux lembra", r"\ndata lembrada\r\npyxel> "),
         ("open eu/segredo.txt", r"\nreservado\r\npyxel> "), QUADROS, ("prova memoria", "memoria certa")], SAIU),
     "programa Linux guarda ao sair": ("none", [("kernel", "pyxel> "), ("casa", r"sim ou nao\? $"), ("sim", "Casa pronta"),
         ("copy programas/arquivos-linux to eu", "Copiado"), ("programas", r"arquivos-linux  \(Linux\)(.*\n)*pyxel> "), QUADROS,
