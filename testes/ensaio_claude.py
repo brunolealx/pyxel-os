@@ -67,18 +67,19 @@ def main():
     ligadas, conversas = int(sys.argv[1]), int(sys.argv[2])
     (AQUI / "boot/EFI/BOOT").mkdir(parents=True)
     shutil.copy(k.EFI, AQUI / "boot/EFI/BOOT/BOOTX64.EFI")
-    b = AQUI / "boot/programas/busybox"; (b / "bin").mkdir(parents=True)
-    shutil.copy(k.BUSYBOX, b / "programa"); shutil.copy(k.BUSYBOX, b / "bin/busybox"); (b / "ficha.txt").write_text("para = linux\n")
     disco(AQUI / "dados.img", 1024)
     (AQUI / "cmd.txt").write_text(COMANDOS)
     pronto = r"\r\n[^\n]*pyxel> $"
     p = Pyxel()
     ok = p.faz("", pronto, 90) is not None and p.faz("kernel" if "UEFI" in p.txt and "Pyxel no comando" not in p.txt else "", pronto, 60) is not None
     t = time.monotonic()
-    r = p.faz("install claude", r"instalado\.(.*\n)*.*pyxel> $", 900)
-    print(p.txt[-1500:]); print(f"instalou: {bool(r)}, em {time.monotonic() - t:.0f} s", flush=True)
+    r = p.faz("install claude", r"\r\n(.*\n)*[^\n]*pyxel> $", 900) or ""
+    print(p.txt[-1500:]); print(f"instalou: {"instalado." in r}, em {time.monotonic() - t:.0f} s", flush=True)
     p.fecha()
-    if not r: sys.exit(1)
+    if "instalado." not in r: sys.exit(1)
+    # So agora: se `programas` ja estivesse no disco de abrir, que aqui nao aceita gravar, a instalacao iria para la
+    b = AQUI / "boot/programas/busybox"; (b / "bin").mkdir(parents=True)
+    shutil.copy(k.BUSYBOX, b / "programa"); shutil.copy(k.BUSYBOX, b / "bin/busybox"); (b / "ficha.txt").write_text("para = linux\n")
     ruins = 0
     for v in range(ligadas):
         p = Pyxel(); p.faz(None, r"pyxel> $", 90); p.faz("", pronto, 20)
