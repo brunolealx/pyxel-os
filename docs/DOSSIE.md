@@ -1,0 +1,135 @@
+# Dossiê do Pyxel OS
+
+A história, o estado e o rumo do projeto, para o Bruno e para qualquer Claude que comece sem ter visto as conversas. As regras de trabalho estão no [`CLAUDE.md`](../CLAUDE.md), e o que cada comando faz, no [`README.md`](../README.md).
+
+Retrato de 26/12/2026, com o Pyxel OS na v1.28 e o Pyxel Linux na 0.1.8. Se o `git log` mostrar versões mais novas, ele vale mais que este texto.
+
+## Em resumo
+
+- Há **dois sistemas**: o **Pyxel OS**, feito do zero em Rust, e o **Pyxel Linux**, que usa o Ubuntu por baixo.
+- O **Pyxel Linux já funciona em um computador de verdade**, pelo pendrive, com o Claude Code dentro. É o que se usa hoje.
+- O **Pyxel OS já tem kernel próprio** e roda no QEMU. O kernel ainda não foi testado em um computador de verdade.
+- O destino é o Claude Code rodando no kernel próprio, sem Linux. Falta a parte maior: fazer o kernel entender programas de Linux.
+
+## História
+
+Tudo começou em 25/12/2026. As horas são as de Brasília.
+
+| Quando | O que aconteceu |
+|---|---|
+| 25/12, até 15h20 | Da v0.1, em C, à v1.3: refeito em Rust, com terminal e driver de rede próprio |
+| 25/12, 15h30 a 16h | O DHCP funciona (v1.5). O `Pyxel.exe` entra no lugar do `.bat`. O sistema abre na tela gráfica (v1.6) |
+| 25/12, 16h23 | Comando `claude`, pela ponte com o Claude Code do Windows (v1.7) |
+| 25/12, 17h09 | Nasce o Pyxel Linux, com o Claude Code dentro. O login funciona no QEMU |
+| 25/12, 18h | O Pyxel Linux liga em um computador de verdade, pelo pendrive, e logo depois o Claude responde nele |
+| 25/12, 18h40 a 19h40 | Primeiros passos do kernel próprio: sai da UEFI, com memória, timer, teclado e tela |
+| 25/12, 20h24 | Pyxel Linux 0.1.3: muda com ele ligado, sem reiniciar |
+| 25/12, 20h30 | A instalação no SSD é pausada |
+| 25/12, 21h | O kernel assume na abertura (v1.8) e roda programas (v1.9) |
+| 26/12, 0h a 1h35 | Vários programas ao mesmo tempo, USB, SSD NVMe e a primeira revisão geral (v1.10 a v1.15) |
+| 26/12, 2h a 9h | Terminal em português e inglês, gravação de arquivos, NTFS e exFAT, mouse, todos os tipos de USB, e rede com cabo das placas comuns (v1.16 a v1.28) |
+| 26/12, 9h | O Bruno abre a v1.28 pelo `Pyxel.exe`: o kernel assume sozinho e `placas` funciona, no QEMU |
+| 26/12, 9h06 | Começa a v1.29: internet segura (HTTPS) e arquivos para os programas |
+
+A lista de versões está no `README.md`, e o que cada uma mudou e testou, nos [PRs](https://github.com/brunolealx/pyxel-os/pulls?q=is%3Apr+is%3Amerged).
+
+## As partes
+
+### Kernel próprio (`src/kernel/`)
+
+**Estado:** funciona no QEMU. Na v1.28, os 145 testes passaram.
+
+**Já faz:** memória, timer, teclado, mouse, janela, até 15 programas isolados, quatro tipos de USB, rede com cabo, leitura dos discos mais comuns, e gravação em pendrive e disco virtio com FAT. A lista completa está no `README.md`.
+
+**Limites conhecidos:**
+
+- Usa um núcleo só do processador, e um programa não abre outro.
+- Não tem Wi-Fi.
+- Não abre partições ext4 ou APFS, nem BitLocker. Não lê SATA com setor de 4096 bytes, nem SSD atrás de Intel RST/VMD.
+- O QEMU não imita as Realtek de 1 Gb/s, as Intel de dentro dos computadores, hubs USB 2 e 3, nem controladores xHCI com contextos de 64 bytes. Essas partes seguem só a especificação.
+- Falta testar o x2APIC.
+
+**Falta ver em um computador de verdade:** abrir o Pyxel OS, digitar `kernel` e depois `placas`. A tela mostra a placa de rede e o que foi reconhecido. A tecla `u` na abertura deixa o sistema na UEFI.
+
+### Comando `claude` e a ponte (`src/claude.rs`, `ponte/`)
+
+**Estado:** pronto e testado com respostas simuladas. Falta confirmar uma conversa com o Claude de verdade.
+
+O sistema feito do zero não roda o Claude Code. Ele manda a pergunta por TCP ao `Ponte.exe`, no Windows, que chama o Claude Code dali. Só conversa: o Claude roda sem ferramentas. A ponte neutraliza `@arquivo` e `/comando` na pergunta, porque o Claude Code leria o arquivo mesmo sem ferramentas. Mantenha isso.
+
+Com boot direto a ponte não existe, porque o Windows está desligado.
+
+### Iniciador (`iniciador/`)
+
+**Estado:** funciona no Windows do Bruno.
+
+Baixa o sistema do `main` e abre no QEMU. Ele não atualiza a si mesmo: um `Pyxel.exe` novo precisa ser copiado à mão. Os discos virtio (v1.11) e o `arquivos.img`, onde os arquivos ficam guardados (v1.17), precisam do novo. A hora vem certa porque ele passa `-rtc base=localtime` ao QEMU. Não corrija fuso no sistema.
+
+### Pyxel Linux (`linux/`)
+
+**Estado:** em uso no computador do Bruno, pelo pendrive, com cabo de rede. O login no Claude é feito pelo celular.
+
+- `aplicar` muda o sistema ligado, `desfazer` volta, `atualizar` baixa a versão nova, e `discos` mostra a proteção dos discos internos, que ficam só para leitura.
+- O Claude Code é baixado na primeira vez, porque a licença não deixa pôr na imagem.
+- O `/etc/claude-code/CLAUDE.md` da imagem (`linux/raiz/etc/claude-code/CLAUDE.md`) explica o sistema ao Claude de dentro.
+- **Falta testar:** Wi-Fi em um computador de verdade, e trocar a tela com uma conversa do Claude aberta.
+
+Armadilhas que já custaram tempo:
+
+- `ExecReload` no `pyxel-tela.service` reabre o tty1 e derruba a tela. A troca é por SIGHUP direto (`troca-tela`).
+- `sgdisk -q` falha calado.
+- Com UEFI e boot silencioso, o vídeo só ativa com `FBIOPUT_VSCREENINFO`.
+- O `console-setup` recarrega o teclado americano. O do Bruno é ABNT2.
+- O `.qcow2` passa de 4 GB com o uso: não cabe em FAT32.
+- Tirar o pendrive antes de o computador apagar pode estragar o sistema. Use `desligar`.
+
+### Pendrive (`linux/gravar-pendrive/`)
+
+**Estado:** pronto e usado de verdade.
+
+O `PyxelPendrive.exe` apaga o pendrive e instala o Pyxel Linux. O pendrive do Bruno hoje tem só o Pyxel Linux, sem o Pyxel OS. O Windows não lê o formato e oferece formatar: é normal, e a resposta é cancelar.
+
+Existe um rascunho não testado, para abrir esse pendrive no QEMU do Windows, no branch `claude/project-thread-wfn1hm`.
+
+### Instalar no SSD, ao lado do Windows (`linux/preparar-ssd/`, comando `instalar`)
+
+**Estado: pausado pelo Bruno.** Nada foi dividido. Não retome sem ele pedir.
+
+- O plano tem dois passos: separar 50 GB pelo Windows, e depois `instalar`, no Pyxel do pendrive.
+- A divisão passou nos testes com discos virtuais, e a cópia, no QEMU. O teste do caminho inteiro (`testar-dual.py`) nunca terminou, porque a instalação automática do Windows no teste trava.
+- A tentativa à mão parou no Windows: o Diminuir Volume ofereceu 0 MB, por causa de um pedaço do `$MFT` no fim do C:, e o `defrag C: /X` caiu.
+- Regras: nunca tocar na partição de boot do Windows, o Windows é o padrão até o Pyxel ligar pelo SSD, e BitLocker ligado é motivo para parar.
+
+## Decisões do Bruno
+
+| Data | Decisão |
+|---|---|
+| 25/12 | O objetivo é ligar o computador no Pyxel e usar o Claude ali, sem Windows |
+| 25/12 | Sem chave de API, que é cobrada à parte. O Claude entra pela conta do Claude Code |
+| 25/12 | Nada de `.bat`. O `Pyxel.exe` fica, porque facilita abrir, mas "não misture as coisas" |
+| 25/12 | O Pyxel precisa ter kernel próprio, construído com o Claude Code, tirando as partes dos outros kernels que não servirem mais |
+| 25/12 | Quer o Pyxel em módulos: Linux, Windows e outros kernels no futuro. O iOS, que ele também pediu, não dá: a Apple só o libera nos aparelhos dela |
+| 25/12 | O que ele pedir ao Claude de dentro do Pyxel deve mudar o sistema em uso, sem reiniciar |
+| 25/12 | O robozinho fica como está, por enquanto |
+| 25/12 | PR testado pode ir para o `main` sem perguntar |
+| 25/12 | Instalação no SSD pausada |
+| 26/12 | O planeta do fundo saiu, porque ele não gostou. Não ponha de volta, nem mostre porcentagem no fundo |
+| 26/12 | Os comandos ficam em português |
+| 26/12 | O kernel próprio só entra no menu do pendrive quando o Claude rodar nele |
+
+## Próximos passos
+
+O caminho até o Claude Code rodar no kernel próprio:
+
+1. **Rede:** feita no QEMU, com DHCP e TCP. DNS vem na v1.29.
+2. **Internet segura e arquivos dos programas:** em andamento, é a v1.29, no branch `claude/project-thread-d4d1kv`. Traz TLS 1.3, o comando `baixar`, e programas que guardam arquivos.
+3. **Imitar o Linux:** o kernel aceitar programas feitos para Linux, até rodar o Claude Code. É a parte maior e não começou. Antes dela, convém usar mais de um núcleo e deixar um programa abrir outro.
+4. **Pôr o kernel próprio no menu do pendrive**, ao lado do Pyxel Linux, quando o passo 3 funcionar.
+
+Em qualquer ordem:
+
+- Testar o kernel em um computador de verdade (`kernel` e `placas`).
+- Confirmar o comando `claude` com o `Ponte.exe` e o Claude de verdade.
+- Medir o tempo de boot do Pyxel Linux no computador do Bruno. Na 0.1.0 eram uns 2 minutos.
+
+Ideias conversadas, sem data: driver USB genérico para controle de videogame, drivers do Linux reescritos em Rust com a ajuda do Claude, um Linux pequeno em máquina virtual só para cuidar dos aparelhos, Wine para programas do Windows, Android pelo Waydroid, e uma área do Pyxel para ver versões e enviar ao GitHub.

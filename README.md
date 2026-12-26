@@ -30,6 +30,8 @@ Sistema operacional do Bruno, feito do zero em Rust (no_std, direto na UEFI).
 - v1.28 - lê SSDs NVMe e HDs USB com setores de até 4096 bytes, e com mais de uma placa de rede fica com a que tem cabo
 - v1.29 - um comando comprido, digitado ou mandado de uma vez, não perde mais letras; discos SATA com setores de 4096 bytes (ainda sem teste)
 
+A história, o estado de cada parte, as decisões e os próximos passos estão no [dossiê](docs/DOSSIE.md). O [`CLAUDE.md`](CLAUDE.md) é a memória que o Claude Code lê ao abrir o projeto.
+
 Nasceu em 25/12/2026. Arquitetura: interface, serviços, kernel e drivers em Rust; Assembly só no baixo nível.
 
 `BOOTX64.EFI.b64` é o sistema pronto (base64). O iniciador baixa e decodifica a cada abertura.
