@@ -138,6 +138,13 @@ pub fn agora() -> u64 { (unsafe { _rdtsc() } - INICIO.load(Relaxed)) / CICLOS_PO
 
 pub fn batendo() -> bool { TIQUES.load(Relaxed) != 0 }
 
+// Desligadas, pode ser no meio de uma delas
+fn ligadas() -> bool {
+    let marcas: u64;
+    unsafe { asm!("pushfq", "pop {}", out(reg) marcas); }
+    marcas & 1 << 9 != 0
+}
+
 /// Faz algo sem que nenhuma interrupcao aconteca no meio
 pub fn sem_interrupcoes<R>(f: impl FnOnce() -> R) -> R {
     let marcas: u64;
@@ -156,6 +163,8 @@ pub fn espera(ms: u64) {
 /// Pergunta a `f` ate ela ter uma resposta, por no maximo `ms`. Se demorar, os programas rodam enquanto isso.
 pub fn ate<T>(ms: u64, mut f: impl FnMut() -> Option<T>) -> Option<T> {
     let inicio = agora();
+    // Um disco que responde sempre na hora nunca chega ao `cede` la embaixo, e o relogio da tela ficava parado
+    if ligadas() { sem_interrupcoes(|| super::janela::anima(inicio)); }
     loop {
         // O tempo antes da pergunta: quem ficou parado ainda pergunta uma ultima vez
         let passou = agora() - inicio;

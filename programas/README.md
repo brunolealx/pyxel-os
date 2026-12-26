@@ -11,6 +11,8 @@ Para compilar:
 
 Para rodar um programa seu, copie o arquivo de `target/x86_64-unknown-none/release/` para a pasta `programas` do disco do Pyxel (`pendrive\programas`, no Windows) e digite `rodar NOME`. Ctrl+C para um programa que não termina.
 
+Ou dê uma pasta ao programa: `programas/NOME/programa`, com a `programas/NOME/ficha.txt` ao lado. Um programa de Linux precisa da ficha, com a linha `para = linux`. As regras das pastas estão em [docs/CASA.md](../docs/CASA.md).
+
 ## Vários ao mesmo tempo
 
 `rodar conta 30 &` roda o programa atrás, e o terminal continua livre. `abertos` mostra os números dos que estão rodando, `frente N` traz um deles para a frente e `parar N` para. Ctrl+Z manda para trás o que está na frente.

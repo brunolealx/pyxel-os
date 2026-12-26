@@ -8,6 +8,7 @@ use core::ptr::{addr_of, addr_of_mut};
 use crate::{cor, print_str, tela, Handle, Sistema, SystemTable, AMARELO, BRANCO, CIANO, VERDE};
 
 mod apic;
+mod casa;
 mod certificado;
 mod controlador;
 mod cripto;
@@ -26,6 +27,7 @@ mod http;
 mod internet;
 mod interrupcoes;
 pub mod janela;
+mod linux;
 mod memoria;
 mod monte;
 mod mouse;
@@ -243,6 +245,7 @@ unsafe extern "sysv64" fn assume(partida: *const Partida) -> ! {
     memoria::instala(&mapa);
     paginas::instala(&mapa, quadro.as_ref(), guardas());
     tarefas::instala();
+    linux::instala();
     diz!("[kernel] tabelas de pagina proprias");
     let antes = memoria::livres();
     memoria::recupera(&mapa);

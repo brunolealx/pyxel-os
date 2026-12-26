@@ -83,7 +83,7 @@ fn elf(nome: &str, b: &[u8]) -> Tipo {
     if b.get(5) != Some(&1) { return Tipo::Outro("um programa para outro tipo de processador"); }
     match n16(b, 16) {
         Some(REALOCAVEL) => modulo(nome, b, de_64).map_or(Tipo::Outro("um pedaco de programa, de quem programa"), Tipo::Driver),
-        // Os do Pyxel sao os unicos que nao precisam de um interprete nem de um lugar certo
+        // O carregador do Pyxel aceita ELF estatico realocavel nas duas ABIs.
         Some(PROGRAMA) => Tipo::Outro("um programa do Linux"),
         _ if !de_64 || tem_interprete(b).unwrap_or(false) => Tipo::Outro("um programa do Linux"),
         _ => Tipo::Pyxel,

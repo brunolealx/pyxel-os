@@ -23,10 +23,15 @@ const DOIS_MB: u64 = 0x20_0000;
 /// Faixa dos programas: 512 GB, uma entrada inteira da tabela de cima, longe de toda memoria de verdade
 pub const USUARIO: u64 = 0x4000_0000_0000;
 const USUARIO_ENTRADA: usize = (USUARIO >> 39) as usize;
-// Para `da_ao_usuario`
+pub const FIM: u64 = USUARIO + (1 << 39);
+const RESERVA: usize = 8192; // 32 MB so para o kernel, mesmo contando as tabelas
 pub const CODIGO: u64 = 0;
 pub const DADOS: u64 = NAO_EXECUTA;
 pub const ESCRITA: u64 = ESCREVE;
+// Bits livres da entrada. SEM_ACESSO conserva o quadro presente, so para o kernel.
+pub const SEM_ACESSO: u64 = 1 << 9;
+pub const NOVA: u64 = 1 << 10;
+pub const ANONIMA: u64 = 1 << 11;
 
 extern "C" { static __ImageBase: u8; }
 
@@ -123,38 +128,91 @@ pub unsafe fn garante(inicio: u64, tam: u64) {
 }
 
 // A entrada da pagina de um programa, se existir
-fn entrada_do_usuario(a: u64) -> Option<u64> {
+fn entrada_do_usuario(a: u64) -> Option<*mut u64> {
     if a >> 39 != USUARIO >> 39 { return None; }
     unsafe {
         let mut t = EM_USO.0;
         for nivel in (0..4).rev() {
-            let e = *(t as *const u64).add((a >> (12 + 9 * nivel) & 511) as usize);
-            if e & EXISTE == 0 { return None; }
+            let e = (t as *mut u64).add((a >> (12 + 9 * nivel) & 511) as usize);
+            if *e & EXISTE == 0 { return None; }
             if nivel == 0 { return Some(e); }
-            t = e & ENDERECO;
+            if *e & (GRANDE | DE_USUARIO) != DE_USUARIO { return None; }
+            t = *e & ENDERECO;
         }
     }
     None
 }
 
 /// Onde o endereco `a` do programa fica na memoria de verdade
-pub fn do_usuario(a: u64) -> Option<u64> { entrada_do_usuario(a).map(|e| e & ENDERECO | a % QUADRO) }
+pub fn do_usuario(a: u64) -> Option<u64> {
+    let e = unsafe { *entrada_do_usuario(a)? };
+    (e & DE_USUARIO != 0).then_some(e & ENDERECO | a % QUADRO)
+}
 
-pub fn jeito_do_usuario(a: u64) -> Option<u64> { entrada_do_usuario(a).map(|e| e & (ESCREVE | NAO_EXECUTA)) }
+pub fn jeito_do_usuario(a: u64) -> Option<u64> {
+    Some(unsafe { *entrada_do_usuario(a)? } & (ESCREVE | NAO_EXECUTA | SEM_ACESSO | NOVA | ANONIMA))
+}
 
-/// # Safety
-/// `a` na faixa dos programas e ainda sem nada; `quadro` passa a ser do programa.
-pub unsafe fn da_ao_usuario(a: u64, quadro: u64, jeito: u64) {
-    let (mut t, dados) = EM_USO;
-    for nivel in (1..4).rev() {
-        let e = (t as *mut u64).add((a >> (12 + 9 * nivel) & 511) as usize);
-        if *e & EXISTE == 0 { *e = nova() | EXISTE | ESCREVE | DE_USUARIO; DO_USUARIO += 1; }
-        t = *e & ENDERECO;
+fn marcas(jeito: u64) -> u64 {
+    let nx = unsafe { EM_USO.1 } & NAO_EXECUTA;
+    if jeito & SEM_ACESSO != 0 { EXISTE | nx | jeito & (SEM_ACESSO | NOVA | ANONIMA) }
+    else { EXISTE | DE_USUARIO | jeito & (ESCREVE | nx | ANONIMA) }
+}
+
+/// Um quadro zerado e ate tres tabelas. Nao ha troca de tarefa no meio.
+pub fn da_ao_usuario(a: u64, jeito: u64) -> Option<()> {
+    if a >> 39 != USUARIO >> 39 || memoria::livres() < RESERVA + 4 { return None; }
+    unsafe {
+        let mut t = EM_USO.0;
+        for nivel in (1..4).rev() {
+            let e = (t as *mut u64).add((a >> (12 + 9 * nivel) & 511) as usize);
+            if *e & EXISTE == 0 { *e = nova() | EXISTE | ESCREVE | DE_USUARIO; DO_USUARIO += 1; }
+            if *e & (GRANDE | DE_USUARIO) != DE_USUARIO { return None; }
+            t = *e & ENDERECO;
+        }
+        let e = (t as *mut u64).add((a >> 12 & 511) as usize);
+        if *e != 0 { return None; }
+        *e = nova() | marcas(jeito);
+        DO_USUARIO += 1;
     }
-    // Sem suporte no processador, o bit de nao executar seria invalido
-    let jeito = jeito & (ESCREVE | dados & NAO_EXECUTA);
-    *(t as *mut u64).add((a >> 12 & 511) as usize) = quadro | EXISTE | DE_USUARIO | jeito;
-    DO_USUARIO += 1;
+    Some(())
+}
+
+/// Inclusive uma pagina sem acesso. Nunca recebe o endereco fisico do programa.
+pub fn protege(a: u64, jeito: u64, zera: bool) {
+    if let Some(e) = entrada_do_usuario(a) { unsafe {
+        let quadro = *e & ENDERECO;
+        if zera { (quadro as *mut u8).write_bytes(0, QUADRO as usize); }
+        *e = quadro | marcas(jeito);
+        asm!("invlpg [{}]", in(reg) a, options(nostack));
+    } }
+}
+
+/// Desfaz o mapa antes de devolver o quadro. Solta tambem as tabelas vazias:
+/// muitos MAP_FIXED esparsos nao podem reter a memoria delas.
+pub fn retira(a: u64) {
+    let Some(e) = entrada_do_usuario(a) else { return };
+    unsafe {
+        let mut pais = [core::ptr::null_mut(); 3];
+        let mut t = EM_USO.0;
+        for nivel in (1..4).rev() {
+            let pai = (t as *mut u64).add((a >> (12 + 9 * nivel) & 511) as usize);
+            pais[nivel - 1] = pai;
+            t = *pai & ENDERECO;
+        }
+        let q = e.replace(0) & ENDERECO;
+        asm!("invlpg [{}]", in(reg) a, options(nostack));
+        memoria::devolve(q, 1);
+        DO_USUARIO -= 1;
+        for pai in pais {
+            let tabela = *pai & ENDERECO;
+            if (0..512).any(|i| *(tabela as *const u64).add(i) != 0) { break; }
+            *pai = 0;
+            asm!("invlpg [{}]", in(reg) a, options(nostack));
+            memoria::devolve(tabela, 1);
+            DO_USUARIO -= 1;
+        }
+    }
 }
 
 /// Poe a memoria de outro programa na faixa dos programas, e devolve a que estava.
@@ -231,8 +289,8 @@ pub unsafe fn instala(mapa: &Mapa, quadro: Option<&tela::Quadro>, guardas: impl 
     mapeia(raiz, 0, QUADRO, 0);
     for g in guardas { mapeia(raiz, g, g + QUADRO, 0); }
 
-    // EFER.NXE: sem ele, o bit de nao executar seria invalido. E sem EFER.SCE e SYSENTER_CS os
-    // programas nao tem `syscall` nem `sysenter`, que entrariam no kernel por onde a UEFI deixou.
+    // EFER.NXE: sem ele, o bit de nao executar seria invalido. Desliga as entradas
+    // da UEFI. So liga SCE depois de instalar a nossa entrada em linux::instala.
     asm!("rdmsr", "and eax, 0xFFFFFFFE", "or eax, {nxe:e}", "wrmsr", nxe = in(reg) if nx != 0 { 0x800 } else { 0 },
         in("ecx") 0xC000_0080u32, out("eax") _, out("edx") _, options(nostack));
     asm!("wrmsr", in("ecx") 0x174u32, in("eax") 0, in("edx") 0, options(nostack));

@@ -3,24 +3,26 @@ use core::arch::{asm, global_asm};
 use core::mem::size_of;
 use core::ptr::{addr_of, addr_of_mut};
 
-use super::{interrupcoes, janela, programa, tarefas};
+use super::{interrupcoes, janela, linux, programa, tarefas};
 use crate::diz;
 
-const CODIGO: u16 = 0x08;
+pub const CODIGO: u16 = 0x08;
 const DADOS: u16 = 0x10;
 const TSS_SEL: u16 = 0x18;
 // O 3 no fim e o modo usuario
 pub const DADOS_USUARIO: u16 = 0x28 | 3;
 pub const CODIGO_USUARIO: u16 = 0x30 | 3;
-const FALHA_DUPLA: usize = 8;
+// NMI, falha dupla e defeito do computador. O `syscall` entra no kernel ainda com a pilha do programa, e o NMI e o
+// defeito podem chegar nesse instante, mesmo com as interrupcoes desligadas.
+const COM_PILHA: [usize; 3] = [2, 8, 18];
 // A unica interrupcao que um programa pode chamar
 const CHAMADA: usize = interrupcoes::VETOR as usize + interrupcoes::QUANTAS;
 
-// Pilha so da falha dupla, para quando a pilha normal for o problema
+// Uma pilha so para cada uma delas, para quando a pilha normal for o problema
 const PILHA_TAM: usize = 16 * 1024;
 #[repr(C, align(16))]
 struct Pilha([u8; PILHA_TAM]);
-static mut PILHA: Pilha = Pilha([0; PILHA_TAM]);
+static mut PILHAS: [Pilha; COM_PILHA.len()] = [const { Pilha([0; PILHA_TAM]) }; COM_PILHA.len()];
 
 #[repr(C, packed(4))]
 struct Tss { r0: u32, rsp: [u64; 3], r1: u64, ist: [u64; 7], r2: u64, r3: u16, portas: u16 }
@@ -41,7 +43,7 @@ struct Ponteiro { limite: u16, base: u64 }
 
 #[repr(C)]
 pub struct Quadro {
-    r15: u64, r14: u64, r13: u64, r12: u64, r11: u64, r10: u64, r9: u64, r8: u64,
+    r15: u64, r14: u64, r13: u64, r12: u64, r11: u64, pub r10: u64, pub r9: u64, pub r8: u64,
     rbp: u64, pub rdi: u64, pub rsi: u64, pub rdx: u64, pub rcx: u64, rbx: u64, pub rax: u64,
     pub vetor: u64, erro: u64,
     pub rip: u64, cs: u64, rflags: u64, rsp: u64, ss: u64,
@@ -63,6 +65,14 @@ global_asm!(
     "jmp pyxel_comum",
     ".set n, n + 1",
     ".endr",
+    // SYSCALL nao muda rsp. Com as interrupcoes mascaradas, monta o mesmo
+    // quadro de uma interrupcao, usando o numero 256 so aqui.
+    ".globl pyxel_syscall",
+    "pyxel_syscall:",
+    "movq %rsp, {usuario}(%rip)",
+    "movq {pilha}(%rip), %rsp",
+    "pushq ${ss}", "pushq {usuario}(%rip)", "pushq %r11", "pushq ${cs}", "pushq %rcx",
+    "pushq $0", "pushq $256",
     "pyxel_comum:",
     "pushq %rax", "pushq %rbx", "pushq %rcx", "pushq %rdx", "pushq %rsi", "pushq %rdi", "pushq %rbp",
     "pushq %r8", "pushq %r9", "pushq %r10", "pushq %r11", "pushq %r12", "pushq %r13", "pushq %r14", "pushq %r15",
@@ -72,12 +82,15 @@ global_asm!(
     "popq %r15", "popq %r14", "popq %r13", "popq %r12", "popq %r11", "popq %r10", "popq %r9", "popq %r8",
     "popq %rbp", "popq %rdi", "popq %rsi", "popq %rdx", "popq %rcx", "popq %rbx", "popq %rax",
     "addq $16, %rsp",
+    "pyxel_volta:",
     "iretq",
+    usuario = sym linux::RSP_USUARIO, pilha = sym linux::PILHA,
+    ss = const DADOS_USUARIO, cs = const CODIGO_USUARIO,
     trata = sym trata,
     quantas = const 256,
     options(att_syntax)
 );
-extern "C" { static pyxel_entradas: u8; }
+extern "C" { static pyxel_entradas: u8; static pyxel_volta: u8; pub fn pyxel_syscall(); }
 
 fn nome(vetor: u64) -> &'static str {
     match vetor {
@@ -94,7 +107,18 @@ fn nome(vetor: u64) -> &'static str {
 
 extern "sysv64" fn trata(q: &mut Quadro) {
     let do_programa = q.cs & 3 == 3;
-    if q.vetor as usize == CHAMADA { return programa::chamada(q); }
+    if q.vetor == 256 || q.vetor as usize == CHAMADA {
+        let linux = tarefas::atual().linux.is_some();
+        if linux != (q.vetor == 256) {
+            q.vetor = 6;
+            programa::errou(q, nome(6), None);
+        }
+        return if linux { linux::chamada(q) } else { programa::chamada(q) };
+    }
+    // Um rsp nao canonico pode falhar no proprio iretq, ainda na pilha segura.
+    if matches!(q.vetor, 12 | 13) && q.rip == addr_of!(pyxel_volta) as u64 && !tarefas::no_terminal() {
+        programa::errou(q, nome(q.vetor), None);
+    }
     if q.vetor >= interrupcoes::VETOR {
         interrupcoes::trata(q.vetor);
         if do_programa { tarefas::confere_vez(); }
@@ -138,7 +162,7 @@ extern "sysv64" fn trata(q: &mut Quadro) {
 /// So depois de sair da UEFI, com as interrupcoes desligadas, e uma vez so.
 pub unsafe fn instala() {
     let tss = addr_of!(TSS) as u64;
-    (*addr_of_mut!(TSS)).ist[0] = addr_of!(PILHA) as u64 + PILHA_TAM as u64;
+    for i in 0..COM_PILHA.len() { (*addr_of_mut!(TSS)).ist[i] = addr_of!(PILHAS) as u64 + ((i + 1) * PILHA_TAM) as u64; }
     let limite = size_of::<Tss>() as u64 - 1;
     let gdt = &mut *addr_of_mut!(GDT);
     gdt[3] = limite | (tss & 0xFF_FFFF) << 16 | 0x89 << 40 | (tss >> 24 & 0xFF) << 56;
@@ -162,7 +186,7 @@ pub unsafe fn instala() {
     for (i, porta) in idt.iter_mut().enumerate() {
         let e = entradas + i as u64 * 16;
         *porta = Porta {
-            baixo: e as u16, seletor: CODIGO, ist: (i == FALHA_DUPLA) as u8, tipo: if i == CHAMADA { 0xEE } else { 0x8E },
+            baixo: e as u16, seletor: CODIGO, ist: COM_PILHA.iter().position(|&v| v == i).map_or(0, |k| k as u8 + 1), tipo: if i == CHAMADA { 0xEE } else { 0x8E },
             meio: (e >> 16) as u16, alto: (e >> 32) as u32, zero: 0,
         };
     }

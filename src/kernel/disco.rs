@@ -5,6 +5,7 @@ use core::ptr::addr_of_mut;
 
 pub use grava::{nome_serve, Feito};
 
+use super::casa;
 use super::nvme::{self, Nvme};
 use super::pendrive::{self, Pendrive};
 
@@ -476,6 +477,9 @@ pub fn para_escrever(caminho: &str) -> Feito<Option<Lugar<Arquivo>>> {
     let (volumes, resto) = onde_gravar(caminho)?;
     let Some((v, a)) = volumes.into_iter().find_map(|v| { let a = v.acha(resto)?; Some((v, a)) }) else { return Ok(None) };
     let p = v.acha(separa(resto).0).ok_or("Nao achei essa pasta.")?;
+    if a.pasta && separa(resto).0.is_empty() && casa::e_comodo(&a.nome) && v.acha(casa::MARCA).is_some_and(|m| m.pasta) {
+        return Err("Essa pasta e da casa do Pyxel, e fica onde esta. Veja com: casa");
+    }
     let Volume::Fat(f) = v else { return Err("Nesse disco eu so leio.") };
     f.aceita()?;
     if a.lugar == (0, 0) { return Err("Isso e um disco inteiro."); }
@@ -486,6 +490,8 @@ pub fn para_escrever(caminho: &str) -> Feito<Option<Lugar<Arquivo>>> {
 pub fn para_mexer(caminho: &str) -> Feito<Lugar<Arquivo>> {
     para_escrever(caminho)?.ok_or("Nao achei esse arquivo.")
 }
+
+pub const JA_EXISTE: &str = "Ja existe algo com esse nome ali.";
 
 /// Se da para criar isso, antes de ter o conteudo
 pub fn pode_criar(caminho: &str) -> Feito<Lugar<String>> {
@@ -522,7 +528,7 @@ pub fn cria_pasta(caminho: &str) -> Feito {
 fn nao_repete(f: &Fat, pasta: u32, nome: &str, menos: Option<&Arquivo>) -> Feito {
     let ja = f.pasta(pasta).ok_or("Nao consegui ler essa pasta.")?;
     let igual = |a: &&Arquivo| (a.nome.eq_ignore_ascii_case(nome) || a.curto.eq_ignore_ascii_case(nome)) && menos.is_none_or(|m| m.lugar != a.lugar);
-    if ja.iter().find(igual).is_some() { Err("Ja existe algo com esse nome ali.") } else { Ok(()) }
+    if ja.iter().find(igual).is_some() { Err(JA_EXISTE) } else { Ok(()) }
 }
 
 const NIVEIS_MAX: usize = 32;

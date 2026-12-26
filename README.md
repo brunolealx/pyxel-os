@@ -32,6 +32,8 @@ Sistema operacional do Bruno, feito do zero em Rust (no_std, direto na UEFI).
 - v1.30 - um comando comprido, digitado ou mandado de uma vez, não perde mais letras; discos SATA com setores de 4096 bytes (ainda sem teste)
 - v1.31 - a placa Intel não para mais de receber em máquinas virtuais com rede cheia, a NE2000 baixa arquivos grandes sem perder pacotes, e o relógio e os programas não esperam uma rede cheia
 - v1.32 - apagar, escrever e mover conferem se o pendrive ainda é o mesmo, um número entre aspas é sempre um nome, e o Pyxel avisa se o pendrive não guardou de verdade
+- v1.33 - roda os primeiros programas feitos para Linux, sem mudar nada neles: os que usam só tela, teclado, memória e relógio
+- v1.34 - a casa do Pyxel: quatro pastas, cada uma com um dono, e o arquivo primeiro: `open notas.txt` acha onde ele está
 
 A história, o estado de cada parte, as decisões e os próximos passos estão no [dossiê](docs/DOSSIE.md). O [`CLAUDE.md`](CLAUDE.md) é a memória que o Claude Code lê ao abrir o projeto.
 
@@ -49,11 +51,11 @@ O kernel próprio fica em `src/kernel/` e é 100% Rust: nada de C, nem bibliotec
   - discos virtio, SATA (AHCI), NVMe e IDE, pendrives e leitores de CD, com FAT12, FAT16, FAT32, NTFS (o do Windows), exFAT (o dos pendrives grandes) e ISO 9660. ext4, APFS e outros ele só reconhece pelo nome.
   - ele só grava em pendrives e em discos virtio, com FAT, e nunca na pasta `EFI`, que liga o computador. Os discos de dentro (SATA, NVMe e IDE) são só para leitura: os drivers deles não têm ordem de escrever. Do NTFS ficam de fora os arquivos comprimidos ou com senha do Windows, e as partições com BitLocker.
 - Baixa arquivos da internet por HTTPS, com tudo escrito aqui: DNS, TCP, TLS 1.3 (X25519, com ChaCha20-Poly1305 ou AES-128-GCM), a conferência dos certificados (RSA e ECDSA, P-256 e P-384) e HTTP/1.1.
-  - Confia em 58 autoridades, as maiores da lista da Mozilla (`testes/raizes.py` refaz a lista). Para aceitar outra, como a de uma empresa, ponha o certificado dela na pasta `certificados` do disco.
+  - Confia em 58 autoridades, as maiores da lista da Mozilla (`testes/raizes.py` refaz a lista). Para aceitar outra, como a de uma empresa, ponha o certificado dela na pasta `pyxel/certificados` do disco.
   - Recusa sites sem HTTPS, os que só têm o TLS 1.2 ou mais antigo, e qualquer certificado que não confira. O relógio do computador precisa estar certo.
   - Ainda não sabe se um certificado foi cancelado antes de vencer, não abre conteúdo comprimido, e guarda até 128 MB por arquivo.
   - Esta criptografia passou nos testes contra o OpenSSL, mas ninguém de fora a revisou.
-- Reconhece drivers de outros sistemas postos na pasta `drivers` do disco: `.ko` do Linux, `.sys` e `.inf` do Windows, `.kext` do Mac. O comando `drivers` diz de quem é, que placas atende e se alguma está neste computador. Ele não roda esses drivers: cada um só funciona dentro do kernel para o qual foi feito.
+- Reconhece drivers de outros sistemas postos na pasta `pyxel/drivers` do disco: `.ko` do Linux, `.sys` e `.inf` do Windows, `.kext` do Mac. O comando `drivers` diz de quem é, que placas atende e se alguma está neste computador. Ele não roda esses drivers: cada um só funciona dentro do kernel para o qual foi feito.
 - Roda até 15 programas ao mesmo tempo, dos que vêm com o sistema ou da pasta `programas` do disco. Um programa só mexe na própria memória: se errar, só ele para. Pode guardar arquivos, mas só na pasta `dados/NOME DELE` do disco. Como fazer um está em [`programas/`](programas/).
 
 ### O terminal
@@ -63,6 +65,7 @@ Escreva o que você quer, em português ou inglês. `help` mostra tudo, e `help 
 | Comando | O que faz |
 |---|---|
 | `open X`, `abrir X` | abre uma pasta, um arquivo ou um programa |
+| `home`, `casa` | mostra as quatro pastas do Pyxel, e cria as que faltam: veja [docs/CASA.md](docs/CASA.md) |
 | `back`, `voltar` | volta para a pasta de antes |
 | `start "X"`, `iniciar X` | começa o programa X; com `&` no fim, ele roda atrás |
 | `create X`, `criar X` | cria um arquivo; `create folder X` cria uma pasta |

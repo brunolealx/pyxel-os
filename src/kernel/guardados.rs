@@ -1,4 +1,4 @@
-// Os arquivos dos programas. Cada um so ve a pasta `dados/NOME DELE`, e pede ao terminal, que e quem mexe nos discos.
+// Os arquivos dos programas. Cada um so ve a pasta `dados/NOME DELE`, se morar em `programas`, e pede ao terminal, que e quem mexe nos discos.
 use alloc::{format, string::String, vec::Vec};
 use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
@@ -19,8 +19,11 @@ pub fn ha_pedido() -> bool { !ATENDENDO.load(Relaxed) && tarefas::todas().any(|t
 pub fn atende() {
     if !ha_pedido() { return; }
     ATENDENDO.store(true, Relaxed);
-    while let Some((numero, pasta, p)) = tarefas::todas().find_map(|t| t.pedido.take().map(|p| (t.numero, pasta_de(&t.nome), p))) {
-        let r = faz(&pasta, p);
+    while let Some((numero, pasta, p)) = tarefas::todas().find_map(|t| t.pedido.take().map(|p| (t.numero, t.guarda.then(|| pasta_de(&t.nome)), p))) {
+        let r = match pasta {
+            Some(pasta) => faz(&pasta, p),
+            None => matches!(p, Pedido::Lista).then(Vec::new),
+        };
         // Ele pode ter sido fechado enquanto o disco trabalhava
         if let Some(t) = tarefas::todas().find(|t| t.numero == numero) { t.resposta = Some(r); }
     }

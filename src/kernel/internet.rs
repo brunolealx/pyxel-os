@@ -5,7 +5,7 @@ use super::certificado::{self, minutos, Raiz};
 use super::http::{self, Endereco, Resposta};
 use super::interrupcoes::agora;
 use super::tls::{Cano, Feito, Tls};
-use super::{disco, dns, relogio, sorte};
+use super::{casa, disco, dns, relogio, sorte};
 use crate::tcp::{Conexao, Estado, Falha, Rede};
 use crate::{diz, escreve, Sistema, ESC};
 
@@ -14,7 +14,6 @@ const PACIENCIA: u64 = 30_000; // sem chegar nada
 const VOLTAS: usize = 8;
 const CTRL_C: u16 = 3;
 /// Autoridades que a pessoa quer aceitar alem das que vem com o Pyxel, como a de uma empresa
-const PASTA: &str = "certificados";
 
 struct Fio(Conexao);
 impl Cano for Fio {
@@ -75,8 +74,8 @@ fn abre_pem(b: Vec<u8>) -> Option<Vec<u8>> {
 }
 
 fn autoridades_da_pessoa() -> Vec<Vec<u8>> {
-    let lista = disco::lista(PASTA).unwrap_or_default();
-    lista.iter().filter(|a| !a.pasta && a.tam <= 64 << 10).take(20).filter_map(|a| abre_pem(disco::le(&format!("{PASTA}/{}", a.nome), 64 << 10)?.0)).filter(|c| certificado::raiz(c).is_some()).collect()
+    casa::CERTIFICADOS.iter().flat_map(|p| disco::lista(p).unwrap_or_default().into_iter().map(move |a| (p, a)))
+        .filter(|(_, a)| !a.pasta && a.tam <= 64 << 10).take(20).filter_map(|(p, a)| abre_pem(disco::le(&format!("{p}/{}", a.nome), 64 << 10)?.0)).filter(|c| certificado::raiz(c).is_some()).collect()
 }
 
 /// O conteudo de um endereco. So o terminal chama.
@@ -85,7 +84,7 @@ pub fn baixa(rede: &mut Option<Rede>, onde: &Endereco) -> Feito<Vec<u8>> {
     let hoje = minutos(h.ano as i64, h.mes as i64, h.dia as i64, h.hora as i64, h.minuto as i64);
     let da_pessoa = autoridades_da_pessoa();
     let mais: Vec<Raiz> = da_pessoa.iter().filter_map(|c| certificado::raiz(c)).collect();
-    if !mais.is_empty() { diz!("  Aceitando tambem {} da pasta {PASTA}", mais.len()); }
+    if !mais.is_empty() { diz!("  Aceitando tambem {} da pasta certificados", mais.len()); }
     let mut e = onde.clone();
     for _ in 0..VOLTAS {
         let fio = Fio(conecta(rede, &e)?);
