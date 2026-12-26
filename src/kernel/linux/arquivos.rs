@@ -18,6 +18,8 @@ pub const NAO_ESPERA: u64 = 0o4000;
 const PASTA: u64 = 0o200000;
 const NAO_SEGUE: u64 = 0o400000;
 pub const CLOEXEC: u64 = 0o2000000;
+// So os arquivos do proprio programa, sem os que vieram com ele. Nenhum programa consegue pedir isto.
+const SO_DELE: u64 = 1 << 62;
 const ENOENT: i64 = 2;
 const EEXIST: i64 = 17;
 const ENOTDIR: i64 = 20;
@@ -37,6 +39,8 @@ pub enum Tipo {
     /// Uma tomada da rede, e se ela e UDP
     Rede(u64, bool),
     Texto(Ponta),
+    /// Um arquivo que veio com o programa, so para ler
+    Junto(Ponta),
 }
 
 impl Tipo {
@@ -161,7 +165,36 @@ pub(super) fn fecha_no_exec() { for n in 0..MAX_FD as u64 { if fd(n).is_ok_and(|
 
 /// Um arquivo do programa, para um exec. Devolve o no, que conta como em uso.
 pub(super) fn para_abrir(c: String) -> Resultado<usize> {
-    match adquire(c, 0)? { Tipo::Arquivo(i) => Ok(i), t => { if let Some(i) = t.no() { guardados::solta(i, false); } else { espera::larga(t); } Err(EACCES) } }
+    match adquire(c, SO_DELE)? { Tipo::Arquivo(i) => Ok(i), t => { if let Some(i) = t.no() { guardados::solta(i, false); } else { espera::larga(t); } Err(EACCES) } }
+}
+
+// Onde estaria no disco: em /bin, os programas instalados; o resto, na pasta do proprio programa
+fn junto(c: &str) -> Resultado<String> {
+    let (pasta, resto) = match abre::instalado(c) {
+        Some(n) => (abre::no_disco(n)?, "/programa"),
+        None => (copia(&estado().origem)?, c),
+    };
+    if pasta.is_empty() || resto == "/" { return Err(ENOENT); }
+    let mut s = pasta;
+    s.try_reserve(resto.len()).map_err(|_| ENOMEM)?;
+    s.push_str(resto);
+    Ok(s)
+}
+fn olha_junto(c: &str) -> Resultado<(bool, usize)> {
+    let Resposta::Item(pasta, tam) = guardados::pede(Pedido::Olha(junto(c)?))? else { return Err(EIO) };
+    Ok((pasta, tam))
+}
+/// O arquivo, e a pasta do programa de onde ele veio
+pub(super) fn que_veio_junto(c: &str) -> Resultado<(Rc<Imagem>, String)> {
+    let onde = junto(c)?;
+    let pasta = copia(&onde[..onde.bytes().enumerate().filter(|b| b.1 == b'/').nth(1).map_or(onde.len(), |b| b.0)])?;
+    if let Some(i) = elf::procura(&onde) { return Ok((i, pasta)); }
+    if olha_junto(c)?.0 { return Err(EACCES); }
+    let Resposta::Bytes(b) = guardados::pede(Pedido::Traz(copia(&onde)?))? else { return Err(EIO) };
+    Ok((guarda(onde, b), pasta))
+}
+pub(super) fn imagem(n: u64) -> Option<Rc<Imagem>> {
+    match aberto(n).ok()? { Abertura { tipo: Tipo::Junto(p), marcas, .. } if *marcas & 3 != 1 => espera::imagem(*p), _ => None }
 }
 
 pub(super) fn terminal(n: u64) -> Resultado<bool> { Ok(aberto(n)?.tipo == Tipo::Terminal) }
@@ -310,6 +343,10 @@ fn adquire(c: String, m: u64) -> Resultado<Tipo> {
         if m & PASTA != 0 { return Err(ENOTDIR); }
         return espera::texto(s);
     }
+    if m & SO_DELE == 0 && (c == abre::EU || c == estado().exe && !estado().origem.is_empty()) {
+        if escrita || cria { return Err(26); } // ETXTBSY
+        return espera::junto(estado().imagem.clone());
+    }
     if (escrita || cria) && !tarefas::atual().guarda { return Err(EROFS); }
     let i = if let Some(i) = guardados::procura(&c) {
         if exclusivo { return Err(EEXIST); }
@@ -329,6 +366,7 @@ fn adquire(c: String, m: u64) -> Resultado<Tipo> {
         tabela().caminho = copia(&c)?;
         let r = pede(c, Ordem::Abrir { cria, exclusivo, escrita, trunca, pasta: m & PASTA != 0, cabe });
         let c = take(&mut tabela().caminho);
+        if matches!(r, Err(ENOENT)) && !cria && !escrita && m & (PASTA | SO_DELE) == 0 { return espera::junto(que_veio_junto(&c)?.0); }
         let Resposta::Aberto(pasta, dados) = r? else { return Err(EIO) };
         guardados::novo(c, pasta, dados)?
     };
@@ -365,7 +403,7 @@ fn busca(n: u64, onde: u64, de: u64) -> Resultado {
     let fim = match a.tipo {
         Tipo::Arquivo(i) => no(i)?.dados.len() as u64,
         Tipo::Pasta(_) => 0,
-        Tipo::Texto(p) => espera::tamanho(p),
+        Tipo::Texto(p) | Tipo::Junto(p) => espera::tamanho(p),
         Tipo::Nulo | Tipo::Zero | Tipo::Sorte => return Ok(0),
         _ => return Err(ESPIPE),
     };
@@ -452,7 +490,7 @@ fn transfere(n: u64, p: u64, tam: u64, grava: bool, vetor: bool, pos: Option<u64
     let max = if matches!(a.tipo, Tipo::Arquivo(_)) { ARQUIVO_MAX as u64 } else if especial { LIMITE } else { MAX };
     let mut total = vetores(p, tam, vetor, grava, max)?;
     if total == 0 { return Ok(0); }
-    if let Tipo::Texto(t) = a.tipo {
+    if let Tipo::Texto(t) | Tipo::Junto(t) = a.tipo {
         let k = espera::le_texto(t, pos.unwrap_or(a.pos), total)?;
         if pos.is_none() { aberto(n)?.pos += k; }
         return Ok(k);
@@ -540,6 +578,7 @@ fn do_tipo(t: Tipo) -> Resultado<Item> {
         if n.c.is_empty() { a.links = 0; }
         return Ok(a);
     }
+    if let Tipo::Junto(p) = t { return Ok(item(false, espera::tamanho(p) as usize, 6)); }
     if let Some(modo) = match t { Tipo::Cano(Some(_), Some(_)) | Tipo::Rede(..) => Some(0o140777), Tipo::Texto(_) => Some(0o100444), Tipo::Cano(..) => Some(0o10600), Tipo::Conta(_) | Tipo::Relogio(_) | Tipo::Lista(_) => Some(0o600), _ => None } {
         return Ok(Item { modo, tam: 0, numero: 5, aparelho: 0, links: 1 });
     }
@@ -563,14 +602,14 @@ fn ve(dir: u64, p: u64, marcas: u64, escrita: bool) -> Resultado<Item> {
     if !escrita {
         if let Some(i) = guardados::procura(&c) { return do_tipo(Tipo::Arquivo(i)); }
     }
-    if c == abre::EU && !escrita { return Ok(item(false, 0, ino)); }
-    // Os programas instalados aparecem em /bin, sem poder ser mudados
-    let instalado = abre::instalado(&c).map(abre::no_disco).transpose()?;
+    if c == abre::EU && !escrita { return Ok(item(false, estado().imagem.dados.len(), 6)); }
+    // Os programas instalados aparecem em /bin, e o que veio com o programa aparece no lugar, sem poder ser mudado
+    let nome = if escrita { String::new() } else { copia(&c)? };
     let virtual_ = matches!(c.as_str(), "/bin" | "/usr" | "/usr/bin" | "/etc" | "/proc");
     let r = match pede(c, Ordem::Ver(escrita)) {
         Err(ENOENT) if virtual_ && !escrita => return Ok(item(true, 0, ino)),
-        Err(ENOENT) if !escrita && instalado.is_some() => guardados::pede(Pedido::Instalado(instalado.ok_or(ENOENT)?)),
-        r => { drop(instalado); r }
+        Err(ENOENT) if !escrita => olha_junto(&nome).map(|(p, t)| Resposta::Item(p, t)),
+        r => r,
     };
     let Resposta::Item(pasta, tam) = r? else { return Err(EIO) };
     Ok(item(pasta, tam, ino))

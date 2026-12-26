@@ -2,6 +2,7 @@
 // os canos e as esperas em `espera`, e o terminal em `teclas`.
 mod abre;
 mod arquivos;
+pub mod elf;
 mod espera;
 mod teclas;
 use alloc::{boxed::Box, format, string::String, vec::Vec};
@@ -12,6 +13,8 @@ use super::paginas::{self, ANONIMA, DADOS, ESCRITA, SEM_ACESSO};
 use super::programa::{confere, le_em, poe_no_programa, MONTE, PILHA_FIM};
 use super::tarefas::{self, Espera, Fim};
 pub use abre::Lista;
+pub use elf::{carrega, do_disco, guarda, quem_carrega, Imagem, TAM_MAX};
+use alloc::rc::Rc;
 pub use teclas::so_letras;
 use teclas::{ioctl, tem_entrada, teclado};
 use super::{interrupcoes, janela, relogio, sorte};
@@ -96,6 +99,7 @@ pub struct Estado {
     // O caminho que ele ve de si mesmo, e onde ele esta no disco, se nao for um arquivo dele
     exe: String,
     origem: String,
+    pub imagem: Rc<Imagem>,
     acoes: [[u8; 32]; 64],
     pub processo: processos::Processo,
     pub sinais: sinais::Sinais,
@@ -119,7 +123,7 @@ fn so_um<T>(faz: impl FnOnce() -> T) -> T {
 const AMBIENTE: [&str; 4] = ["LANG=C", "PATH=/bin:/usr/bin", "HOME=/", "TERM=dumb"];
 
 /// O programa que a pessoa abriu: a pilha dele e o estado
-pub fn comeca(nome: &str, mut texto: &str, origem: String, (inicio, tabela, n): (u64, u64, u64), disco: Option<super::disco::Dados>) -> Option<(u64, Box<Estado>)> {
+pub fn comeca(nome: &str, mut texto: &str, origem: String, carga: &elf::Carga, imagem: Rc<Imagem>, disco: Option<super::disco::Dados>) -> Option<(u64, Box<Estado>)> {
     let bytes = sorte::sorteia::<48>();
     let (mut args, mut ambiente) = (Lista::default(), Lista::default());
     args.poe(nome.as_bytes()).ok()?;
@@ -130,16 +134,16 @@ pub fn comeca(nome: &str, mut texto: &str, origem: String, (inicio, tabela, n): 
     }
     for a in AMBIENTE { ambiente.poe(a.as_bytes()).ok()?; }
     let exe = format!("/bin/{nome}");
-    let rsp = pilha(&args, &ambiente, &exe, inicio, tabela, n, &bytes[..16])?;
+    let rsp = pilha(&args, &ambiente, &exe, carga, &bytes[..16])?;
     Some((rsp, Box::new(Estado {
-        arquivos: arquivos::Tabela::nova()?, disco, tela: teclas::Tela::NOVA, exe, origem,
+        arquivos: arquivos::Tabela::nova()?, disco, tela: teclas::Tela::NOVA, exe, origem, imagem,
         acoes: [[0; 32]; 64], processo: processos::Processo::novo(), sinais: sinais::Sinais::NENHUM, ctrl_c: None,
         sorte: bytes[16..].try_into().ok()?, avisos: Vec::new(),
     })))
 }
 
 /// As strings ficam acima dos vetores. A pagina antes da pilha fica sempre livre.
-fn pilha(args: &Lista, ambiente: &Lista, exe: &str, inicio: u64, tabela: u64, n: u64, semente: &[u8]) -> Option<u64> {
+fn pilha(args: &Lista, ambiente: &Lista, exe: &str, c: &elf::Carga, semente: &[u8]) -> Option<u64> {
     let aleatorio = PILHA_FIM - 16;
     poe_no_programa(aleatorio, semente)?;
     let arquivo = aleatorio - exe.len() as u64 - 1;
@@ -156,7 +160,7 @@ fn pilha(args: &Lista, ambiente: &Lista, exe: &str, inicio: u64, tabela: u64, n:
         v.push(0);
     }
     // PHDR, PHENT, PHNUM, PAGESZ, BASE, ENTRY, ids, HWCAP, SECURE, RANDOM, EXECFN, NULL
-    v.extend([3, tabela, 4, 56, 5, n, 6, QUADRO, 7, 0, 9, inicio,
+    v.extend([3, c.tabela, 4, 56, 5, c.partes, 6, QUADRO, 7, c.carregador, 9, c.entrada,
         11, 1000, 12, 1000, 13, 1000, 14, 1000, 16, __cpuid(1).edx as u64,
         23, 0, 25, aleatorio, 31, arquivo, 0, 0]);
     let rsp = (topo - v.len() as u64 * 8) & !15;
@@ -231,9 +235,22 @@ fn protecao(prot: u64) -> Resultado {
 // Do fim da pilha para cima nao ha mais nada: e onde moram os mapas que o programa nao escolheu
 fn livre(tam: u64) -> Resultado { paginas::buraco(PILHA_FIM + (1 << 30), paginas::FIM, tam).ok_or(ENOMEM) }
 
+const FIXO: u64 = 0x10;
+const SEM_TROCA: u64 = 0x100000;
+
+// Onde vai um mapa novo: onde o programa mandou, onde ele sugeriu, ou no primeiro buraco
+fn escolhe(a: u64, tam: u64, marcas: u64) -> Resultado {
+    let tam = tam.next_multiple_of(QUADRO);
+    if marcas & (FIXO | SEM_TROCA) == 0 {
+        let a = a & !(QUADRO - 1);
+        return match faixa(a, tam) { Ok(fim) if paginas::pedacos(a, fim).next().is_none() => Ok(a), _ => livre(tam) };
+    }
+    let fim = faixa(a, tam)?;
+    if marcas & SEM_TROCA != 0 && paginas::pedacos(a, fim).next().is_some() { return Err(17); } // EEXIST
+    Ok(a)
+}
+
 fn mmap(a: u64, tam: u64, prot: u64, marcas: u64, fd: u64, offset: u64) -> Resultado {
-    const FIXO: u64 = 0x10;
-    const SEM_TROCA: u64 = 0x100000;
     if tam == 0 || offset % QUADRO != 0 { return Err(EINVAL); }
     if tam > MAPA_MAX { return Err(ENOMEM); }
     let tipo = marcas & !(FIXO | SEM_TROCA | 0x20000 | 0x4000 | 0x8000);
@@ -242,25 +259,20 @@ fn mmap(a: u64, tam: u64, prot: u64, marcas: u64, fd: u64, offset: u64) -> Resul
         1 if prot & 2 != 0 => return Err(19), // ENODEV
         1 | 2 => {
             if offset.checked_add(tam).is_none_or(|n| n > i64::MAX as u64) { return Err(EINVAL); }
+            if let Some(im) = arquivos::imagem(fd) {
+                let jeito = protecao(prot)? | if tipo == 1 { paginas::COMPARTILHADA } else { 0 };
+                let de = escolhe(a, tam, marcas)?;
+                paginas::reserva_de(de, faixa(de, tam)?, jeito, im, offset).ok_or(ENOMEM)?;
+                return Ok(de);
+            }
             Some(arquivos::para_mapa(fd)?)
         }
         _ => return Err(EINVAL),
     };
     let jeito = protecao(prot)?;
     let pedido = tam;
-    let fixo = marcas & (FIXO | SEM_TROCA) != 0;
-    let tam = tam.next_multiple_of(QUADRO);
-    let de = if fixo { a } else {
-        let sugestao = a & !(QUADRO - 1);
-        match faixa(sugestao, tam) {
-            Ok(fim) if paginas::pedacos(sugestao, fim).next().is_none() => sugestao,
-            _ => livre(tam)?,
-        }
-    };
+    let de = escolhe(a, tam, marcas)?;
     let fim = faixa(de, tam)?;
-    if marcas & SEM_TROCA != 0 && paginas::pedacos(de, fim).next().is_some() {
-        return Err(17); // EEXIST
-    }
     let Some(i) = arquivo else {
         paginas::reserva(de, fim, jeito | ANONIMA, pausa).ok_or(ENOMEM)?;
         return Ok(de);
@@ -337,7 +349,7 @@ fn madvise(de: u64, tam: u64, dica: u64) -> Resultado {
     let fim = faixa(de, tam)?;
     if !matches!(dica, 0..=4 | 8 | 10..=21) { return Err(EINVAL); }
     if !paginas::inteira(de, fim) { return Err(ENOMEM); }
-    if matches!(dica, 4 | 8) && paginas::pedacos(de, fim).any(|r| r.jeito & ANONIMA == 0) { return Err(EINVAL); }
+    if matches!(dica, 4 | 8) && paginas::pedacos(de, fim).any(|r| r.jeito & ANONIMA == 0 && r.fonte.is_none()) { return Err(EINVAL); }
     if dica == 4 { paginas::larga_quadros(de, fim, pausa); } // MADV_DONTNEED
     Ok(0)
 }

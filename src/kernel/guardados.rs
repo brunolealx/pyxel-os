@@ -4,15 +4,15 @@ use core::mem::take;
 use core::ptr::addr_of_mut;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 
-use super::{disco, programa, tarefas};
+use super::{disco, linux, programa, tarefas};
 
 pub const NOME_MAX: usize = 100;
 pub const ARQUIVO_MAX: usize = 16 << 20;
 const PASTA: &str = "dados";
 
 pub enum Pedido { Le(String), Grava(String, Vec<u8>), Apaga(String), Lista, Linux(String, Ordem),
-    /// Um programa de Linux instalado: o conteudo, ou so se ele existe. O caminho vem do kernel, e nao do programa.
-    Programa(String), Instalado(String) }
+    /// Um arquivo que veio com um programa de Linux: o conteudo, ou so se ele existe. O caminho e do kernel, e fica em `programas`.
+    Traz(String), Olha(String) }
 pub enum Ordem {
     Ver(bool), Abrir { cria: bool, exclusivo: bool, escrita: bool, trunca: bool, pasta: bool, cabe: usize },
     Listar, Criar, Apagar(bool), Mudar(String, bool), Salvar(usize),
@@ -51,9 +51,9 @@ pub fn atende() {
             Some((t.numero, pasta, disco, p))
         }) else { break };
         let r = match (pasta, p) {
-            (_, Pedido::Programa(c)) => programa::le(&c).filter(|p| p.linux).map(|p| Resposta::Bytes(p.bytes)).ok_or(ENOENT),
-            (_, Pedido::Instalado(c)) => programa::instalado(&c).map(|tam| Resposta::Item(false, tam)).ok_or(ENOENT),
-            (Some(pasta), Pedido::Linux(c, o)) => linux(&pasta, disco, &c, o),
+            (_, Pedido::Traz(c)) => disco::le(&c, linux::TAM_MAX).filter(|(b, tam)| b.len() == *tam).map(|a| Resposta::Bytes(a.0)).ok_or(ENOENT),
+            (_, Pedido::Olha(c)) => disco::acha(&c).filter(|_| c.split('/').nth(1).is_some_and(|n| programa::de_linux(&format!("programas/{n}")))).map(|a| Resposta::Item(a.pasta, a.tam)).ok_or(ENOENT),
+            (Some(pasta), Pedido::Linux(c, o)) => do_linux(&pasta, disco, &c, o),
             (None, Pedido::Linux(c, o)) => sem_disco(&c, o),
             (Some(pasta), p) => faz(&pasta, p).map(Resposta::Bytes).ok_or(EIO),
             (None, Pedido::Lista) => Ok(Resposta::Bytes(Vec::new())),
@@ -91,7 +91,7 @@ fn faz(pasta: &str, p: Pedido) -> Option<Vec<u8>> {
     let onde = |n: &str| format!("{pasta}/{n}");
     let vazio = |feito: disco::Feito| feito.ok().map(|_| Vec::new());
     match p {
-        Pedido::Linux(..) | Pedido::Programa(_) | Pedido::Instalado(_) => None,
+        Pedido::Linux(..) | Pedido::Traz(_) | Pedido::Olha(_) => None,
         Pedido::Le(n) => disco::le(&onde(&n), ARQUIVO_MAX).filter(|(b, tam)| b.len() == *tam).map(|a| a.0),
         Pedido::Apaga(n) => {
             let c = onde(&n);
@@ -155,7 +155,7 @@ fn sem_disco(c: &str, o: Ordem) -> Resultado {
     }
 }
 
-fn linux(pasta: &str, disco: Option<disco::Dados>, c: &str, o: Ordem) -> Resultado {
+fn do_linux(pasta: &str, disco: Option<disco::Dados>, c: &str, o: Ordem) -> Resultado {
     use Ordem::*;
     let nome = caminho(pasta, c)?;
     let Some(d) = disco else { return sem_disco(c, o) };
@@ -314,7 +314,7 @@ fn descarrega() {
         n.fila = false;
         if n.sujo && !n.c.is_empty() {
             let (raiz, d, c) = (n.raiz.clone(), n.disco, n.c.clone());
-            if linux(&raiz, d, &c, Ordem::Salvar(i)).is_err() {
+            if do_linux(&raiz, d, &c, Ordem::Salvar(i)).is_err() {
                 crate::diz!("  Nao consegui guardar {raiz}{c} no disco.");
             }
         }

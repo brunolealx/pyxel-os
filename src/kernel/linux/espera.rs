@@ -33,6 +33,7 @@ enum Coisa {
     Relogio { vence: u64, cada: u64, id: u64, mudou: u64 },
     Lista(Vec<Vigiado>),
     Texto(Vec<u8>),
+    Junto(Rc<Imagem>),
 }
 
 static mut COISAS: Vec<Option<(u64, Coisa)>> = Vec::new();
@@ -78,7 +79,7 @@ pub fn larga(t: Tipo) {
                 if *leitores + *escritores == 0 { tira(p); }
             }
         }
-        Tipo::Conta(p) | Tipo::Relogio(p) | Tipo::Lista(p) | Tipo::Texto(p) => tira(p),
+        Tipo::Conta(p) | Tipo::Relogio(p) | Tipo::Lista(p) | Tipo::Texto(p) | Tipo::Junto(p) => tira(p),
         Tipo::Rede(n, _) => super::rede::larga(n),
         _ => return,
     }
@@ -127,9 +128,11 @@ pub fn desliga(t: Tipo, leitura: bool, escrita: bool) -> Resultado {
 
 /// Um arquivo que so existe na memoria
 pub fn texto(s: String) -> Resultado<Tipo> { Ok(Tipo::Texto(nova(Coisa::Texto(s.into_bytes()))?)) }
-pub fn tamanho(p: Ponta) -> u64 { match coisa(p) { Ok(Coisa::Texto(v)) => v.len() as u64, _ => 0 } }
+pub fn tamanho(p: Ponta) -> u64 { match coisa(p) { Ok(Coisa::Texto(v)) => v.len() as u64, Ok(Coisa::Junto(i)) => i.dados.len() as u64, _ => 0 } }
+pub fn junto(i: Rc<Imagem>) -> Resultado<Tipo> { Ok(Tipo::Junto(nova(Coisa::Junto(i))?)) }
+pub fn imagem(p: Ponta) -> Option<Rc<Imagem>> { match coisa(p) { Ok(Coisa::Junto(i)) => Some(i.clone()), _ => None } }
 pub fn le_texto(p: Ponta, pos: u64, total: u64) -> Resultado {
-    let Coisa::Texto(v) = coisa(p)? else { return Err(EIO) };
+    let v = match coisa(p)? { Coisa::Texto(v) => &v[..], Coisa::Junto(i) => &i.dados[..], _ => return Err(EIO) };
     let v = v.get(pos.min(v.len() as u64) as usize..).unwrap_or(&[]);
     espalha(&v[..v.len().min(total as usize)])
 }

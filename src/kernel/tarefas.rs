@@ -466,7 +466,7 @@ fn termina(i: usize, fim: Fim) {
         if montada { unsafe { paginas::limpa_usuario(); } } else { paginas::solta(take(&mut m.espaco)); }
     }
     let t = tarefa(i);
-    if let Some(e) = t.linux.take() { e.arquivos.fecha(); }
+    if let Some(e) = t.linux.take() { e.arquivos.fecha(); drop(e.imagem); linux::elf::limpa(); }
     if t.familia != i { t.nome = String::new(); t.linha = String::new(); return; }
     t.linha = String::new();
     let nome = take(&mut t.nome);

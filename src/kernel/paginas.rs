@@ -3,7 +3,8 @@
 use core::arch::asm;
 use core::arch::x86_64::__cpuid;
 use core::ptr::{addr_of, addr_of_mut};
-use alloc::vec::Vec;
+use alloc::{rc::Rc, vec::Vec};
+use super::linux::Imagem;
 
 use super::interrupcoes;
 use super::memoria::{self, Mapa, QUADRO};
@@ -77,13 +78,23 @@ impl Espaco { pub const VAZIO: Self = Espaco { entrada: 0, embaixo: 0, baixo: fa
 
 /// O que o programa pode usar, e como. So vira memoria de verdade, pagina por pagina, quando ele toca: pedir muito e
 /// usar pouco nao custa nada. Em ordem, sem uma por cima da outra, e as vizinhas iguais sao uma so.
-#[derive(Clone, Copy, PartialEq)]
-pub struct Regiao { pub de: u64, pub fim: u64, pub jeito: u64 }
+/// `fonte`: o arquivo de onde vem o conteudo, e o lugar nele em que a regiao comeca.
+#[derive(Clone)]
+pub struct Regiao { pub de: u64, pub fim: u64, pub jeito: u64, pub fonte: Option<(Rc<Imagem>, u64)> }
+impl Regiao {
+    // O que sobra dela de `a` em diante
+    fn daqui(&self, a: u64) -> Self { Regiao { de: a, fonte: self.fonte.as_ref().map(|(i, o)| (i.clone(), o + a - self.de)), ..*self } }
+    fn continua(&self, r: &Self) -> bool {
+        self.fim == r.de && self.jeito == r.jeito && match (&self.fonte, &r.fonte) {
+            (None, None) => true, (Some((a, x)), Some((b, y))) => Rc::ptr_eq(a, b) && x + (r.de - self.de) == *y, _ => false,
+        }
+    }
+}
 static mut REGIOES: Vec<Regiao> = Vec::new();
 fn regioes() -> &'static mut Vec<Regiao> { unsafe { &mut *addr_of_mut!(REGIOES) } }
 
 fn da_vez(a: u64) -> usize { regioes().partition_point(|r| r.fim <= a) }
-fn regiao(a: u64) -> Option<Regiao> { regioes().get(da_vez(a)).copied().filter(|r| r.de <= a) }
+fn regiao(a: u64) -> Option<&'static Regiao> { regioes().get(da_vez(a)).filter(|r| r.de <= a) }
 
 // Cada mudanca poe no maximo tres a mais. Reservar antes faz ela dar certo inteira, ou nem comecar.
 fn folga() -> Option<()> { regioes().try_reserve(4).ok() }
@@ -92,9 +103,9 @@ fn folga() -> Option<()> { regioes().try_reserve(4).ok() }
 fn corta(a: u64) -> usize {
     let i = da_vez(a);
     let v = regioes();
-    if let Some(r) = v.get(i).copied().filter(|r| r.de < a) {
+    if let Some(resto) = v.get(i).filter(|r| r.de < a).map(|r| r.daqui(a)) {
         v[i].fim = a;
-        v.insert(i + 1, Regiao { de: a, ..r });
+        v.insert(i + 1, resto);
         return i + 1;
     }
     i
@@ -103,13 +114,13 @@ fn corta(a: u64) -> usize {
 fn junta(de: usize, ate: usize) {
     let v = regioes();
     for i in (de.max(1)..=ate).rev() {
-        if i < v.len() && v[i - 1].fim == v[i].de && v[i - 1].jeito == v[i].jeito { v[i - 1].fim = v[i].fim; v.remove(i); }
+        if i < v.len() && v[i - 1].continua(&v[i]) { v[i - 1].fim = v[i].fim; v.remove(i); }
     }
 }
 
 /// Os pedacos com dono dentro da faixa, cortados nas pontas dela
 pub fn pedacos(de: u64, fim: u64) -> impl Iterator<Item = Regiao> {
-    regioes()[da_vez(de)..].iter().copied().take_while(move |r| r.de < fim).map(move |r| Regiao { de: r.de.max(de), fim: r.fim.min(fim), ..r })
+    regioes()[da_vez(de)..].iter().take_while(move |r| r.de < fim).map(move |r| Regiao { fim: r.fim.min(fim), ..r.daqui(r.de.max(de)) })
 }
 /// Se a faixa inteira tem dono
 pub fn inteira(de: u64, fim: u64) -> bool { pedacos(de, fim).map(|r| r.fim - r.de).sum::<u64>() == fim - de }
@@ -146,11 +157,16 @@ pub fn larga_quadros(de: u64, fim: u64, pausa: fn()) {
 }
 
 /// A faixa passa a ser do programa, zerada. O que havia nela some.
-pub fn reserva(de: u64, fim: u64, jeito: u64, pausa: fn()) -> Option<()> {
+pub fn reserva(de: u64, fim: u64, jeito: u64, pausa: fn()) -> Option<()> { inclui(Regiao { de, fim, jeito, fonte: None }, pausa) }
+/// A mesma coisa, com o conteudo de um arquivo a partir de `onde`
+pub fn reserva_de(de: u64, fim: u64, jeito: u64, arquivo: Rc<Imagem>, onde: u64) -> Option<()> { inclui(Regiao { de, fim, jeito, fonte: Some((arquivo, onde)) }, || {}) }
+
+fn inclui(r: Regiao, pausa: fn()) -> Option<()> {
+    let (de, fim) = (r.de, r.fim);
     folga()?;
     if pedacos(de, fim).next().is_some() { esvazia(de, fim, pausa)?; folga()?; }
     let i = da_vez(de);
-    regioes().insert(i, Regiao { de, fim, jeito });
+    regioes().insert(i, r);
     if de < BAIXO_FIM { unsafe { BAIXO = true; espelha(); } }
     junta(i, i + 1);
     Some(())
@@ -190,12 +206,24 @@ pub fn presente(mut a: u64, fim: u64) -> Option<u64> {
     None
 }
 
+// Uma pagina nova da regiao, com zeros ou com o que o arquivo tem ali
+fn enche(a: u64, r: &Regiao) -> Option<()> {
+    da_ao_usuario(a, r.jeito)?;
+    if let Some((im, onde)) = &r.fonte {
+        let dados = im.dados.get((onde + (a - r.de)) as usize..).unwrap_or(&[]);
+        let n = dados.len().min(QUADRO as usize);
+        let e = unsafe { *entrada_do_usuario(a)? };
+        unsafe { core::ptr::copy_nonoverlapping(dados.as_ptr(), (e & ENDERECO) as *mut u8, n); }
+    }
+    Some(())
+}
+
 /// O programa tocou em uma pagina que e dele e ainda nao era memoria. Falso: faltou memoria. Nada: nao pode.
 pub fn tocou(a: u64, erro: u64) -> Option<bool> {
     let (existia, escrita, execucao) = (erro & 1 != 0, erro & 2 != 0, erro & 16 != 0);
     let r = regiao(a)?;
     if existia || r.jeito & SEM_ACESSO != 0 || escrita && r.jeito & ESCREVE == 0 || execucao && r.jeito & NAO_EXECUTA != 0 { return None; }
-    Some(da_ao_usuario(a & !(QUADRO - 1), r.jeito).is_some())
+    Some(enche(a & !(QUADRO - 1), r).is_some())
 }
 
 fn nova() -> u64 {
@@ -299,7 +327,7 @@ fn entrada_do_usuario(a: u64) -> Option<*mut u64> {
 pub fn do_usuario(a: u64) -> Option<u64> {
     let r = regiao(a)?;
     if r.jeito & SEM_ACESSO != 0 { return None; }
-    if entrada_do_usuario(a).is_none() { da_ao_usuario(a & !(QUADRO - 1), r.jeito)?; }
+    if entrada_do_usuario(a).is_none() { enche(a & !(QUADRO - 1), r)?; }
     let e = unsafe { *entrada_do_usuario(a)? };
     (e & DE_USUARIO != 0).then_some(e & ENDERECO | a % QUADRO)
 }
@@ -430,7 +458,7 @@ pub fn duplica(pausa: fn(&mut Espaco)) -> Option<Espaco> {
     }
     let mut novo = Espaco::VAZIO;
     novo.regioes.try_reserve_exact(regioes().len()).ok()?;
-    novo.regioes.extend_from_slice(regioes());
+    novo.regioes.extend(regioes().iter().cloned());
     unsafe {
         if DO_USUARIO > memoria::livres().saturating_sub(RESERVA) { return None; }
         novo.baixo = BAIXO;
