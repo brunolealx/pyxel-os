@@ -60,6 +60,12 @@ class Pyxel:
             except queue.Empty: return None
         return self.txt[i:]
 
+    def entra(self):
+        """Do comeco ate o prompt do kernel proprio. Uma tecla na abertura deixa o Pyxel na UEFI."""
+        self.faz("", r"pyxel> [^\n]*$", 90)
+        if "Pyxel no comando" not in self.txt: self.faz("kernel", r"Pyxel no comando(.*\n)*[^\n]*pyxel> $", 60)
+        if "Pyxel no comando" not in self.txt: sys.exit("nao entrou no kernel:\n" + self.txt)
+
     def fecha(self): self.p.kill(); self.p.wait()
 
 
@@ -71,7 +77,7 @@ def main():
     (AQUI / "cmd.txt").write_text(COMANDOS)
     pronto = r"\r\n[^\n]*pyxel> $"
     p = Pyxel()
-    ok = p.faz("", pronto, 90) is not None and p.faz("kernel" if "UEFI" in p.txt and "Pyxel no comando" not in p.txt else "", pronto, 60) is not None
+    p.entra()
     t = time.monotonic()
     r = p.faz("install claude", r"\r\n(.*\n)*[^\n]*pyxel> $", 900) or ""
     print(p.txt[-1500:]); print(f"instalou: {"instalado." in r}, em {time.monotonic() - t:.0f} s", flush=True)
@@ -82,7 +88,7 @@ def main():
     shutil.copy(k.BUSYBOX, b / "programa"); shutil.copy(k.BUSYBOX, b / "bin/busybox"); (b / "ficha.txt").write_text("para = linux\n")
     ruins = 0
     for v in range(ligadas):
-        p = Pyxel(); p.faz(None, r"pyxel> $", 90); p.faz("", pronto, 20)
+        p = Pyxel(); p.entra()
         livres = []
         for c in range(conversas):
             with socket.socket() as s: s.bind(("127.0.0.1", 0)); porta = s.getsockname()[1]
