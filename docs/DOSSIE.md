@@ -2,7 +2,7 @@
 
 A história, o estado e o rumo do projeto, para o Bruno e para qualquer Claude que comece sem ter visto as conversas. As regras de trabalho estão no [`CLAUDE.md`](../CLAUDE.md), e o que cada comando faz, no [`README.md`](../README.md).
 
-Retrato de 26/12/2026, com o Pyxel OS na v1.31 e o Pyxel Linux na 0.1.9. Se o `git log` mostrar versões mais novas, ele vale mais que este texto.
+Retrato de 26/12/2026, com o Pyxel OS na v1.32 e o Pyxel Linux na 0.1.9. Se o `git log` mostrar versões mais novas, ele vale mais que este texto.
 
 ## Em resumo
 
@@ -31,6 +31,7 @@ Tudo começou em 25/12/2026. As horas são as de Brasília.
 | 26/12, 9h | O Bruno abre a v1.28 pelo `Pyxel.exe`: o kernel assume sozinho e `placas` funciona, no QEMU |
 | 26/12, 9h06 a 9h50 | v1.29: internet segura (HTTPS), o comando `baixar` e arquivos para os programas |
 | 26/12, 10h | v1.30: comando comprido não perde letras, e testes de gravação ao acaso, com disco cheio e queda de luz |
+| 26/12, 11h | v1.32: o Pyxel não apaga nem escreve no pendrive errado, e não diz "Guardado" sem estar |
 | 26/12, 10h30 | O kernel passa a ser testado no GitHub a cada PR. A v1.31 conserta os defeitos de rede que isso mostrou |
 | 26/12, 10h | Pyxel Linux 0.1.9: o kernel próprio entra no menu do pendrive e se atualiza sozinho |
 
@@ -40,7 +41,7 @@ A lista de versões está no `README.md`, e o que cada uma mudou e testou, nos [
 
 ### Kernel próprio (`src/kernel/`)
 
-**Estado:** funciona no QEMU. Na v1.30, os 166 casos do `testes/kernel.py` e as 8.067 conferências do `testes/cripto.py` passaram.
+**Estado:** funciona no QEMU. Na v1.32, os 170 casos do `testes/kernel.py` e as 8.067 conferências do `testes/cripto.py` passaram.
 
 **Já faz:** memória, timer, teclado, mouse, janela, até 15 programas isolados, quatro tipos de USB, rede com cabo, download por HTTPS, leitura dos discos mais comuns, gravação em pendrive e disco virtio com FAT, e arquivos para os programas. A lista completa está no `README.md`.
 
@@ -54,6 +55,7 @@ A lista de versões está no `README.md`, e o que cada uma mudou e testou, nos [
 - Não abre partições ext4 ou APFS, nem BitLocker. Não lê SSD atrás de Intel RST/VMD. SATA com setor de 4096 bytes foi escrito na v1.30 sem teste, porque o QEMU não imita.
 - O QEMU não imita as Realtek de 1 Gb/s, as Intel de dentro dos computadores, hubs USB 2 e 3, nem controladores xHCI com contextos de 64 bytes. Essas partes seguem só a especificação.
 - Falta testar o x2APIC.
+- Trocar o cartão de um leitor USB que continua ligado pode passar despercebido, se os dois cartões forem iguais na estrutura.
 - Na NE2000, com a rede cheia de propósito, às vezes a conversa com a ponte não abre ("Nao achei a ponte") ou o relógio da tela atrasa 3 segundos. Na bateria da v1.31 no GitHub, esse caso e o `computador de 2011 com pendrive` (relógio 3,2 s atrasado) falharam uma vez e passaram duas vezes sozinhos.
 
 **Testes no GitHub (`testar-kernel`):** usam KVM, e mostram defeitos que o QEMU sem ele esconde. No KVM, as escritas nos registradores da Intel 82540 ficam paradas até alguém ler algo da placa. Um caso que falha roda de novo sozinho e precisa passar duas vezes seguidas. O sistema testado fica guardado como `sistema`: use esse arquivo para o `BOOTX64.EFI.b64`.

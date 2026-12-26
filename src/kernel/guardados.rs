@@ -43,11 +43,15 @@ fn faz(pasta: &str, p: Pedido) -> Option<Vec<u8>> {
     let vazio = |feito: disco::Feito| feito.ok().map(|_| Vec::new());
     match p {
         Pedido::Le(n) => disco::le(&onde(&n), ARQUIVO_MAX).filter(|(b, tam)| b.len() == *tam).map(|a| a.0),
-        Pedido::Apaga(n) => disco::acha(&onde(&n)).filter(|a| !a.pasta).and_then(|_| vazio(disco::apaga(&onde(&n)))),
+        Pedido::Apaga(n) => {
+            let c = onde(&n);
+            let l = disco::para_mexer(&c).ok().filter(|l| !l.item.pasta)?;
+            vazio(l.apaga(&c, 0))
+        }
         Pedido::Lista => Some(disco::lista(pasta).unwrap_or_default().into_iter().filter(|a| !a.pasta).map(|a| a.nome).collect::<Vec<_>>().join("\n").into_bytes()),
         Pedido::Grava(n, dados) => {
             let c = onde(&n);
-            if disco::acha(&c).is_some() { return vazio(disco::troca(&c, &dados)); }
+            if let Some(l) = disco::para_escrever(&c).ok()? { return vazio(l.troca(&c, &dados)); }
             if disco::acha(pasta).is_none() {
                 // Se uma ja existir, ou nao houver onde gravar, quem diz e o arquivo
                 let _ = disco::cria_pasta(PASTA);

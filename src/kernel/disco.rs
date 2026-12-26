@@ -38,19 +38,17 @@ trait Leitor {
 static mut DISCOS: Option<Vec<Box<dyn Leitor>>> = None;
 pub const PENDRIVE: &str = "pendrive";
 pub const SSD: &str = "NVMe";
-// Quantos sao virtio, os primeiros, e quantos nao saem do lugar
+// Quantos sao virtio, os primeiros
 static mut VIRTIO: usize = 0;
-static mut FIXOS: usize = 0;
 
-// Procura os discos uma vez so. Apenas o terminal chega aqui.
-fn todos() -> &'static mut Vec<Box<dyn Leitor>> {
+// Procura os discos fixos uma vez so. Apenas o terminal chega aqui.
+fn fixos() -> &'static mut Vec<Box<dyn Leitor>> {
     unsafe { &mut *addr_of_mut!(DISCOS) }.get_or_insert_with(|| {
         let mut v = Vec::new();
         virtio::acha(&mut v);
         unsafe { VIRTIO = v.len(); }
         for acha in [ide::acha, sata::acha] { acha(&mut v); }
         v.extend(nvme::todos().map(|d| Box::new(d) as Box<dyn Leitor>));
-        unsafe { FIXOS = v.len(); }
         v
     })
 }
@@ -73,18 +71,15 @@ impl Leitor for Nvme {
 
 /// Todos os discos de agora: os pendrives entram e saem
 fn discos() -> impl Iterator<Item = Disco> {
-    let v = todos();
-    v.truncate(unsafe { FIXOS });
-    v.extend(pendrive::todos().map(|p| Box::new(p) as Box<dyn Leitor>));
-    (0..v.len()).map(Disco)
+    (0..fixos().len()).map(Disco::Fixo).chain(pendrive::todos().map(Disco::Usb))
 }
 
 // A ordem de procurar um arquivo: em um computador de verdade o Pyxel abre pelo pendrive, entao ele vem
 // antes dos discos de dentro. A dos numeros nao pode ser essa, porque mudaria com um pendrive.
 fn preferidos() -> impl Iterator<Item = Disco> {
-    let (virtio, fixos) = unsafe { (VIRTIO, FIXOS) };
-    let n = discos().count();
-    (0..virtio).chain(fixos..n).chain(virtio..fixos).map(Disco)
+    let n = fixos().len();
+    let virtio = unsafe { VIRTIO };
+    (0..virtio).map(Disco::Fixo).chain(pendrive::todos().map(Disco::Usb)).chain((virtio..n).map(Disco::Fixo))
 }
 
 /// Se ha um driver para esse tipo de placa
@@ -111,15 +106,18 @@ impl Tamanho {
     }
 }
 
-#[derive(Clone, Copy)]
-struct Disco(usize);
+// So os fixos conservam o lugar na lista. No USB guardamos a ligacao e qual dos discos do aparelho e.
+#[derive(Clone, Copy, PartialEq)]
+enum Disco { Fixo(usize), Usb(Pendrive) }
 impl Disco {
-    fn setores(&self) -> u64 { todos()[self.0].setores().saturating_mul(self.vezes()) }
+    fn leitor(&mut self) -> &mut dyn Leitor { match self { Disco::Fixo(i) => &mut *fixos()[*i], Disco::Usb(p) => p } }
+    fn tipo(mut self) -> &'static str { self.leitor().tipo() }
+    fn setores(mut self) -> u64 { self.leitor().setores().saturating_mul(self.vezes()) }
     /// Quantos setores do kernel cabem em um do disco
-    fn vezes(&self) -> u64 { (todos()[self.0].setor() / SETOR) as u64 }
-    fn le(&self, setor: u64, para: &mut [u8]) -> Option<()> {
+    fn vezes(mut self) -> u64 { (self.leitor().setor() / SETOR) as u64 }
+    fn le(mut self, setor: u64, para: &mut [u8]) -> Option<()> {
         if para.len() % SETOR != 0 || setor.checked_add((para.len() / SETOR) as u64)? > self.setores() { return None; }
-        let (d, v) = (&mut todos()[self.0], self.vezes());
+        let (v, d) = (self.vezes(), self.leitor());
         if v == 1 { return d.le(setor, para); }
         // As pontas podem ser so um pedaco de um setor dele; o meio vai direto
         let um = d.setor();
@@ -137,21 +135,22 @@ impl Disco {
         }
         Some(())
     }
-    fn grava(&self) -> bool { todos()[self.0].grava() }
-    fn escreve(&self, setor: u64, de: &[u8]) -> Option<()> {
+    fn grava(mut self) -> bool { self.leitor().grava() }
+    fn escreve(mut self, setor: u64, de: &[u8]) -> Option<()> {
         if de.len() % SETOR != 0 || setor.checked_add((de.len() / SETOR) as u64)? > self.setores() { return None; }
         if self.vezes() != 1 { return None; }
-        todos()[self.0].escreve(setor, de)
+        self.leitor().escreve(setor, de)
     }
 }
 
 fn n16(b: &[u8], i: usize) -> u32 { u16::from_le_bytes([b[i], b[i + 1]]) as u32 }
 fn n32(b: &[u8], i: usize) -> u32 { n16(b, i) | n16(b, i + 2) << 16 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub struct Arquivo { pub nome: String, curto: String, pub pasta: bool, pub tam: usize, inicio: u32, /** No FAT, os itens dele na pasta, do primeiro ao depois do ultimo. No exFAT, se os blocos estao em fila, e quanto foi escrito. */ lugar: (usize, usize), protegido: bool }
 
 /// Uma particao FAT: a dos disquetes (12), dos discos antigos (16) e dos pendrives (32)
+#[derive(Clone, Copy, PartialEq)]
 struct Fat { d: Disco, tabela: u64, raiz: u64, raiz_tam: usize, raiz_bloco: u32, dados: u64, por_bloco: usize, blocos: u32, bits: usize,
     // O que so a gravacao usa
     inicio: u64, total: u64, tabelas: u32, tabela_tam: u32, anota: Option<u64>, certo: bool, do_qemu: bool }
@@ -353,7 +352,7 @@ pub struct Mostra { pub tipo: &'static str, pub mb: u64, pub partes: Vec<(Option
 pub fn mostra() -> Vec<Mostra> {
     let mut n = 0;
     discos().map(|d| Mostra {
-        tipo: todos()[d.0].tipo(),
+        tipo: d.tipo(),
         mb: d.setores() >> 11,
         grava: d.grava(),
         partes: particoes(&d).into_iter().filter_map(|p| match Volume::abre(d, p) {
@@ -389,7 +388,7 @@ fn onde(caminho: &str) -> Option<(Vec<Volume>, &str)> {
     for (nome, tipo) in COM_NOME {
         let Some((qual, resto)) = so_do(nome, caminho) else { continue };
         // So contam os que tem algo que o Pyxel leia
-        let v = discos().filter(|d| todos()[d.0].tipo() == tipo).map(|d| volumes(core::iter::once(d)).collect::<Vec<_>>()).filter(|v| !v.is_empty()).nth(qual)?;
+        let v = discos().filter(|d| d.tipo() == tipo).map(|d| volumes(core::iter::once(d)).collect::<Vec<_>>()).filter(|v| !v.is_empty()).nth(qual)?;
         return Some((v, resto));
     }
     match caminho.trim_start_matches('/').split_once(':') {
@@ -435,67 +434,95 @@ fn do_boot(caminho: &str) -> Feito {
     if limpo(caminho).split(['/', '\\']).next().is_some_and(|p| p.eq_ignore_ascii_case("efi")) { Err("A pasta EFI e a que liga o computador. Nela eu nao mexo.") } else { Ok(()) }
 }
 
-/// Uma particao em que da para gravar e que tenha a pasta do caminho: ela, a pasta, e o nome que falta
-fn para_gravar(caminho: &str) -> Feito<(Fat, Arquivo, String)> {
+// Depois de esperar, o mesmo caminho pode levar a outro disco, pasta ou item.
+#[derive(PartialEq)]
+pub struct Lugar<T> { f: Fat, pasta: u32, pub item: T }
+
+const MUDOU: &str = "O disco ou o arquivo mudou. Confira e tente de novo.";
+
+impl<T: PartialEq> Lugar<T> {
+    fn confere(&self, agora: Feito<Self>) -> Feito {
+        if agora.is_ok_and(|l| l == *self) { Ok(()) } else { Err(MUDOU) }
+    }
+}
+
+fn onde_gravar(caminho: &str) -> Feito<(Vec<Volume>, &str)> {
     let (volumes, resto) = onde(caminho).ok_or("Nao achei esse disco.")?;
     do_boot(resto)?;
+    Ok((volumes, resto))
+}
+
+fn para_gravar(caminho: &str) -> Feito<Lugar<String>> {
+    let (volumes, resto) = onde_gravar(caminho)?;
+    destino(volumes, resto)
+}
+
+/// Uma particao em que da para gravar e que tenha a pasta do caminho: ela, a pasta, e o nome que falta
+fn destino(volumes: Vec<Volume>, resto: &str) -> Feito<Lugar<String>> {
     let (pasta, nome) = separa(resto);
     let mut erro = "Nao achei a pasta em que isso vai ficar.";
     for v in volumes {
         let Some(p) = v.acha(pasta).filter(|p| p.pasta) else { continue };
         match v {
-            Volume::Fat(f) if f.d.grava() && !f.do_qemu => return Ok((f, p, String::from(nome))),
+            Volume::Fat(f) if f.d.grava() && !f.do_qemu => return Ok(Lugar { f, pasta: p.inicio, item: String::from(nome) }),
             _ => erro = "Nao ha onde gravar: eu gravo em pendrives e em discos virtio com FAT. Veja com: disks",
         }
     }
     Err(erro)
 }
 
-/// Algo que ja existe, em um disco em que da para mexer: a particao, a pasta e ele
-fn para_mexer(caminho: &str) -> Feito<(Fat, Arquivo, Arquivo)> {
-    let (volumes, resto) = onde(caminho).ok_or("Nao achei esse disco.")?;
-    do_boot(resto)?;
-    let (v, a) = volumes.into_iter().find_map(|v| { let a = v.acha(resto)?; Some((v, a)) }).ok_or("Nao achei esse arquivo.")?;
+/// Se ja existe, guarda o lugar dele. So se nao existir e que se pode criar outro.
+pub fn para_escrever(caminho: &str) -> Feito<Option<Lugar<Arquivo>>> {
+    let (volumes, resto) = onde_gravar(caminho)?;
+    let Some((v, a)) = volumes.into_iter().find_map(|v| { let a = v.acha(resto)?; Some((v, a)) }) else { return Ok(None) };
     let p = v.acha(separa(resto).0).ok_or("Nao achei essa pasta.")?;
     let Volume::Fat(f) = v else { return Err("Nesse disco eu so leio.") };
     f.aceita()?;
     if a.lugar == (0, 0) { return Err("Isso e um disco inteiro."); }
     if a.protegido { return Err("Esse arquivo esta protegido contra mudancas."); }
-    Ok((f, p, a))
+    Ok(Some(Lugar { f, pasta: p.inicio, item: a }))
+}
+
+pub fn para_mexer(caminho: &str) -> Feito<Lugar<Arquivo>> {
+    para_escrever(caminho)?.ok_or("Nao achei esse arquivo.")
 }
 
 /// Se da para criar isso, antes de ter o conteudo
-pub fn pode_criar(caminho: &str) -> Feito {
-    let (f, p, nome) = para_gravar(caminho)?;
-    f.aceita()?;
-    nome_serve(&nome)?;
-    nao_repete(&f, &p, &nome, None)
+pub fn pode_criar(caminho: &str) -> Feito<Lugar<String>> {
+    let l = para_gravar(caminho)?;
+    l.f.aceita()?;
+    nome_serve(&l.item)?;
+    nao_repete(&l.f, l.pasta, &l.item, None)?;
+    Ok(l)
+}
+
+impl Lugar<String> {
+    pub fn cria(&self, caminho: &str, dados: &[u8]) -> Feito {
+        self.confere(para_gravar(caminho))?;
+        self.grava(dados)
+    }
+
+    fn grava(&self, dados: &[u8]) -> Feito {
+        nao_repete(&self.f, self.pasta, &self.item, None)?;
+        self.f.grava_arquivo(self.pasta, &self.item, None, dados)
+    }
 }
 
 /// Cria um arquivo novo
 pub fn cria(caminho: &str, dados: &[u8]) -> Feito {
-    let (f, p, nome) = para_gravar(caminho)?;
-    nao_repete(&f, &p, &nome, None)?;
-    f.grava_arquivo(p.inicio, &nome, None, dados)
+    para_gravar(caminho)?.grava(dados)
 }
 
 pub fn cria_pasta(caminho: &str) -> Feito {
-    let (f, p, nome) = para_gravar(caminho)?;
-    nao_repete(&f, &p, &nome, None)?;
-    f.cria_pasta(p.inicio, &nome).map(|_| ())
+    let Lugar { f, pasta, item } = para_gravar(caminho)?;
+    nao_repete(&f, pasta, &item, None)?;
+    f.cria_pasta(pasta, &item).map(|_| ())
 }
 
-fn nao_repete(f: &Fat, p: &Arquivo, nome: &str, menos: Option<&Arquivo>) -> Feito {
-    let ja = f.pasta(p.inicio).ok_or("Nao consegui ler essa pasta.")?;
+fn nao_repete(f: &Fat, pasta: u32, nome: &str, menos: Option<&Arquivo>) -> Feito {
+    let ja = f.pasta(pasta).ok_or("Nao consegui ler essa pasta.")?;
     let igual = |a: &&Arquivo| (a.nome.eq_ignore_ascii_case(nome) || a.curto.eq_ignore_ascii_case(nome)) && menos.is_none_or(|m| m.lugar != a.lugar);
     if ja.iter().find(igual).is_some() { Err("Ja existe algo com esse nome ali.") } else { Ok(()) }
-}
-
-/// Troca o conteudo de um arquivo que ja existe
-pub fn troca(caminho: &str, dados: &[u8]) -> Feito {
-    let (f, p, a) = para_mexer(caminho)?;
-    if a.pasta { return Err("Isso e uma pasta."); }
-    f.grava_arquivo(p.inicio, "", Some(&a), dados)
 }
 
 const NIVEIS_MAX: usize = 32;
@@ -513,24 +540,36 @@ fn conta(v: &Volume, a: &Arquivo, nivel: usize, n: &mut usize, serve: &dyn Fn(&A
     Ok(())
 }
 
-/// Se da para apagar, e quantas coisas vao junto
-pub fn quantas_dentro(caminho: &str) -> Feito<usize> {
-    let (f, _, a) = para_mexer(caminho)?;
-    let mut n = 0;
-    if a.pasta { conta(&Volume::Fat(f), &a, 0, &mut n, &|a| if a.protegido { Err("Ha um arquivo protegido nessa pasta.") } else { Ok(()) })?; }
-    Ok(n)
-}
-
-/// Apaga, com tudo que houver dentro. Quem chama ja perguntou a pessoa.
-pub fn apaga(caminho: &str) -> Feito {
-    quantas_dentro(caminho)?;
-    let (f, p, a) = para_mexer(caminho)?;
-    fn tudo(f: &Fat, pasta: u32, a: &Arquivo, nivel: usize) -> Feito {
-        if nivel > NIVEIS_MAX { return Err("Ha pastas demais, uma dentro da outra."); }
-        if a.pasta { for d in f.pasta(a.inicio).ok_or("Nao consegui ler essa pasta.")? { tudo(f, a.inicio, &d, nivel + 1)?; } }
-        f.apaga(pasta, a)
+impl Lugar<Arquivo> {
+    pub fn le(&self, max: usize) -> Option<Vec<u8>> {
+        if self.item.pasta || self.item.tam > max { return None; }
+        self.f.corrente(self.item.inicio, self.item.tam).filter(|b| b.len() == self.item.tam)
     }
-    tudo(&f, p.inicio, &a, 0)
+
+    pub fn troca(&self, caminho: &str, dados: &[u8]) -> Feito {
+        if self.item.pasta { return Err("Isso e uma pasta."); }
+        self.confere(para_mexer(caminho))?;
+        self.f.grava_arquivo(self.pasta, "", Some(&self.item), dados)
+    }
+
+    /// Se da para apagar, e quantas coisas vao junto
+    pub fn quantas_dentro(&self) -> Feito<usize> {
+        let mut n = 0;
+        if self.item.pasta { conta(&Volume::Fat(self.f), &self.item, 0, &mut n, &|a| if a.protegido { Err("Ha um arquivo protegido nessa pasta.") } else { Ok(()) })?; }
+        Ok(n)
+    }
+
+    /// Apaga so o que foi confirmado, ou o que acabou de ser copiado.
+    pub fn apaga(&self, caminho: &str, quantas: usize) -> Feito {
+        self.confere(para_mexer(caminho))?;
+        if self.quantas_dentro()? != quantas { return Err(MUDOU); }
+        fn tudo(f: &Fat, pasta: u32, a: &Arquivo, nivel: usize) -> Feito {
+            if nivel > NIVEIS_MAX { return Err("Ha pastas demais, uma dentro da outra."); }
+            if a.pasta { for d in f.pasta(a.inicio).ok_or("Nao consegui ler essa pasta.")? { tudo(f, a.inicio, &d, nivel + 1)?; } }
+            f.apaga(pasta, a)
+        }
+        tudo(&self.f, self.pasta, &self.item, 0)
+    }
 }
 
 /// Se a pasta `a`, de `f`, esta no caminho `resto`: por uma pasta dentro dela mesma nunca acabaria
@@ -542,22 +581,26 @@ fn dentro_dela(f: &Volume, a: &Arquivo, resto: &str) -> Feito {
 
 /// Muda o nome ou a pasta. Entre discos diferentes, copia e depois apaga.
 pub fn muda(de: &str, para: &str) -> Feito {
-    let (f, p, a) = para_mexer(de)?;
+    let origem = para_mexer(de)?;
+    let a = &origem.item;
     // Sem um disco dito no destino, fica no mesmo
-    let resto = onde(para).ok_or("Nao achei esse disco.")?.1;
-    do_boot(resto)?;
+    let (volumes, resto) = onde_gravar(para)?;
     let (pasta, nome) = separa(resto);
-    let destino = Volume::Fat(f);
-    let aqui = !comeca_no_disco(para) || para.split('/').next() == de.split('/').next();
-    if let (true, Some(q), Volume::Fat(f)) = (aqui, destino.acha(pasta).filter(|q| q.pasta), &destino) {
-        dentro_dela(&destino, &a, resto)?;
-        nao_repete(f, &q, nome, Some(&a).filter(|_| q.inicio == p.inicio))?;
-        return f.muda(p.inicio, &a, q.inicio, nome);
+    let v = Volume::Fat(origem.f);
+    let aqui = !comeca_no_disco(para) || volumes.iter().any(|v| matches!(v, Volume::Fat(f) if *f == origem.f));
+    if let Some(q) = v.acha(pasta).filter(|q| aqui && q.pasta) {
+        dentro_dela(&v, a, resto)?;
+        nao_repete(&origem.f, q.inicio, nome, Some(a).filter(|_| q.inicio == origem.pasta))?;
+        return origem.f.muda(origem.pasta, a, q.inicio, nome);
     }
     // Se algo nao puder ser apagado, melhor saber antes de copiar
-    quantas_dentro(de)?;
-    copia(de, para)?;
-    apaga(de)
+    let n = origem.quantas_dentro()?;
+    let copia = destino(volumes, resto)?;
+    copia_de(&v, a, &copia, resto)?;
+    // Durante a copia o timer so avisa. Veja o que saiu antes de apagar o original.
+    super::usb::cuida();
+    copia.confere(para_gravar(para))?;
+    origem.apaga(de, n)
 }
 
 const COPIA_MAX: usize = 128 << 20;
@@ -567,12 +610,15 @@ fn cabe(a: &Arquivo) -> Feito { if !a.pasta && a.tam > COPIA_MAX { Err("Ha um ar
 /// Copia um arquivo, ou uma pasta com tudo que houver dentro
 pub fn copia(de: &str, para: &str) -> Feito {
     let (v, a) = procura(de).ok_or("Nao achei esse arquivo.")?;
-    let (f, p, nome) = para_gravar(para)?;
-    nao_repete(&f, &p, &nome, None)?;
-    cabe(&a)?;
-    if a.pasta { conta(&v, &a, 0, &mut 0, &cabe)?; }
-    let mesmo = matches!(&v, Volume::Fat(o) if o.d.0 == f.d.0 && o.inicio == f.inicio);
-    if mesmo { dentro_dela(&v, &a, onde(para).ok_or("Nao achei esse disco.")?.1)?; }
+    let (volumes, resto) = onde_gravar(para)?;
+    copia_de(&v, &a, &destino(volumes, resto)?, resto)
+}
+
+fn copia_de(v: &Volume, a: &Arquivo, l: &Lugar<String>, resto: &str) -> Feito {
+    nao_repete(&l.f, l.pasta, &l.item, None)?;
+    cabe(a)?;
+    if a.pasta { conta(v, a, 0, &mut 0, &cabe)?; }
+    if matches!(v, Volume::Fat(o) if *o == l.f) { dentro_dela(v, a, resto)?; }
     fn tudo(v: &Volume, a: &Arquivo, f: &Fat, pasta: u32, nome: &str, nivel: usize) -> Feito {
         if nivel > NIVEIS_MAX { return Err("Ha pastas demais, uma dentro da outra."); }
         if !a.pasta {
@@ -585,5 +631,5 @@ pub fn copia(de: &str, para: &str) -> Feito {
         for d in v.pasta(a).ok_or("Nao consegui ler uma pasta.")? { tudo(v, &d, f, nova, &d.nome, nivel + 1)?; }
         Ok(())
     }
-    tudo(&v, &a, &f, p.inicio, &nome, 0)
+    tudo(v, a, &l.f, l.pasta, &l.item, 0)
 }

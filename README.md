@@ -31,6 +31,7 @@ Sistema operacional do Bruno, feito do zero em Rust (no_std, direto na UEFI).
 - v1.29 - `baixar`: pega arquivos da internet por HTTPS, com DNS, TLS 1.3 e certificados próprios, e grava no disco; e os programas podem guardar arquivos
 - v1.30 - um comando comprido, digitado ou mandado de uma vez, não perde mais letras; discos SATA com setores de 4096 bytes (ainda sem teste)
 - v1.31 - a placa Intel não para mais de receber em máquinas virtuais com rede cheia, a NE2000 baixa arquivos grandes sem perder pacotes, e o relógio e os programas não esperam uma rede cheia
+- v1.32 - apagar, escrever e mover conferem se o pendrive ainda é o mesmo, um número entre aspas é sempre um nome, e o Pyxel avisa se o pendrive não guardou de verdade
 
 A história, o estado de cada parte, as decisões e os próximos passos estão no [dossiê](docs/DOSSIE.md). O [`CLAUDE.md`](CLAUDE.md) é a memória que o Claude Code lê ao abrir o projeto.
 

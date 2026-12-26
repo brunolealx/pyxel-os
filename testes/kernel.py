@@ -128,6 +128,9 @@ APARELHOS = {
 # Criar, mudar e apagar, em cada tipo de FAT. Depois o computador de fora confere o disco: veja `confere_gravado`.
 GRAVA = {"FAT12": ["-F", "12", "-s", "4", 4], "FAT16": ["-F", "16", "-s", "4", 64], "FAT32": ["-F", "32", "-s", "1", 80], "do iniciador": None, "pendrive": ["-F", "32", "-s", "8", 300], "pendrive no USB 2": ["-F", "32", "-s", "8", 300], "pendrive no USB 1 da AMD": ["-F", "32", "-s", "8", 300], "pendrive no USB 1 da Intel": ["-F", "32", "-s", "8", 300]}
 MUITOS = 40
+DOIS_PENDRIVES = [("kernel", "pyxel> "), ("write pendrive/nota.txt lado A", "Guardado em"), ("write pendrive2/nota.txt lado B", "Guardado em"),
+                  ("open pendrive/nota.txt", r"\nlado A\r"), ("open pendrive2/nota.txt", r"\nlado B\r")]
+TIROU = (Monitor("device_del p1"), r"\[usb: saiu pendrive")
 
 
 def gravar(p):
@@ -423,6 +426,16 @@ CASOS = {
     # O computador some no meio de uma gravacao. Pode sobrar espaco perdido, e nunca um arquivo estragado.
     **{f"gravar e acabar a luz em {k}": ("none", [("kernel", "pyxel> ")], SAIU) for k in ("FAT12", "FAT32")},
     "gravar sem lugar": ("none", [("kernel", "pyxel> "), ("create nada.txt", "Nao ha onde gravar"), ("create folder nada", "Nao ha onde gravar"), ("delete EFI", "Nela eu nao mexo"), ("write curto.txt mais", "so leio|emprestada")], SAIU),
+    "tirar o pendrive ao apagar": ("none", DOIS_PENDRIVES + [("delete pendrive/nota.txt", r"sim ou nao\? "), TIROU, ("sim", "O disco ou o arquivo mudou"), ("open pendrive/nota.txt", r"\nlado B\r")], SAIU),
+    "tirar o pendrive ao escrever": ("none", DOIS_PENDRIVES + [("write pendrive/nota.txt", r"\n  \| $"), TIROU, ("mais uma", r"\n  \| $"), ("\r", "O disco ou o arquivo mudou"), ("open pendrive/nota.txt", r"\nlado B\r")], SAIU),
+    "numero entre aspas": ("none", [("kernel", "pyxel> "), ("create folder caixa", "Pasta criada"), ("open caixa", "Pasta vazia"), ("write 0.txt outro", "Guardado"), ('write "1" nome', "Guardado"),
+        ("list", r"\n +1 +\d+  0.txt\r\n +2 +\d+  1\r"), ('write "1" literal', "Guardado em /caixa/1"), ("write 1 numero", "Guardado em /caixa/0.txt"),
+        ('open "1"', r"\nnome\r\nliteral\r\npyxel"), ("open 1", r"\noutro\r\nnumero\r\npyxel"), ('copy "1" to copia.txt', "Copiado"), ("open copia.txt", r"\nnome\r\nliteral\r"),
+        ("rename '1' to novo.txt", "Agora esta em"), ("open novo.txt", r"\nnome\r\nliteral\r"), ('rename novo.txt to "1"', "Agora esta em"), ('delete "1"', r"Apagar o arquivo /caixa/1 para sempre"), ("sim", "Apagado"),
+        ('open "1"', "Nao achei"), ('write "1 coisa.txt" comeco', "Guardado"), ("list", r"\n +1 +\d+  0.txt\r"), ("write 1 coisa.txt fim", "Guardado em /caixa/1 coisa.txt"),
+        ('open "1 coisa.txt"', r"\ncomeco\r\nfim\r\npyxel"), ("open 0.txt", r"\noutro\r\nnumero\r\npyxel")], SAIU),
+    "falha ao sincronizar o pendrive": ("none", [("kernel", "pyxel> "), ("write origem.txt salvo", "Guardado em"), ("write pendrive/novo.txt teste", "O disco nao aceitou a gravacao"),
+        ("move origem.txt to pendrive", "O disco nao aceitou a gravacao"), ("open origem.txt", r"\nsalvo\r")], SAIU),
     **{f"exFAT em {k}": ("none", [("kernel", "pyxel> "), ("disks", r"\d  exFAT"), ("open pequeno.txt", r"\ncabe no registro\r"), ("open Users/Bruno/um documento comprido.txt", r"linha 2999 do livro\r\nfim do livr\?\r"),
         ("list muitos", r"\n +266 .*arquivo numero"), ("open muitos/arquivo numero 398.txt", r"\nsou o 398\r"), ("open muitos/arquivo numero 399.txt", "Nao achei"), ("info partido.txt", r"2457600 bytes(.*\n)*.*com 600 linhas"), ("info buracos.txt", "3145749 bytes"), ("disks", r"\n +(\d)  FAT16"), ("copy partido.txt to @:partido.txt", "Copiado"), ("copy buracos.txt to @:buracos.txt", "Copiado"), ("copy Users to @:Users", "Copiado"), ("move muitos to @:mudou", "so leio"), ("copy muitos to @:muitos", "Copiado"), ("delete pequeno.txt", "so leio"), ("prova memoria", "memoria certa|Pyxel parado")], SAIU + ["memoria certa"]) for k in ("pendrive", "NVMe", "pendrive de setor 4096")},
     "discos exFAT estragados": ("none", [("kernel", "pyxel> "), ("disks", r"(.*\n)*pyxel> $")] + [(c.format(n), r"\n(.*\n)*pyxel> $") for n in range(2, ESTRAGADOS + 2) for c in ("list {}:", "list {}:/muitos", "info {}:/partido.txt", "info {}:/Users/Bruno/um documento comprido.txt")]
@@ -983,6 +996,20 @@ def roda(nome):
                         ruim[sorte.randrange(a, b)] = sorte.choice([0, 1, 0x7F, 0x80, 0xFF, sorte.randrange(256)])
                 Path(t, f"ruim{n}.img").write_bytes(ruim)
                 extras += ["-drive", f"if=none,id=ruim{n},format=raw,file={t}/ruim{n}.img", "-device", f"virtio-blk-pci,drive=ruim{n}"]
+        if nome.startswith("tirar o pendrive ao "):
+            extras += XHCI
+            iniciador(t, f"{t}/p1.img")
+            shutil.copy(f"{t}/p1.img", f"{t}/p2.img")
+            for n in (1, 2):
+                extras += ["-drive", f"if=none,id=pen{n},format=raw,file={t}/p{n}.img", "-device", f"usb-storage,bus=x.0,port={n},drive=pen{n},id=p{n}"]
+        if nome in ("numero entre aspas", "falha ao sincronizar o pendrive"):
+            iniciador(t, f"{t}/fixo.img")
+            extras += ["-drive", f"if=none,id=fixo,format=raw,file={t}/fixo.img", "-device", "virtio-blk-pci,drive=fixo"]
+        if nome == "falha ao sincronizar o pendrive":
+            # A escrita passa. So a ordem de guardar de vez recebe erro, em todas as tentativas.
+            shutil.copy(f"{t}/fixo.img", f"{t}/pen.img")
+            Path(t, "falha.conf").write_text('[inject-error]\nevent = "none"\niotype = "flush"\nerrno = "5"\n')
+            extras += XHCI + ["-drive", f"if=none,id=pen,format=raw,cache=writeback,werror=report,file=blkdebug:{t}/falha.conf:{t}/pen.img", "-device", "usb-storage,bus=x.0,drive=pen"]
         gravado = None
         if re.search("gravar (.* )?em ", nome):
             tipo, gravado = GRAVA[nome.split("em ")[1]] if "do iniciador" not in nome else None, f"{t}/gravado.img"
@@ -1264,6 +1291,13 @@ def roda(nome):
         finally:
             q.kill()
             q.wait()
+        if nome.startswith("tirar o pendrive ao "):
+            for n, esperado in [(1, b"lado A\r\n"), (2, b"lado B\r\n")]:
+                if subprocess.run(["mtype", "-i", f"{t}/p{n}.img", "::/nota.txt"], capture_output=True).stdout != esperado:
+                    faltou.append(f"nota.txt do pendrive {n} sumiu ou mudou")
+        if nome == "falha ao sincronizar o pendrive":
+            if subprocess.run(["mtype", "-i", f"{t}/fixo.img", "::/origem.txt"], capture_output=True).stdout != b"salvo\r\n":
+                faltou.append("o original sumiu ou mudou")
         if copiado and not faltou:
             faz("fsck.vfat", "-n", copiado)
             certo = {"partido.txt": b"".join(f"pedaco {n} ".encode().ljust(4095, b".") + b"\n" for n in range(600)), "buracos.txt": b"comeco\n".ljust(3 << 20, b"\0") + b"fim depois do buraco\n",

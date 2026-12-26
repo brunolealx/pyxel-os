@@ -41,8 +41,8 @@ const REINICIA: u16 = 4;
 const COM_FORCA: u16 = 8;
 const TROCOU: u32 = 1 << 16;
 
-/// Um aparelho que guarda arquivos: os canais dele, e quantos discos ha dentro
-#[derive(Clone, Copy)]
+/// O numero e novo a cada ligacao, mesmo que a porta e a vaga sejam as mesmas.
+#[derive(Clone, Copy, PartialEq)]
 pub struct Guardador { numero: u32, pub controle: usize, pub vaga: u8, pub parte: u8, pub dentro: u8, pub fora: u8, pub partes: u8 }
 
 /// Quem entende o que um canal de avisos diz
