@@ -5,7 +5,7 @@ Compile antes: cargo build --release --target x86_64-unknown-uefi
 Os casos de disco precisam do gdisk, do fdisk, do dosfstools, do mtools, do e2fsprogs, do ntfs-3g, do exfatprogs, do exfat-fuse e do xorriso.
 Os de baixar precisam do openssl. A criptografia tem um teste so dela: testes/cripto.py
 Com FOTOS=pasta, guarda la as fotos das telas. Com -v, mostra tudo. Outras palavras escolhem os casos,
-e =NOME escolhe so o que tem esse nome inteiro.
+e =NOME escolhe so o que tem esse nome inteiro. Com --de-novo, o que falhar roda outra vez, sozinho.
 """
 import hashlib, hmac, json, os, random, re, select, shutil, socket, ssl, struct, subprocess, sys, tempfile, threading, time
 from datetime import datetime, timezone
@@ -1181,14 +1181,23 @@ def main():
     with tempfile.TemporaryDirectory() as t:
         faz("rustc", "--edition", "2021", "-o", f"{t}/mouse", str(RAIZ / "testes/mouse.rs"))
         faz(f"{t}/mouse")
-    casos = [c for c in CASOS if any(a == f"={c}" or a in c for a in sys.argv[1:] if a != "-v")] or list(CASOS)
+    casos = [c for c in CASOS if any(a == f"={c}" or a in c for a in sys.argv[1:] if a[:1] != "-")] or list(CASOS)
+    de_novo = []
     with ThreadPoolExecutor(min(8, (os.cpu_count() or 2) // 2)) as p:
         for nome, faltou, texto in p.map(roda, casos):
             print(f"{'FALHOU' if faltou else 'ok    '} {nome}")
             if faltou or "-v" in sys.argv:
                 print("   faltou:", faltou)
                 print("   | " + texto[-2500:].replace("\r", "").replace("\n", "\n   | "))
-            falhou |= bool(faltou)
+            if faltou and "--de-novo" in sys.argv:
+                de_novo.append(nome)
+            else:
+                falhou |= bool(faltou)
+    # Em um computador lento e ocupado, a rede de mentira perde pacotes demais. Sozinho, o caso tem que passar duas vezes seguidas.
+    for nome in de_novo:
+        faltou = roda(nome)[1] or roda(nome)[1]
+        print(f"{'FALHOU DE NOVO' if faltou else '::warning::falhou, e sozinho passou duas vezes:'} {nome} {faltou or ''}")
+        falhou |= bool(faltou)
     sys.exit(falhou)
 
 

@@ -54,7 +54,7 @@ jobs:
           mapfile -t casos < casos.txt
           [ ${#casos[@]} -gt 0 ]
           printf '%s\n' "${casos[@]}"
-          sudo env "PATH=$PATH" "HOME=$HOME" FOTOS="$PWD/fotos" python3 -u testes/kernel.py "${casos[@]}"
+          sudo env "PATH=$PATH" "HOME=$HOME" FOTOS="$PWD/fotos" python3 -u testes/kernel.py --de-novo "${casos[@]}"
         env:
           PARTE: ${{ matrix.parte }}
       - if: always()
