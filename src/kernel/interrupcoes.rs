@@ -18,7 +18,9 @@ const PIC2: u16 = 0xA0;
 const FIM: u8 = 0x20;
 const TIMER: u8 = 0;
 const TECLADO: u8 = 1;
+const SEGUNDO_PIC: u8 = 2;
 const SERIAL: u8 = 4;
+const MOUSE: u8 = 12;
 
 const CTRL_C: u8 = 3;
 const CTRL_Z: u8 = 26;
@@ -79,7 +81,7 @@ pub unsafe fn instala() -> bool {
         (PIC1 + 1, VETOR as u8), (PIC2 + 1, VETOR as u8 + 8),
         (PIC1 + 1, 4), (PIC2 + 1, 2),
         (PIC1 + 1, 1), (PIC2 + 1, 1),
-        (PIC1 + 1, !(1 << TIMER | 1 << TECLADO | 1 << SERIAL)), (PIC2 + 1, 0xFF),
+        (PIC1 + 1, !(1 << TIMER | 1 << TECLADO | 1 << SEGUNDO_PIC | 1 << SERIAL)), (PIC2 + 1, !(1 << (MOUSE - 8))),
     ] {
         manda(porta, v);
         manda(0x80, 0); // da tempo ao PIC
@@ -122,7 +124,7 @@ pub fn trata(vetor: u64) {
     }
     match irq {
         TIMER => { TIQUES.fetch_add(1, Relaxed); usb::tique(); tarefas::tique(); }
-        TECLADO => if let Some(l) = teclado::le() { poe(l); },
+        TECLADO | MOUSE => if let Some(l) = teclado::le() { poe(l); },
         SERIAL => while let Some(l) = serial::le() { poe(l); },
         _ => {}
     }

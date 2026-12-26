@@ -1,11 +1,11 @@
-// O que esta ligado no USB: acha os aparelhos, tambem atras de hubs, e liga teclados e pendrives.
-// So o terminal mexe na lista. A interrupcao do timer so recebe as teclas e avisa que algo mudou.
+// O que esta ligado no USB: acha os aparelhos, tambem atras de hubs, e liga teclados, mouses e pendrives.
+// So o terminal mexe na lista. A interrupcao do timer so recebe as teclas e o mouse e avisa que algo mudou.
 use alloc::{format, string::String, vec, vec::Vec};
 use core::ptr::addr_of_mut;
 use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 use super::xhci::{self, Canal, Erro, Hub, Lugar, LENTA, MUDOU, RAPIDA, SUPER};
-use super::{janela, pci::Placa, teclado, uhci};
+use super::{janela, mouse, pci::Placa, teclado, uhci};
 
 const NIVEIS: u8 = 5; // hubs em fila, o limite do USB
 const TENTATIVAS: usize = 3;
@@ -26,6 +26,8 @@ const ESCOLHE: u8 = 9;
 // Tipos de descricao
 const APARELHO: u8 = 1;
 const JEITO: u8 = 2;
+const DOS_RELATOS: u8 = 0x21;
+const RELATO: u8 = 0x22;
 const TEXTO: u8 = 3;
 const PARTE: u8 = 4;
 const CANAL: u8 = 5;
@@ -42,7 +44,17 @@ const TROCOU: u32 = 1 << 16;
 #[derive(Clone, Copy)]
 pub struct Guardador { numero: u32, pub controle: usize, pub vaga: u8, pub parte: u8, pub dentro: u8, pub fora: u8, pub partes: u8 }
 
-enum Papel { Teclado, Guardador(Guardador), Hub(u8), Outro, NaoResponde }
+/// Quem entende o que um canal de avisos diz
+pub enum Entrada { Teclado(teclado::Usb), Mouse(mouse::Usb) }
+
+impl Entrada {
+    pub fn chegou(&mut self, dados: &[u8]) { match self { Entrada::Teclado(t) => t.chegou(dados), Entrada::Mouse(m) => m.chegou(dados) } }
+    /// Ele saiu, ou parou: nada pode ficar apertado
+    pub fn solta_tudo(&mut self) { if let Entrada::Teclado(t) = self { t.chegou(&[0; 8]); } }
+    pub fn nome(&self) -> &'static str { if let Entrada::Teclado(_) = self { "teclado" } else { "mouse" } }
+}
+
+enum Papel { Entrada, Guardador(Guardador), Hub(u8), Outro, NaoResponde }
 
 struct Aparelho {
     lugar: Lugar,
@@ -74,7 +86,7 @@ pub fn mudou() -> bool { MUDOU.load(Relaxed) }
 
 /// Se ha um driver para esse controlador
 pub fn driver(p: &Placa) -> Option<&'static str> {
-    if p.e_xhci() { Some("USB 3") } else if p.e_usb(uhci::JEITO) { Some("USB 1, so teclados") } else { None }
+    if p.e_xhci() { Some("USB 3") } else if p.e_usb(uhci::JEITO) { Some("USB 1, so teclados e mouses") } else { None }
 }
 
 /// Liga os controladores e o que ja estiver neles
@@ -221,20 +233,40 @@ fn conhece(l: &Lugar, vaga: u8, velocidade: u8) -> Result<(Papel, String), Erro>
     descricao(l, vaga, JEITO, 0, 0, &mut cabeca)?;
     let mut tudo = vec![0; (u16::from_le_bytes([cabeca[2], cabeca[3]]) as usize).clamp(9, xhci::PEDIDO)];
     descricao(l, vaga, JEITO, 0, 0, &mut tudo)?;
-    let Some((oque, parte, canais)) = escolhe_parte(&tudo, d[4] == 9) else { return Ok((Papel::Outro, com_nome("aparelho que ainda nao sei usar,"))) };
+    let partes = escolhe_partes(&tudo, d[4] == 9);
+    let Some(&Parte { tipo: oque, parte, ref canais, .. }) = partes.first() else { return Ok((Papel::Outro, com_nome("aparelho que ainda nao sei usar,"))) };
     let liga = || xhci::pede(c, vaga, 0, ESCOLHE, cabeca[5] as u16, 0, &mut []);
     match oque {
-        Tipo::Teclado => {
-            xhci::configura(c, vaga, velocidade, &canais, None)?;
+        Tipo::Teclado | Tipo::Mouse => {
+            // Um receptor sem fio e um teclado e um mouse no mesmo aparelho
+            let todos: Vec<Canal> = partes.iter().map(|p| p.canais[0]).collect();
+            xhci::configura(c, vaga, velocidade, &todos, None)?;
             liga()?;
-            // O formato simples, que todo teclado sabe; e sem repetir a mesma lista a toa
-            let _ = xhci::pede(c, vaga, DA_PARTE, 0x0B, 0, parte as u16, &mut []);
-            let _ = xhci::pede(c, vaga, DA_PARTE, 0x0A, 0, parte as u16, &mut []);
-            xhci::escuta(c, vaga, Some(teclado::Usb::default()))?;
-            Ok((Papel::Teclado, com_nome("teclado")))
+            let mut nomes: Vec<&str> = Vec::new();
+            for p in &partes {
+                let pede = |tipo, qual, valor| xhci::pede(c, vaga, tipo, qual, valor, p.parte as u16, &mut []);
+                let e = if let Tipo::Teclado = p.tipo {
+                    // O formato simples, que todo teclado sabe
+                    let _ = pede(DA_PARTE, 0x0B, 0);
+                    Entrada::Teclado(teclado::Usb::default())
+                } else {
+                    let mut relato = vec![0; (p.relato as usize).min(xhci::PEDIDO)];
+                    let leu = !relato.is_empty() && xhci::pede(c, vaga, DO_APARELHO | 1, DESCREVE, (RELATO as u16) << 8, p.parte as u16, &mut relato).is_ok();
+                    let f = if leu { mouse::Formato::novo(&relato) } else { None };
+                    if p.simples { let _ = pede(DA_PARTE, 0x0B, f.is_some() as u16); }
+                    let Some(f) = f.or(p.simples.then_some(mouse::Formato::SIMPLES)) else { continue };
+                    Entrada::Mouse(mouse::Usb::novo(f))
+                };
+                // Sem repetir a mesma coisa a toa
+                let _ = pede(DA_PARTE, 0x0A, 0);
+                if !nomes.contains(&e.nome()) { nomes.push(e.nome()); }
+                xhci::escuta(c, vaga, p.canais[0].indice(), Some(e))?;
+            }
+            if nomes.is_empty() { return Ok((Papel::Outro, com_nome("aparelho que ainda nao sei usar,"))); }
+            Ok((Papel::Entrada, com_nome(&nomes.join(" e "))))
         }
         Tipo::Guardador => {
-            xhci::configura(c, vaga, velocidade, &canais, None)?;
+            xhci::configura(c, vaga, velocidade, canais, None)?;
             liga()?;
             let mut ultimo = [0];
             // Quem so tem um disco pode recusar a pergunta
@@ -254,30 +286,33 @@ fn conhece(l: &Lugar, vaga: u8, velocidade: u8) -> Result<(Papel, String), Erro>
             let mut h = [0; 7];
             xhci::pede(c, vaga, DO_HUB, DESCREVE, (if usb3 { HUB_3 } else { HUB } as u16) << 8, 0, &mut h)?;
             let portas = h[2].min(15);
-            xhci::configura(c, vaga, velocidade, &canais, Some(Hub { portas, tempo: if velocidade == RAPIDA { h[3] >> 5 & 3 } else { 0 } }))?;
+            xhci::configura(c, vaga, velocidade, canais, Some(Hub { portas, tempo: if velocidade == RAPIDA { h[3] >> 5 & 3 } else { 0 } }))?;
             liga()?;
             // O nivel em que ele esta, para achar a parte dele no caminho
             if usb3 { xhci::pede(c, vaga, DA_CLASSE, 12, l.nivel as u16, 0, &mut [])?; }
             for p in 1..=portas { xhci::pede(c, vaga, DA_PORTA, LIGA, COM_FORCA, p as u16, &mut [])?; }
             xhci::dorme(h[5] as u64 * 2 + 100);
-            xhci::escuta(c, vaga, None)?;
+            xhci::escuta(c, vaga, canais[0].indice(), None)?;
             Ok((Papel::Hub(portas), com_nome("hub")))
         }
     }
 }
 
-/// O numero da parte e o canal por onde um teclado conta as teclas
-pub fn teclado_em(tudo: &[u8]) -> Option<(u8, Canal)> {
-    escolhe_parte(tudo, false).filter(|p| matches!(p.0, Tipo::Teclado)).map(|p| (p.1, p.2[0]))
+/// As partes de um aparelho que sabem o formato simples: se e um teclado, o numero e o canal de avisos de cada uma
+pub fn entradas_em(tudo: &[u8]) -> Vec<(bool, u8, Canal)> {
+    escolhe_partes(tudo, false).iter().filter(|p| p.simples).map(|p| (matches!(p.tipo, Tipo::Teclado), p.parte, p.canais[0])).collect()
 }
 
 #[derive(Clone, Copy)]
-enum Tipo { Teclado, Guardador, Hub }
+enum Tipo { Teclado, Mouse, Guardador, Hub }
 
-/// A primeira parte do aparelho que o kernel sabe usar: o tipo, o numero dela e os canais
-fn escolhe_parte(tudo: &[u8], e_hub: bool) -> Option<(Tipo, u8, Vec<Canal>)> {
+/// Uma parte que o kernel sabe usar. `relato`: o tamanho da descricao do que ela manda.
+struct Parte { tipo: Tipo, parte: u8, canais: Vec<Canal>, simples: bool, relato: u16 }
+
+/// As partes do aparelho que o kernel sabe usar: so a primeira, ou todos os teclados e mouses
+fn escolhe_partes(tudo: &[u8], e_hub: bool) -> Vec<Parte> {
     // Cada parte, com os canais que vem depois dela
-    let mut partes: Vec<(Option<Tipo>, u8, Vec<Canal>)> = Vec::new();
+    let mut partes: Vec<(Option<Tipo>, Parte)> = Vec::new();
     let mut resto = tudo;
     while resto.len() >= 2 {
         let n = resto[0] as usize;
@@ -288,29 +323,34 @@ fn escolhe_parte(tudo: &[u8], e_hub: bool) -> Option<(Tipo, u8, Vec<Canal>)> {
             PARTE if n >= 9 => {
                 let tipo = match (d[3], d[5], d[6], d[7]) {
                     (0, 3, 1, 1) => Some(Tipo::Teclado),
+                    // Os que nao dizem o que sao podem ser um mouse: a descricao do relato conta
+                    (0, 3, 1, 2) | (0, 3, 0, _) => Some(Tipo::Mouse),
                     (0, 8, 6, 0x50) => Some(Tipo::Guardador),
                     (0, 9, ..) if e_hub => Some(Tipo::Hub),
                     _ => None,
                 };
-                partes.push((tipo, d[2], Vec::new()));
+                partes.push((tipo, Parte { tipo: Tipo::Hub, parte: d[2], canais: Vec::new(), simples: d[6] == 1, relato: 0 }));
             }
+            DOS_RELATOS if n >= 9 && d[6] == RELATO => if let Some(p) = partes.last_mut() { p.1.relato = u16::from_le_bytes([d[7], d[8]]); },
             CANAL if n >= 7 => if let Some(p) = partes.last_mut() {
                 let pacote = u16::from_le_bytes([d[4], d[5]]);
-                p.2.push(Canal { endereco: d[2], tipo: d[3] & 3, pacote: pacote & 0x7FF, intervalo: d[6], rajada: (pacote >> 11 & 3) as u8 });
+                p.1.canais.push(Canal { endereco: d[2], tipo: d[3] & 3, pacote: pacote & 0x7FF, intervalo: d[6], rajada: (pacote >> 11 & 3) as u8 });
             },
-            CANAL_3 if n >= 6 => if let Some(k) = partes.last_mut().and_then(|p| p.2.last_mut()) { k.rajada = d[2].min(15); },
+            CANAL_3 if n >= 6 => if let Some(k) = partes.last_mut().and_then(|p| p.1.canais.last_mut()) { k.rajada = d[2].min(15); },
             _ => {}
         }
     }
-    partes.into_iter().find_map(|(tipo, parte, canais)| {
-        let tipo = tipo?;
-        let acha = |t: u8, entra: bool| canais.iter().copied().find(|k| k.tipo == t && (k.endereco & 0x80 != 0) == entra && k.indice() > 1 && k.pacote > 0);
-        let usados = match tipo {
-            Tipo::Guardador => vec![acha(2, true)?, acha(2, false)?],
-            _ => vec![acha(3, true)?],
-        };
-        Some((tipo, parte, usados))
-    })
+    let mut boas: Vec<Parte> = Vec::new();
+    for (tipo, p) in partes {
+        let Some(tipo) = tipo else { continue };
+        let acha = |t: u8, entra: bool| p.canais.iter().copied().find(|k| k.tipo == t && (k.endereco & 0x80 != 0) == entra && k.indice() > 1 && k.pacote > 0);
+        let canais = match tipo { Tipo::Guardador => acha(2, true).zip(acha(2, false)).map(|(a, b)| vec![a, b]), _ => acha(3, true).map(|k| vec![k]) };
+        let Some(canais) = canais else { continue };
+        let entrada = |t: Tipo| matches!(t, Tipo::Teclado | Tipo::Mouse);
+        if let Some(b) = boas.first() { if !entrada(b.tipo) || !entrada(tipo) || boas.iter().any(|b| b.canais[0].indice() == canais[0].indice()) { continue; } }
+        boas.push(Parte { tipo, canais, ..p });
+    }
+    boas
 }
 
 fn porta_do_hub(c: usize, vaga: u8, porta: u8) -> Option<u32> {

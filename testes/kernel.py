@@ -5,7 +5,7 @@ Compile antes: cargo build --release --target x86_64-unknown-uefi
 Os casos de disco precisam do gdisk, do fdisk, do dosfstools, do mtools, do e2fsprogs, do ntfs-3g e do xorriso.
 Com FOTOS=pasta, guarda la as fotos das telas. Com -v, mostra tudo. Outras palavras escolhem os casos.
 """
-import hashlib, hmac, os, random, re, select, shutil, socket, struct, subprocess, sys, tempfile, threading, time
+import hashlib, hmac, json, os, random, re, select, shutil, socket, struct, subprocess, sys, tempfile, threading, time
 from datetime import datetime, timezone
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -46,6 +46,13 @@ class Monitor(str):
     """Um passo que e uma ordem para o QEMU, como ligar e desligar um aparelho."""
 
 
+class Mouse(tuple):
+    """Um passo do mouse: o que fazer ao chegar no ponto (x, y) da tela. `tela` leva direto, sem empurrar aos poucos."""
+
+
+MOUSES = {"PS2": [], "USB": ["-device", "usb-mouse,bus=x.0"], "de 1996": ["-device", "piix3-usb-uhci,id=x", "-device", "usb-mouse,bus=x.0"], "que diz o lugar": ["-device", "usb-tablet,bus=x.0"], "atras de um hub": ["-device", "usb-hub,bus=x.0,port=1", "-device", "usb-mouse,bus=x.0,port=1.2"]}
+
+
 XHCI = ["-device", "qemu-xhci,id=x"]
 PENDRIVE = ["-drive", "if=none,id=pen,format=raw,readonly=on,file={t}/pendrive.img"]
 NO_USB = ["-device", "usb-storage,bus=x.0,drive=pen,id=p"]
@@ -67,6 +74,7 @@ CONTROLADORES = {"novo": ["qemu-xhci,id=x", "usb-kbd,bus=x.0"], "da NEC": ["nec-
 # Os aparelhos a mais de cada caso
 APARELHOS = {
     **{f"teclado USB {k}": SEM_PS2 + [a for d in v for a in ("-device", d)] for k, v in CONTROLADORES.items()},
+    **{f"mouse {k}": (SEM_PS2 if v else []) + (XHCI if v and "uhci" not in v[1] else []) + v for k, v in MOUSES.items()},
     "teclado USB": SEM_PS2 + XHCI + TECLADO_USB,
     "teclado USB com tela": SEM_PS2 + XHCI + TECLADO_USB,
     "teclado USB para um programa": SEM_PS2 + XHCI + TECLADO_USB,
@@ -174,6 +182,10 @@ CASOS = {
     "terminal": ("none", [("kernel", "pyxel> "), ("eco abd\x7fc", r"\n  abc\r"), ("memoria", r"\d+ MB livres"), ("tempo", r"0h 00min \d\d,\d\ds"),
                           ("nada", "Nao conheco .nada."), ("prova memoria", "memoria certa|Pyxel parado"), ("prova memoria", "memoria certa|Pyxel parado"), ("eco fim", r"\n  fim")], SAIU),
     "teclado": ("none", [("kernel", "pyxel> "), (TECLADO, r"\n  Oi_7&/\?;\\5Ab\r")], SAIU),
+    # As linhas da tela depois de limpar: o nome do sistema, o comando, e um item da lista em cada uma
+    **{f"mouse {k}": ("std", [(None, "pyxel> "), ("limpar", "pyxel> $"), ("list", r"1 +pasta  EFI\r\n(.*\n)*pyxel> $"), (Mouse((60, 72 + 16 * 9 + 8, "clique")), r"^1\r\n(.*\n)*pyxel /EFI> $"), (Mouse((60, 72 + 16 * 9 + 8, "clique")), "$"), ("back", "pyxel> $"),
+        ("limpar", "pyxel> $"), ("list", r"pyxel> $"), (Mouse((1000, 72 + 16 * 9 + 8, "clique")), "$"), ("eco a", r"\n  a\r"), ("limpar", "pyxel> $"), ("help", r"pyxel> $"), (Mouse((60, 72 + 16 * 11 + 8, "clique")), r"^\w+ $"), ("\r", r"\r\n(.*\n)*pyxel> $"),
+        (Mouse((400, 400, "roda")), "$"), (Mouse((1270, 790, "")), "$"), ("eco fim", r"\n  fim\r")], SAIU) for k in MOUSES},
     "teclado com tela": ("std", [("kernel", "pyxel> "), (TECLADO, r"\n  Oi_7&/\?;\\5Ab\r")], SAIU),
     "tempo": ("none", [("kernel", "pyxel> "), ("prova tempo", "passaram 3 segundos", (2.8, 4)), ("tempo", r"0h 00min 0[3-9],")], SAIU),
     "reiniciar": ("none", [("kernel", "pyxel> "), ("reiniciar", "Reiniciando")], SAIU),
@@ -219,7 +231,7 @@ CASOS = {
     "dois controladores e aparelhos estranhos": ("none", [("kernel", "pyxel> "), ("placas", r"USB antigo(.*\n)*.*ainda nao sei usar, (.*\n)*  pendrive de 80 MB")] + LER_PENDRIVE + [(TECLADO, r"\n  Oi_7&/\?;\\5Ab\r")], SAIU),
     "SSD NVMe": ("std", [(None, "pyxel> "), ("placas", r"disco NVMe(.*\n)*  SSD NVMe de 80 MB")] + LER_SSD * 8 + [("prova memoria", "memoria certa|Pyxel parado")], SAIU + ["memoria certa"]),
     "SSD NVMe que le pouco por vez": ("none", [("kernel", "pyxel> ")] + LER_SSD, SAIU),
-    "SSD NVMe com pendrive": ("none", [("kernel", "pyxel> "), ("placas", r"  SSD NVMe de 80 MB, so para leitura\r\n  pendrive de 80 MB\r\npyxel")] + LER_SSD + LER_PENDRIVE, SAIU),
+    "SSD NVMe com pendrive": ("none", [("kernel", "pyxel> "), ("placas", r"  SSD NVMe de 80 MB\r\n  pendrive de 80 MB\r\npyxel")] + LER_SSD + LER_PENDRIVE, SAIU),
     "abre pelo SSD, sem mais nada": ("std", [(None, "pyxel> "), ("arquivos", "pasta  EFI"), ("mostra curto.txt", r"\nso isto\r"), ("rodar testa codigo7", "codigo 7"), ("reiniciar", "Reiniciando")], SAIU),
     "discos estragados": ("none", [("kernel", "pyxel> ")] + [(f"{c} ssd{n}/{a}", r"\n(.*\n)*pyxel> $") for n in range(1, ESTRAGOS + 1) for c, a in (("arquivos", ""), ("mostra", "um livro comprido.txt"), ("arquivos", "efi/boot"))]
                           + [("mostra curto.txt", r"\nso isto\r"), ("prova memoria", "memoria certa|Pyxel parado")], SAIU + ["memoria certa"]),
@@ -406,6 +418,17 @@ def disco_gpt(pasta, imagem):
     faz("mkfs.vfat", "-F", "32", "-n", "PYXEL", "--offset", "2048", imagem, str(70 << 10))
     faz("mcopy", "-s", "-i", f"{imagem}@@1M", *map(str, Path(pasta).iterdir()), "::/")
     return f"format=raw,file={imagem}"
+
+
+def qmp(t, eventos):
+    with socket.socket(socket.AF_UNIX) as m, m.makefile("rw") as f:
+        m.connect(f"{t}/qmp")
+        f.readline()
+        for o in ({"execute": "qmp_capabilities"}, {"execute": "input-send-event", "arguments": {"events": eventos}}):
+            f.write(json.dumps(o) + "\n")
+            f.flush()
+            if "error" in (r := f.readline()):
+                raise RuntimeError(r)
 
 
 def iniciador(t, imagem):
@@ -598,7 +621,7 @@ def roda(nome):
         ligou, abriu = time.monotonic(), 0
         q = subprocess.Popen(
             ["qemu-system-x86_64", "-accel", "kvm", "-accel", "tcg", "-m", "5G" if "4 GB" in nome else "512", *(["-vga", video] if "x" not in video else ["-vga", "none", "-device", "VGA,edid=on,xres={},yres={}".format(*video.split("x"))]), "-display", "none",
-             "-serial", "stdio", "-monitor", f"unix:{t}/monitor,server,nowait", "-no-reboot",
+             "-serial", "stdio", "-monitor", f"unix:{t}/monitor,server,nowait", "-qmp", f"unix:{t}/qmp,server,nowait", "-no-reboot",
              "-drive", f"if=pflash,format=raw,readonly=on,file={OVMF}/OVMF_CODE_4M.fd",
              "-drive", f"if=pflash,format=raw,file={t}/vars.fd",
              *(["-drive", "if=none,id=disco," + disco, "-device", *ligado] if ligado else []), *extras, *([] if tipo == "IDE" else ["-cpu", "max"]),
@@ -645,6 +668,35 @@ def roda(nome):
                             m.connect(f"{t}/monitor")
                             m.sendall(f"{comando}\n".encode())
                             time.sleep(0.2)
+                    elif isinstance(comando, Mouse):
+                        x, y, faz_la = comando
+                        with socket.socket(socket.AF_UNIX) as m:
+                            m.connect(f"{t}/monitor")
+
+                            def pede(o, pausa=0.03):
+                                m.sendall(f"{o}\n".encode())
+                                time.sleep(pausa)
+                            if "lugar" in nome:
+                                # O monitor nao sabe mandar a posicao: so o QMP
+                                qmp(t, [{"type": "abs", "data": {"axis": e, "value": -(-v * 32767 // (tam - 1))}} for e, v, tam in (("x", x, 1280), ("y", y, 800))])
+                            else:
+                                # Ate o canto, e dali ate o lugar
+                                for _ in range(14):
+                                    pede("mouse_move -100 -100")
+                                while x or y:
+                                    pede(f"mouse_move {min(x, 100)} {min(y, 100)}")
+                                    x, y = max(x - 100, 0), max(y - 100, 0)
+                            time.sleep(0.2)
+                            if os.environ.get("FOTOS"):
+                                pede(f"screendump {Path(os.environ['FOTOS']).resolve()}/{nome.replace(' ', '-')}-{comando[0]}-{faz_la}.ppm", 0.7)
+                            if faz_la == "clique":
+                                pede("mouse_button 1", 0.1)
+                                pede("mouse_button 0", 0.1)
+                            elif faz_la:
+                                for v in (1, 1, 1, -1):
+                                    pede(f"mouse_move 0 0 {v}", 0.1)
+                                if os.environ.get("FOTOS"):
+                                    pede(f"screendump {Path(os.environ['FOTOS']).resolve()}/{nome.replace(' ', '-')}-rolou.ppm", 0.7)
                     elif isinstance(comando, list):
                         with socket.socket(socket.AF_UNIX) as m:
                             m.connect(f"{t}/monitor")
@@ -739,6 +791,10 @@ def main():
     ambiente = {k: v for k, v in os.environ.items() if k != "CARGO_TARGET_DIR"}
     subprocess.run(["cargo", "build", "-q", "--release", "--locked", "--target", "x86_64-unknown-none"], cwd=RAIZ / "programas", env=ambiente, check=True)
     falhou = False
+    # O leitor de mouses roda tambem fora do kernel, para provar muitos formatos depressa
+    with tempfile.TemporaryDirectory() as t:
+        faz("rustc", "--edition", "2021", "-o", f"{t}/mouse", str(RAIZ / "testes/mouse.rs"))
+        faz(f"{t}/mouse")
     casos = [c for c in CASOS if any(a in c for a in sys.argv[1:] if a != "-v")] or list(CASOS)
     with ThreadPoolExecutor(min(8, (os.cpu_count() or 2) // 2)) as p:
         for nome, faltou, texto in p.map(roda, casos):

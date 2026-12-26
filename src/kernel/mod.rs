@@ -16,6 +16,7 @@ mod interrupcoes;
 pub mod janela;
 mod memoria;
 mod monte;
+mod mouse;
 mod nvme;
 mod paginas;
 mod pci;

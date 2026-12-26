@@ -17,6 +17,7 @@ Sistema operacional do Bruno, feito do zero em Rust (no_std, direto na UEFI).
 - v1.15 - revisão do kernel: funciona em computadores sem o timer antigo, e abre programas grandes
 - v1.16 - terminal que entende português e inglês, mais hardware, novo e antigo (rede, discos, CD, USB 1), e drivers de Linux, Windows e Mac reconhecidos
 - v1.17 - cria, muda, copia e apaga arquivos, e lê os discos do Windows (NTFS). Para guardar arquivos no QEMU, precisa do `Pyxel.exe` novo
+- v1.18 - mouse, PS/2 e USB
 
 Nasceu em 25/12/2026. Arquitetura: interface, serviços, kernel e drivers em Rust; Assembly só no baixo nível.
 
@@ -26,7 +27,7 @@ O kernel próprio fica em `src/kernel/` e é 100% Rust: nada de C, nem bibliotec
 
 - Em uma máquina virtual (QEMU, VirtualBox, VMware), ele assume sozinho quando sabe usar a tela e a placa de rede. Em um computador de verdade o Pyxel fica na UEFI, e o comando `kernel` passa para ele. Para ficar na UEFI na máquina virtual, segure `u` na abertura.
 - Aparelhos que ele conhece:
-  - teclados PS/2 e USB; ainda não o mouse
+  - teclados e mouses, PS/2 e USB. A rodinha rola o texto, um clique em um item de uma lista abre ele, e um clique em um comando da ajuda escreve o nome dele
   - USB pelo controlador xHCI (USB 3), com pendrives e hubs, que podem entrar e sair com o Pyxel ligado. Nos computadores de antes de 2010 (UHCI), só teclados que já estavam ligados na abertura, direto no computador.
   - rede virtio, Intel PRO/1000, Realtek 8139, NE2000 e AMD PCnet; ainda não o Wi-Fi
   - discos virtio, SATA (AHCI), NVMe e IDE, pendrives e leitores de CD, com FAT12, FAT16, FAT32, NTFS (o do Windows) e ISO 9660. exFAT, ext4, APFS e outros ele só reconhece pelo nome.

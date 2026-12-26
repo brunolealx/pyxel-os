@@ -7,7 +7,7 @@ use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 use pyxel_nucleo::{Area, Fonte, Glifo, Medidas, Tela, CLARO, FUNDO_JANELA};
 
-use super::relogio;
+use super::{mouse, relogio};
 use crate::fonte::{FONTE, PRIMEIRO, ULTIMO};
 use crate::tela::Quadro;
 
@@ -15,6 +15,12 @@ pub const VERDE: u32 = 0x4ADE80;
 pub const AMARELO: u32 = 0xFACC15;
 pub const CIANO: u32 = 0x67E8F9;
 pub const NORMAL: u32 = CLARO;
+
+// # = contorno, o = dentro
+const SETA: [&[u8; 11]; 16] = [
+    b"#          ", b"##         ", b"#o#        ", b"#oo#       ", b"#ooo#      ", b"#oooo#     ", b"#ooooo#    ", b"#oooooo#   ",
+    b"#ooooooo#  ", b"#oooooooo# ", b"#ooooo#####", b"#oo#oo#    ", b"#o# #oo#   ", b"##  #oo#   ", b"#    #oo#  ", b"      ##   ",
+];
 
 struct Spleen;
 impl Fonte for Spleen {
@@ -25,9 +31,9 @@ impl Fonte for Spleen {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-struct Celula { letra: char, cor: u32, cursor: bool }
+struct Celula { letra: char, cor: u32, cursor: bool, marca: u32 }
 const PASSADO: usize = 1000; // linhas
-const VAZIA: Celula = Celula { letra: ' ', cor: CLARO, cursor: false };
+const VAZIA: Celula = Celula { letra: ' ', cor: CLARO, cursor: false, marca: 0 };
 
 struct Janela {
     video: *mut u32, por_linha: usize, vermelho_primeiro: bool,
@@ -38,6 +44,8 @@ struct Janela {
     // As linhas que ja subiram, em uma volta que nunca cresce: escrever nao pode precisar de memoria
     passado: Vec<Celula>, subiram: usize, recuo: usize,
     piscando: bool, segundo: u64,
+    /// O que um clique no texto escrito agora quer dizer, e onde a seta do mouse foi desenhada
+    marca: u32, seta: Option<(usize, usize)>,
 }
 
 static mut JANELA: Option<Janela> = None;
@@ -71,12 +79,13 @@ pub unsafe fn abre(q: &Quadro) -> bool {
         quer: vec![VAZIA; m.colunas * m.linhas], mostra: vec![VAZIA; m.colunas * m.linhas],
         x: 0, y: 0, cor: NORMAL,
         passado: vec![VAZIA; m.colunas * PASSADO], subiram: 0, recuo: 0,
-        piscando: false, segundo: u64::MAX,
+        piscando: false, segundo: u64::MAX, marca: 0, seta: None,
     };
     j.tela().moldura(&Spleen, "Terminal");
     j.desenha_relogio();
     j.copia(Area { x: 0, y: 0, l: larg, a: alt });
     j.mostra_texto();
+    mouse::tela(larg, alt, m.escala);
     *addr_of_mut!(JANELA) = Some(j);
     true
 }
@@ -128,12 +137,41 @@ pub fn rola(para_cima: bool) {
     });
 }
 
+/// O mesmo, com a rodinha do mouse: poucas linhas por vez
+pub fn rola_pouco(para_cima: bool) {
+    const LINHAS: usize = 3;
+    usa(|j| {
+        j.recuo = if para_cima { (j.recuo + LINHAS).min(j.subiram.min(PASSADO)) } else { j.recuo.saturating_sub(LINHAS) };
+        j.mostra_texto();
+    });
+}
+
+pub fn aberta() -> bool { unsafe { (*addr_of_mut!(JANELA)).is_some() } }
+
+/// O texto que vier agora leva esta marca, que `em` devolve. Zero e nenhuma.
+pub fn marca(m: u32) { usa(|j| j.marca = m); }
+
+/// O que ha em um ponto da tela: a marca do texto, e quantas letras ele esta depois do cursor
+pub fn em(x: usize, y: usize) -> Option<(u32, isize)> {
+    let mut r = None;
+    usa(|j| {
+        let a = j.tela().area_celula(0, 0, false);
+        let (Some(x), Some(y)) = (x.checked_sub(a.x), y.checked_sub(a.y)) else { return };
+        let (coluna, linha) = (x / a.l, y / a.a);
+        if coluna >= j.m.colunas || linha >= j.m.linhas { return; }
+        let i = linha * j.m.colunas + coluna;
+        r = Some((j.mostra[i].marca, i as isize - ((j.y + j.recuo) * j.m.colunas + j.x) as isize));
+    });
+    r
+}
+
 /// Volta para o fim do texto
 pub fn no_fim() { usa(|j| if j.recuo != 0 { j.recuo = 0; j.mostra_texto(); }); }
 
 /// Chamada enquanto o kernel espera: move o relogio e o robozinho
 pub fn anima(ms: u64) {
     usa(|j| {
+        j.move_seta(mouse::onde());
         if ms / 1000 != j.segundo {
             j.segundo = ms / 1000;
             let area = j.desenha_relogio();
@@ -160,7 +198,7 @@ impl fmt::Write for Janela {
                 c => {
                     if self.x == self.m.colunas { self.x = 0; self.pula_linha(); }
                     let i = self.y * self.m.colunas + self.x;
-                    self.quer[i] = Celula { letra: c, cor: self.cor, cursor: false };
+                    self.quer[i] = Celula { letra: c, cor: self.cor, cursor: false, marca: self.marca };
                     self.x += 1;
                 }
             }
@@ -183,6 +221,31 @@ impl Janela {
                 unsafe { core::ptr::copy_nonoverlapping(de.as_ptr(), para, de.len()); }
             }
         }
+        // A seta fica por cima de tudo
+        if let Some((x, y)) = self.seta { if x < a.x + a.l && a.x < x + self.lado_da_seta().0 && y < a.y + a.a && a.y < y + self.lado_da_seta().1 { self.desenha_seta(x, y); } }
+    }
+
+    fn lado_da_seta(&self) -> (usize, usize) { (SETA[0].len() * self.m.escala, SETA.len() * self.m.escala) }
+
+    // Direto na memoria de video: em `pixels` ela nunca entra, e apagar e so copiar de novo
+    fn desenha_seta(&self, x: usize, y: usize) {
+        let (l, a) = self.lado_da_seta();
+        for py in y..(y + a).min(self.m.alt) {
+            for px in x..(x + l).min(self.m.larg) {
+                let cor: u32 = match SETA[(py - y) / self.m.escala][(px - x) / self.m.escala] { b'#' => 0, b'o' => 0xFF_FFFF, _ => continue };
+                unsafe { self.video.add(py * self.por_linha + px).write_volatile(cor); }
+            }
+        }
+    }
+
+    fn move_seta(&mut self, para: Option<(usize, usize)>) {
+        if para == self.seta { return; }
+        if let Some((x, y)) = self.seta.take() {
+            let (l, a) = self.lado_da_seta();
+            self.copia(Area { x, y, l: l.min(self.m.larg - x), a: a.min(self.m.alt - y) });
+        }
+        self.seta = para;
+        if let Some((x, y)) = para { self.desenha_seta(x, y); }
     }
 
     fn pula_linha(&mut self) {

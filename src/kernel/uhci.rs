@@ -1,5 +1,5 @@
-// Controlador UHCI: o primeiro USB, de 1996, e o dos teclados em quase todo computador Intel e VIA ate 2010.
-// So os teclados ligados direto no computador, e que ja estavam la na abertura.
+// Controlador UHCI: o primeiro USB, de 1996, e o dos teclados e mouses em quase todo computador Intel e VIA ate 2010.
+// So os ligados direto no computador, e que ja estavam la na abertura.
 use alloc::{vec, vec::Vec};
 use core::ptr::{addr_of_mut, copy_nonoverlapping};
 use core::sync::atomic::{fence, AtomicBool, Ordering::{Acquire, Release, SeqCst}};
@@ -7,14 +7,16 @@ use core::sync::atomic::{fence, AtomicBool, Ordering::{Acquire, Release, SeqCst}
 use super::pci::{self, Placa};
 use super::portas::{manda, manda16, manda32, pega16};
 use super::xhci::{dorme as espera, Canal};
-use super::{ate, memoria, teclado, usb, Registros};
+use super::usb::{self, Entrada};
+use super::{ate, memoria, mouse, teclado, Registros};
 use crate::diz;
 
 /// Como o PCI chama este tipo de controlador, e o do USB 2
 pub const JEITO: u8 = 0x00;
 const EHCI: u8 = 0x20;
 
-const RELATO: usize = 8; // modos, um vazio e ate 6 teclas
+const RELATO: usize = 16;
+const POR_PORTA: usize = 2; // um receptor sem fio e um teclado e um mouse
 static mut TECLADOS: Vec<Aparelho> = Vec::new();
 static PRONTOS: AtomicBool = AtomicBool::new(false);
 
@@ -29,7 +31,7 @@ pub fn instala() {
             let antes = todos.len();
             let certo = liga(p, &mut todos).is_some();
             diz!("[usb] controlador antigo {:04x}:{:04x} {}", p.marca, p.modelo, if certo { "ligado" } else { "nao respondeu" });
-            for _ in antes..todos.len() { diz!("  [usb: teclado]"); }
+            for a in &todos[antes..] { diz!("  [usb: {}]", a.teclas.nome()); }
         }
         *addr_of_mut!(TECLADOS) = todos;
     }
@@ -62,10 +64,11 @@ const VAI: u32 = 0xE1;
 
 type Pedaco = [u32; 8]; // so os 4 primeiros sao do controlador
 const PEDACOS: usize = 100;
+const FILAS: u32 = (PORTAS.len() * POR_PORTA) as u32;
 
 // Em dois quadros: a lista (um quadro inteiro), e depois uma fila para cada teclado, a de controle e os pedacos dela
 struct Uhci { p: u16, filas: u32 }
-struct Aparelho { pedaco: *mut Pedaco, fila: *mut u32, jeito: u32, ficha: u32, vez: u32, relato: u32, teclas: teclado::Usb }
+struct Aparelho { pedaco: *mut Pedaco, fila: *mut u32, jeito: u32, ficha: u32, vez: u32, relato: u32, teclas: Entrada }
 
 /// O EHCI cuida so do USB rapido. Soltando as portas, os teclados voltam para o controlador ao lado dele.
 unsafe fn solta_ehci(p: &Placa) {
@@ -100,7 +103,7 @@ unsafe fn liga(placa: &Placa, teclados: &mut Vec<Aparelho>) -> Option<()> {
     (base as *mut u8).write_bytes(0, 0x3000);
     let filas = base + 0x1000;
     // Uma fila leva a outra, e a ultima e a de controle
-    for i in 0..3u32 { ((filas + i * 16) as *mut [u32; 2]).write_volatile([if i < 2 { filas + (i + 1) * 16 | E_FILA } else { FIM }, FIM]); }
+    for i in 0..=FILAS { ((filas + i * 16) as *mut [u32; 2]).write_volatile([if i < FILAS { filas + (i + 1) * 16 | E_FILA } else { FIM }, FIM]); }
     for i in 0..1024 { (base as *mut u32).add(i).write_volatile(filas | E_FILA); }
     fence(SeqCst);
     manda16(p + AVISOS, 0);
@@ -119,7 +122,9 @@ unsafe fn liga(placa: &Placa, teclados: &mut Vec<Aparelho>) -> Option<()> {
 }
 
 impl Uhci {
-    unsafe fn conhece(&self, i: usize) -> Option<Aparelho> {
+    unsafe fn conhece(&self, i: usize) -> Vec<Aparelho> { self.tenta(i).unwrap_or_default() }
+
+    unsafe fn tenta(&self, i: usize) -> Option<Vec<Aparelho>> {
         let porta = self.p + PORTAS[i];
         if pega16(porta) & LIGADO == 0 { return None; }
         manda16(porta, REINICIA);
@@ -130,7 +135,7 @@ impl Uhci {
         espera(20);
         if pega16(porta) & PRONTA == 0 { return None; }
         let lento = if pega16(porta) & LENTO != 0 { 1 << 26 } else { 0 };
-        let mut f = Falando { fila: self.filas + 32, pedacos: self.filas + 0x80, dados: self.filas + 0x1000, lento, endereco: 0, tam: 8 };
+        let mut f = Falando { fila: self.filas + FILAS * 16, pedacos: self.filas + 0x80, dados: self.filas + 0x1000, lento, endereco: 0, tam: 8 };
         let mut d = [0; 8];
         f.descreve(APARELHO, &mut d)?;
         if !matches!(d[7], 8 | 16 | 32 | 64) { return None; }
@@ -138,15 +143,18 @@ impl Uhci {
         f.controla([0, 5, endereco as u8, 0, 0, 0, 0, 0], &mut [])?;
         espera(5);
         (f.endereco, f.tam) = (endereco, d[7] as usize);
-        let a = f.apresenta()?;
-        // Um lugar fixo para o relato de cada teclado, longe do que a apresentacao usa
-        let relato = self.filas + 0x1F00 + i as u32 * 16;
-        let mut t = Aparelho {
-            pedaco: (self.filas + 0x1E00 + i as u32 * 32) as *mut Pedaco, fila: (self.filas + i as u32 * 16 + 4) as *mut u32,
-            jeito: lento | 3 << 27 | 1 << 29, ficha: (RELATO as u32).min(a.pacote as u32) - 1 << 21 | (a.endereco as u32 & 15) << 15 | endereco << 8 | VEM, vez: 0, relato, teclas: teclado::Usb::default(),
-        };
-        t.pergunta();
-        Some(t)
+        Some(f.apresenta()?.into_iter().enumerate().map(|(k, (e_teclado, a))| {
+            let qual = (i * POR_PORTA + k) as u32;
+            let mut t = Aparelho {
+                // Lugares fixos, longe do que a apresentacao usa
+                pedaco: (self.filas + 0x1E00 + qual * 32) as *mut Pedaco, fila: (self.filas + qual * 16 + 4) as *mut u32,
+                jeito: lento | 3 << 27 | 1 << 29, ficha: (RELATO as u32).min(a.pacote as u32) - 1 << 21 | (a.endereco as u32 & 15) << 15 | endereco << 8 | VEM,
+                vez: 0, relato: self.filas + 0x1F00 + qual * 16,
+                teclas: if e_teclado { Entrada::Teclado(teclado::Usb::default()) } else { Entrada::Mouse(mouse::Usb::novo(mouse::Formato::SIMPLES)) },
+            };
+            t.pergunta();
+            t
+        }).collect())
     }
 }
 
@@ -161,19 +169,23 @@ impl Falando {
         self.controla([0x80, DESCRICAO, 0, tipo, 0, 0, tam as u8, (tam >> 8) as u8], para)
     }
 
-    /// Se o aparelho for um teclado, deixa ele no jeito simples e diz por onde ele conta as teclas
-    unsafe fn apresenta(&mut self) -> Option<Canal> {
+    /// Deixa os teclados e mouses do aparelho no jeito simples, e diz por onde cada um fala
+    unsafe fn apresenta(&mut self) -> Option<Vec<(bool, Canal)>> {
         let mut inicio = [0; 9];
         self.descreve(CONFIGURACAO, &mut inicio)?;
         let tam = u16::from_le_bytes([inicio[2], inicio[3]]) as usize;
         let mut tudo = vec![0; tam.clamp(9, (PEDACOS - 2) * self.tam)];
         self.descreve(CONFIGURACAO, &mut tudo)?;
-        let (parte, canal) = usb::teclado_em(&tudo)?;
+        let mut partes = usb::entradas_em(&tudo);
+        partes.truncate(POR_PORTA);
+        if partes.is_empty() { return None; }
         self.controla([0, 9, inicio[5], 0, 0, 0, 0, 0], &mut [])?;
-        // O formato simples, que todo teclado sabe; e sem repetir a mesma lista a toa
-        let _ = self.controla([0x21, 0x0B, 0, 0, parte, 0, 0, 0], &mut []);
-        let _ = self.controla([0x21, 0x0A, 0, 0, parte, 0, 0, 0], &mut []);
-        Some(canal)
+        for (_, parte, _) in &partes {
+            // O formato simples, que todos sabem; e sem repetir a mesma coisa a toa
+            let _ = self.controla([0x21, 0x0B, 0, 0, *parte, 0, 0, 0], &mut []);
+            let _ = self.controla([0x21, 0x0A, 0, 0, *parte, 0, 0, 0], &mut []);
+        }
+        Some(partes.into_iter().map(|p| (p.0, p.2)).collect())
     }
 
     // Um pedido de 8 bytes; os dados vao ou vem, conforme o proprio pedido
@@ -233,7 +245,9 @@ pub fn atende() {
                 t.jeito = 0;
                 continue;
             }
-            t.teclas.chegou(&(t.relato as *const [u8; RELATO]).read_volatile());
+            // Quantos bytes vieram, menos um
+            let n = (estado as usize + 1 & 0x7FF).min(RELATO);
+            t.teclas.chegou(&(t.relato as *const [u8; RELATO]).read_volatile()[..n]);
             t.vez ^= 1;
             t.pergunta();
         }

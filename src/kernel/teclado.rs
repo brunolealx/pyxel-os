@@ -1,13 +1,16 @@
 // Teclados PS/2 (o dos notebooks quase sempre e) e USB, no padrao brasileiro ABNT2.
 // So letras ASCII, como a fonte da tela: acentos saem soltos, e o c cedilha nao sai.
+use core::ptr::addr_of_mut;
 use core::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering::Relaxed};
 
 use super::interrupcoes::{agora, poe};
+use super::mouse::Ps2;
 use super::portas::{manda, pega};
 
 const DADO: u16 = 0x60;
 const ESTADO: u16 = 0x64;
 const CHEGOU: u8 = 1;
+const DO_MOUSE: u8 = 0x20;
 const OCUPADO: u8 = 2;
 
 const SHIFT_E: u8 = 1;
@@ -29,6 +32,10 @@ pub const FIM: u8 = 133;
 pub const APAGA: u8 = 134;
 pub const PAGINA_CIMA: u8 = 135;
 pub const PAGINA_BAIXO: u8 = 136;
+// O mouse usa a mesma fila
+pub const RODA_CIMA: u8 = 137;
+pub const RODA_BAIXO: u8 = 138;
+pub const CLIQUE: u8 = 139;
 
 // Posicao = codigo da tecla; zero = nada
 const NORMAL: &[u8; 0x3A] = b"\0\x1b1234567890-=\x08\tqwertyuiop'[\r\0asdfghjkl\0~'\0]zxcvbnm,.;\0*\0 ";
@@ -60,7 +67,7 @@ pub unsafe fn liga() {
     esvazia();
     ordem(ESTADO, 0x20);
     if !espera(CHEGOU, CHEGOU) { return; }
-    // Teclado: com interrupcao, relogio ligado e codigos traduzidos. Mouse: sem interrupcao.
+    // Teclado: com interrupcao, relogio ligado e codigos traduzidos. Mouse: por enquanto sem interrupcao.
     let jeito = pega(DADO) & !0x12 | 0x41;
     ordem(ESTADO, 0x60);
     ordem(DADO, jeito);
@@ -70,13 +77,48 @@ pub unsafe fn liga() {
         ordem(DADO, v);
         if espera(CHEGOU, CHEGOU) { pega(DADO); }
     }
+    // O teclado fica quieto enquanto se conversa com o mouse
+    ordem(ESTADO, 0xAD);
+    ordem(ESTADO, 0xA8);
+    esvazia();
+    let mouse = liga_mouse();
+    if let Some(m) = mouse { *addr_of_mut!(MOUSE) = Some(m); } else { ordem(ESTADO, 0xA7); }
+    ordem(ESTADO, 0x60);
+    ordem(DADO, if (*addr_of_mut!(MOUSE)).is_some() { jeito & !0x20 | 2 } else { jeito | 0x20 });
+    ordem(ESTADO, 0xAE);
     esvazia();
 }
 
-// Chamada na interrupcao
+static mut MOUSE: Option<Ps2> = None;
+
+unsafe fn ao_mouse(v: u8) -> Option<()> {
+    ordem(ESTADO, 0xD4);
+    ordem(DADO, v);
+    // 0xFA = entendi
+    (espera(CHEGOU, CHEGOU) && pega(DADO) == 0xFA).then_some(())
+}
+
+unsafe fn liga_mouse() -> Option<Ps2> {
+    ao_mouse(0xF6)?;
+    // Estas tres velocidades seguidas, combinadas pela Microsoft, acordam a rodinha
+    for v in [200, 100, 80] { ao_mouse(0xF3)?; ao_mouse(v)?; }
+    ao_mouse(0xF2)?;
+    let com_roda = espera(CHEGOU, CHEGOU) && pega(DADO) == 3;
+    ao_mouse(0xF3)?;
+    ao_mouse(100)?;
+    ao_mouse(0xF4)?;
+    Some(Ps2::novo(com_roda))
+}
+
+// Chamada nas interrupcoes do teclado e do mouse: os dois chegam pela mesma porta
 pub fn le() -> Option<u8> {
-    if unsafe { pega(ESTADO) } & CHEGOU == 0 { return None; }
+    let estado = unsafe { pega(ESTADO) };
+    if estado & CHEGOU == 0 { return None; }
     let codigo = unsafe { pega(DADO) };
+    if estado & DO_MOUSE != 0 {
+        if let Some(m) = unsafe { (*addr_of_mut!(MOUSE)).as_mut() } { m.chegou(codigo); }
+        return None;
+    }
     if codigo == 0xE0 { ESPECIAL.store(true, Relaxed); return None; }
     let especial = ESPECIAL.swap(false, Relaxed);
     evento(especial, codigo & 0x7F, codigo & 0x80 == 0)
