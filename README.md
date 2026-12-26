@@ -12,6 +12,7 @@ Sistema operacional do Bruno, feito do zero em Rust (no_std, direto na UEFI).
 - v1.10 - vários programas ao mesmo tempo: `rodar X &`, `abertos`, `frente` e `parar`
 - v1.11 - abre em menos da metade do tempo, com disco virtio (precisa do `Pyxel.exe` novo)
 - v1.12 - USB: teclado, pendrive e hubs, que podem entrar e sair com o Pyxel ligado
+- v1.13 - sem o planeta no fundo
 
 Nasceu em 25/12/2026. Arquitetura: interface, serviços, kernel e drivers em Rust; Assembly só no baixo nível.
 
