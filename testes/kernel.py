@@ -40,7 +40,7 @@ ANTIGOS = [("discos", r"Disco CD (IDE|SATA)(.*\n)*.*  CD\r"), ("discos", r"Disco
            ("open velho/antigo.txt", r"linha 2999 do livro\r"), ("open 2:", r"pyxel /2:> "), ("list", "pasta|antigo|cd"), ("back", "pyxel> ")]
 
 # Placas de rede diferentes da comum, pelo nome do caso
-PLACAS = {"sem placa conhecida": "tulip", "Intel de 2008": "e1000e", "Intel": "e1000", "Realtek": "rtl8139", "NE2000": "ne2k_pci", "AMD": "pcnet"}
+PLACAS = {"sem placa conhecida": "tulip", "Intel de 2008": "e1000e", "Intel PRO/100 da placa-mae": "i82801", "Intel PRO/100": "i82557b", "Intel de varias filas": "igb", "Intel": "e1000", "Realtek de 1 Gb": "rtl8139", "Realtek": "rtl8139", "NE2000": "ne2k_pci", "AMD": "pcnet"}
 
 class Monitor(str):
     """Um passo que e uma ordem para o QEMU, como ligar e desligar um aparelho."""
@@ -356,8 +356,8 @@ CASOS = {
     "placas": ("none", [("kernel", "pyxel> "), ("placas", r"disco virtio de \d+ MB")], SAIU + ["1af4:1000  rede", "1af4:1001  disco"]),
     "desligar": ("std", [(None, "pyxel> "), ("sair", "desligando")], SAIU),
     "sem placa conhecida": ("std", [(None, "")], []),
-    **{f"rede em {k}": ("std", [(None, "pyxel> "), ("rede", "Estamos na rede"), ("claude oi", r"Pronto\.\r"), ("claude", "voce> "), ("tudo bem?", r"Pronto\.\r"), ("sair", "pyxel> "), ("rede", "Estamos na rede")], SAIU)
-       for k in ("Intel", "Intel de 2008", "Realtek", "NE2000", "AMD")},
+    **{f"rede em {k}": ("std", [(None, "pyxel> ")] + ([("prova realtek", "driver das Realtek de 1 Gb"), ("prova memoria", "memoria certa")] if "1 Gb" in k else []) + [("rede", "Estamos na rede"), ("claude oi", r"Pronto\.\r"), ("claude", "voce> "), ("tudo bem?", r"Pronto\.\r"), ("sair", "pyxel> "), ("rede", "Estamos na rede")], SAIU)
+       for k in PLACAS if "sem placa" not in k},
     "comandos antigos": ("none", [("sobre", "Nasceu em"), ("eco abc", "  abc"), ("kernel xyz", "pilha ou panico"), ("sair", "desligando")], []),
 }
 # Os mesmos passos, em um computador que so tem USB 2
