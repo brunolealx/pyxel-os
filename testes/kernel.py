@@ -166,13 +166,25 @@ def confere_gravado(imagem):
     return erros
 
 
-def confere_inteiro(imagem):
-    """Nada estragado. Blocos perdidos e as copias da tabela diferentes sao o que uma queda de luz pode deixar."""
+def confere_inteiro(imagem, texto):
+    """Nada estragado. Blocos perdidos e as copias da tabela diferentes sao o que uma queda de luz pode deixar.
+
+    No meio de um `move` os dois nomes levam ao mesmo conteudo: o velho so sai depois que o novo esta no disco."""
     r = subprocess.run(["fsck.vfat", "-n", imagem], capture_output=True, text=True).stdout
     if os.environ.get("FSCK"):
         print(r)
     pode = r"fsck\.fat |Free cluster summary|FATs differ|\s*Reclaimed \d+ unused clusters? |Leaving filesystem|.*: \d+ files, |  Using first FAT|  Auto-setting|\s*$"
     ruim = [l for l in r.split("\n") if not re.match(pode, l)]
+    meio = re.search(r'> move "([^"\r\n]+)" to "([^"\r\n]+)"\s*$', texto)
+    if ruim and meio and len(par := {l.removesuffix(" and").strip() for l in ruim if l.startswith("/")}) == 2:
+        de, para = ("/" + n for n in meio.groups())
+        outro = next(iter(par - {de}))
+        # Se o destino era uma pasta, ele entrou nela com o nome que tinha
+        if de in par and outro.lower() in (para.lower(), f"{para}/{de.rsplit('/', 1)[1]}".lower()):
+            resto = r"/|  share clusters\.|  Truncating (second|file) to 0 bytes\.|  File size is \d+ bytes, cluster chain length is 0 bytes\."
+            a, b = (subprocess.run(["mtype", "-i", imagem, f"::{n}"], capture_output=True) for n in (de, outro))
+            if a.returncode == b.returncode == 0 and a.stdout and a.stdout == b.stdout:
+                ruim = [l for l in ruim if not re.match(resto, l)]
     return [f"fsck: {ruim[:20]}"] if ruim else []
 
 
@@ -1442,7 +1454,7 @@ def roda(nome):
             faltou += [f"{n} baixado com erro" for n, c in certo.items() if ha(n) != c]
             faltou += [f"sobrou {n}" for n in ("cortado", "nada.txt", "devagar") if ha(n)]
         if gravado and not faltou:
-            faltou += gemeo.confere(gravado, t) if gemeo else confere_inteiro(gravado) if "encher" in nome or "a luz" in nome else confere_gravado(gravado)
+            faltou += gemeo.confere(gravado, t) if gemeo else confere_inteiro(gravado, texto()) if "encher" in nome or "a luz" in nome else confere_gravado(gravado)
         return nome, faltou, texto()
 
 
