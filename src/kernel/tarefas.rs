@@ -1,6 +1,9 @@
 // Tarefas: a 0 e o terminal, e as outras sao programas. O processador e um so, e passa de uma para
 // outra quando a vez acaba ou quando ela espera algo. Dentro do kernel ninguem e interrompido por outra
 // tarefa: a troca so acontece em `cede`, e quem chama nao pode estar no meio de uma mudanca.
+//
+// Um programa do Linux pode ter varios fios (threads): cada fio e uma tarefa, e o `grupo` diz qual e a primeira
+// dele. O que e do programa inteiro, como a memoria e o nome, fica na primeira, que so solta a vaga no fim.
 use alloc::{boxed::Box, format, string::String, vec::Vec};
 use core::arch::{asm, global_asm};
 use core::mem::{size_of, take};
@@ -9,11 +12,13 @@ use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed};
 
 use super::paginas::{self, Espaco};
 use super::guardados::{self, Pedido};
+use super::falhas::Quadro;
 use super::{falhas, interrupcoes, janela, linux, usb};
 use crate::{diz, escreve};
 
 const TERMINAL: usize = 0;
-const MAX: usize = 16;
+const MAX: usize = 64;
+const PROGRAMAS_MAX: usize = 15;
 const VEZ: u64 = 5; // batidas do timer, que sao de 1 ms
 const LINHA_MAX: usize = 200; // de um programa que esta atras
 
@@ -35,6 +40,10 @@ pub enum Espera {
     Frente,
     /// O terminal mexer no disco por ela
     Disco,
+    /// Outro fio do programa acordar esta, ou chegar a hora
+    Fio(u64),
+    /// Mais nada: a primeira do grupo terminou antes dos outros fios
+    Nunca,
 }
 
 pub enum Fim { Saiu(u8), Parado, Errou }
@@ -53,6 +62,7 @@ impl Fpu {
 
 pub struct Tarefa {
     viva: bool,
+    grupo: usize,
     pub nome: String,
     espera: Espera,
     rsp: u64,
@@ -60,6 +70,7 @@ pub struct Tarefa {
     fpu: Fpu,
     pub monte_fim: u64,
     pub linux: Option<Box<linux::Estado>>,
+    pub fio: linux::Fio,
     pub cor: u32,
     /// Se ela tem uma pasta em `dados`
     pub guarda: bool,
@@ -74,8 +85,8 @@ pub struct Tarefa {
 impl Tarefa {
     const fn nova() -> Self {
         Tarefa {
-            viva: false, nome: String::new(), espera: Espera::Nada, rsp: 0, espaco: Espaco::VAZIO, fpu: Fpu::nova(),
-            monte_fim: 0, linux: None, cor: janela::NORMAL, guarda: false, linha: String::new(), pedido: None, resposta: None, numero: 0,
+            viva: false, grupo: 0, nome: String::new(), espera: Espera::Nada, rsp: 0, espaco: Espaco::VAZIO, fpu: Fpu::nova(),
+            monte_fim: 0, linux: None, fio: linux::Fio::NOVO, cor: janela::NORMAL, guarda: false, linha: String::new(), pedido: None, resposta: None, numero: 0,
         }
     }
 }
@@ -98,8 +109,13 @@ static NUMERO: AtomicU64 = AtomicU64::new(0);
 fn tarefa(i: usize) -> &'static mut Tarefa { unsafe { &mut *addr_of_mut!(TAREFAS[i]) } }
 pub fn todas() -> impl Iterator<Item = &'static mut Tarefa> { (1..MAX).map(tarefa).filter(|t| t.viva) }
 pub fn atual() -> &'static mut Tarefa { tarefa(ATUAL.load(Relaxed)) }
+fn grupo() -> usize { atual().grupo }
+/// O que e do programa inteiro, e nao so do fio que esta rodando
+pub fn programa() -> &'static mut Tarefa { tarefa(grupo()) }
+/// Os fios do programa que esta rodando, com o proprio
+pub fn fios() -> impl Iterator<Item = &'static mut Tarefa> { let g = grupo(); todas().filter(move |t| t.grupo == g && !matches!(t.espera, Espera::Nunca)) }
 pub fn no_terminal() -> bool { ATUAL.load(Relaxed) == TERMINAL }
-pub fn na_frente() -> bool { ATUAL.load(Relaxed) == FRENTE.load(Relaxed) }
+pub fn na_frente() -> bool { grupo() == FRENTE.load(Relaxed) }
 
 // `troca` guarda uma tarefa na pilha dela e retoma a outra. Uma nova comeca por `pyxel_comeca`, com a
 // pilha que `abre` montou.
@@ -160,15 +176,19 @@ pub fn cede(espera: Espera) {
 
 fn pronta(i: usize) -> bool {
     let t = tarefa(i);
-    let frente = FRENTE.load(Relaxed) == i;
+    let frente = FRENTE.load(Relaxed) == t.grupo;
     // Quem cuida do USB e do disco e o terminal, mesmo com um programa na frente
     let chamado = i == TERMINAL && (usb::mudou() || guardados::ha_pedido());
+    // Um sinal interrompe o que pode demorar para sempre
+    let sinal = || linux::sinais::chegou(tarefa(t.grupo).linux.as_deref(), &t.fio);
     t.viva && match t.espera {
         Espera::Nada => true,
-        Espera::Ate(fim) => interrupcoes::agora() >= fim,
-        Espera::Letra => chamado || frente && interrupcoes::tem_letra(),
+        Espera::Ate(fim) => interrupcoes::agora() >= fim || sinal(),
+        Espera::Letra => chamado || frente && interrupcoes::tem_letra() || sinal(),
         Espera::Frente => chamado || frente,
         Espera::Disco => t.resposta.is_some(),
+        Espera::Fio(fim) => t.fio.acordado || interrupcoes::agora() >= fim || sinal(),
+        Espera::Nunca => false,
     }
 }
 
@@ -197,10 +217,11 @@ unsafe fn muda(de: usize, para: usize) {
     let (a, b) = (tarefa(de), tarefa(para));
     asm!("fxsave64 [{}]", in(reg) &mut a.fpu, options(nostack));
     asm!("fxrstor64 [{}]", in(reg) &b.fpu, options(nostack));
-    a.espaco = paginas::troca_espaco(take(&mut b.espaco));
+    // Fios do mesmo programa dividem a memoria
+    if a.grupo != b.grupo { tarefa(a.grupo).espaco = paginas::troca_espaco(take(&mut tarefa(b.grupo).espaco)); }
     let topo = if para == TERMINAL { 0 } else { pilha(para) + size_of::<Pilha>() as u64 };
     falhas::pilha_das_interrupcoes().write_unaligned(topo);
-    linux::muda(topo, a.linux.as_deref_mut(), b.linux.as_deref());
+    linux::muda(topo, &mut a.fio, &b.fio);
     ATUAL.store(para, Relaxed);
     pyxel_troca(&mut a.rsp, b.rsp);
 }
@@ -210,6 +231,8 @@ fn atende_pedidos() {
     let i = FRENTE.load(Relaxed);
     if i == TERMINAL { return; }
     if parar {
+        // Um programa do Linux pode ter pedido para saber do Ctrl+C
+        if tarefa(i).linux.as_deref_mut().is_some_and(linux::sinais::interrompe) { return; }
         fecha(i, Fim::Parado);
     } else if para_tras {
         FRENTE.store(TERMINAL, Relaxed);
@@ -222,7 +245,8 @@ fn atende_pedidos() {
 }
 
 /// Um lugar para mais um programa
-pub fn vaga() -> Option<usize> { (1..MAX).find(|&i| !tarefa(i).viva) }
+pub fn vaga() -> Option<usize> { if abertas().count() < PROGRAMAS_MAX { livres().next() } else { None } }
+fn livres() -> impl DoubleEndedIterator<Item = usize> { (1..MAX).filter(|&i| !tarefa(i).viva) }
 
 /// O programa que esta montado na faixa dos programas vira a tarefa `i`.
 ///
@@ -235,18 +259,49 @@ pub unsafe fn abre(i: usize, nome: &str, inicio: u64, pilha_dele: u64, texto: u6
         0, 0, 0, 0, tam, texto, pyxel_comeca as *const () as u64,
         inicio, falhas::CODIGO_USUARIO as u64, 0x202, pilha_dele, falhas::DADOS_USUARIO as u64,
     ]);
-    *tarefa(i) = Tarefa { viva: true, nome: String::from(nome), rsp, espaco: paginas::troca_espaco(Espaco::VAZIO), monte_fim: monte, linux, guarda, numero: NUMERO.fetch_add(1, Relaxed) + 1, ..Tarefa::nova() };
+    *tarefa(i) = Tarefa { viva: true, grupo: i, nome: String::from(nome), rsp, espaco: paginas::troca_espaco(Espaco::VAZIO), monte_fim: monte, linux, guarda, numero: NUMERO.fetch_add(1, Relaxed) + 1, ..Tarefa::nova() };
+}
+
+/// Mais um fio para o programa que esta rodando. Ele comeca de onde o `quadro` diz, com as mesmas contas deste.
+pub fn abre_fio(quadro: Quadro, fio: linux::Fio) -> Option<&'static mut Tarefa> {
+    // Do fim: os numeros baixos sao os que a pessoa digita. E sobram vagas para os outros programas.
+    if livres().count() <= PROGRAMAS_MAX { return None; }
+    let i = livres().next_back()?;
+    let nome = programa().nome.clone();
+    let rsp = pilha(i) + (size_of::<Pilha>() - size_of::<Quadro>() - 7 * 8) as u64;
+    unsafe {
+        // O que `pyxel_troca` tira, e depois o caminho de volta de uma chamada
+        (rsp as *mut [u64; 7]).write([0, 0, 0, 0, 0, 0, falhas::pyxel_retoma as *const () as u64]);
+        ((rsp + 7 * 8) as *mut Quadro).write(quadro);
+    }
+    let t = tarefa(i);
+    *t = Tarefa { viva: true, grupo: grupo(), nome, rsp, fio, guarda: programa().guarda, numero: NUMERO.fetch_add(1, Relaxed) + 1, ..Tarefa::nova() };
+    // As contas so mudam quando um programa roda: ainda sao as deste
+    unsafe { asm!("fxsave64 [{}]", in(reg) &mut t.fpu, options(nostack)); }
+    Some(t)
+}
+
+/// So o fio que esta rodando termina. O ultimo leva o programa junto.
+pub fn fecha_fio(codigo: u8) -> ! {
+    if fios().count() == 1 { fecha_atual(Fim::Saiu(codigo)); }
+    let i = ATUAL.load(Relaxed);
+    let t = tarefa(i);
+    (t.pedido, t.resposta) = (None, None);
+    unsafe { asm!("cli", options(nomem, nostack)); }
+    if t.grupo == i { t.espera = Espera::Nunca; } else { t.nome = String::new(); t.viva = false; }
+    despacha();
+    unreachable!("um fio terminado voltou a rodar");
 }
 
 /// O programa que esta rodando termina
 pub fn fecha_atual(fim: Fim) -> ! {
-    fecha(ATUAL.load(Relaxed), fim);
+    fecha(grupo(), fim);
     unreachable!()
 }
 
 /// Termina um programa. Se for o que esta rodando, nao volta.
 pub fn fecha(i: usize, fim: Fim) {
-    let sou_eu = i == ATUAL.load(Relaxed);
+    let sou_eu = i == grupo();
     let t = tarefa(i);
     if !matches!(fim, Fim::Parado) { solta_linha(i); }
     unsafe {
@@ -258,10 +313,13 @@ pub fn fecha(i: usize, fim: Fim) {
             paginas::troca_espaco(meu);
         }
     }
-    t.viva = false;
+    for f in todas().filter(|f| f.grupo == i) {
+        f.viva = false;
+        (f.pedido, f.resposta) = (None, None);
+        if !core::ptr::eq(f, t) { f.nome = String::new(); }
+    }
     t.linux = None;
     t.linha = String::new();
-    (t.pedido, t.resposta) = (None, None);
     let nome = take(&mut t.nome);
     if FRENTE.load(Relaxed) == i {
         janela::cor(janela::AMARELO);
@@ -293,9 +351,9 @@ pub fn fecha(i: usize, fim: Fim) {
 /// O programa que esta rodando escreveu
 pub fn escreve(texto: &str) {
     if na_frente() { escreve!("{texto}"); return; }
-    let i = ATUAL.load(Relaxed);
+    let i = grupo();
     for c in texto.chars() {
-        let linha = &mut atual().linha;
+        let linha = &mut programa().linha;
         match c {
             '\n' => solta_linha(i),
             '\r' => linha.clear(),
@@ -316,14 +374,17 @@ fn solta_linha(i: usize) {
 }
 
 /// Espera uma letra para o programa que esta rodando
-pub fn letra() -> u8 {
+pub fn letra() -> u8 { letra_ou(|| false).unwrap() }
+/// A letra, ou nada se `desiste` disser que sim
+pub fn letra_ou(desiste: impl Fn() -> bool) -> Option<u8> {
     if !na_frente() {
-        let i = ATUAL.load(Relaxed);
+        let i = grupo();
         super::por_cima(janela::AMARELO, &format!("  [{i} {}] espera voce digitar. Use: frente {i}", atual().nome));
     }
     loop {
         // Entre a letra chegar e a vez deste programa, ele pode ter ido para tras
-        if na_frente() { if let Some(l) = interrupcoes::letra_pronta() { return l; } }
+        if na_frente() { if let Some(l) = interrupcoes::letra_pronta() { return Some(l); } }
+        if desiste() { return None; }
         cede(Espera::Letra);
     }
 }
@@ -345,7 +406,7 @@ pub fn leva_para_frente(i: usize) {
     }
 }
 
-pub fn aberto(i: usize) -> bool { (1..MAX).contains(&i) && tarefa(i).viva }
+pub fn aberto(i: usize) -> bool { (1..MAX).contains(&i) && tarefa(i).viva && tarefa(i).grupo == i }
 
 /// Numero, nome, quadros de memoria e o que esta fazendo
 pub fn abertas() -> impl Iterator<Item = (usize, &'static str, usize, &'static str)> {
