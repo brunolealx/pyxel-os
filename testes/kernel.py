@@ -54,6 +54,8 @@ MOUSES = {"PS2": [], "USB": ["-device", "usb-mouse,bus=x.0"], "de 1996": ["-devi
 
 
 XHCI = ["-device", "qemu-xhci,id=x"]
+USB2 = ["-device", "usb-ehci,id=x"]
+DE_2008 = ["-device", "ich9-usb-ehci1,id=x,multifunction=on,addr=0x9.0x7", "-device", "ich9-usb-uhci1,masterbus=x.0,firstport=0,multifunction=on,addr=0x9.0x0", "-device", "ich9-usb-uhci2,masterbus=x.0,firstport=2,multifunction=on,addr=0x9.0x1"]
 PENDRIVE = ["-drive", "if=none,id=pen,format=raw,readonly=on,file={t}/pendrive.img"]
 NO_USB = ["-device", "usb-storage,bus=x.0,drive=pen,id=p"]
 TECLADO_USB = ["-device", "usb-kbd,bus=x.0,id=k"]
@@ -80,6 +82,12 @@ APARELHOS = {
     "teclado USB para um programa": SEM_PS2 + XHCI + TECLADO_USB,
     "pendrive": XHCI + PENDRIVE + NO_USB,
     "pendrive no USB 2": ["-device", "nec-usb-xhci,id=x,p3=0"] + PENDRIVE + NO_USB,
+    # Um computador de 2008: so USB 2, e o USB 1 ao lado
+    "computador de 2008 com pendrive": SEM_PS2 + DE_2008 + PENDRIVE + ["-device", "usb-storage,bus=x.0,port=1,drive=pen", "-device", "usb-kbd,bus=x.0,port=2,usb_version=1", "-device", "usb-mouse,bus=x.0,port=3,usb_version=2"],
+    "computador de 2011 com pendrive": SEM_PS2 + USB2 + PENDRIVE + ["-device", "usb-storage,bus=x.0,drive=pen", "-device", "usb-kbd,bus=x.0"],
+    "abre pelo pendrive de 2011, sem mais nada": SEM_PS2 + USB2 + TECLADO_USB + ["-device", "usb-storage,bus=x.0,drive=boot,bootindex=0"],
+    "por e tirar no USB 2": SEM_PS2 + USB2,
+    "tirar no meio da leitura no USB 2": USB2 + LENTO + NO_USB + TECLADO_USB,
     "abre pelo pendrive, sem mais nada": SEM_PS2 + XHCI + TECLADO_USB + ["-device", "usb-storage,bus=x.0,drive=boot,bootindex=0"],
     "atras de hubs": SEM_PS2 + XHCI + ["-device", "usb-hub,bus=x.0,port=1,id=h1", "-device", "usb-hub,bus=x.0,port=1.3,id=h2", "-device", "usb-kbd,bus=x.0,port=1.3.2,id=k"] + PENDRIVE + ["-device", "usb-storage,bus=x.0,port=1.1,drive=pen,id=p"],
     "por e tirar": SEM_PS2 + XHCI,
@@ -92,12 +100,12 @@ APARELHOS = {
         "-device", "nvme,serial=1,id=n", "-device", "nvme-ns,bus=n,drive=grande,nsid=1,logical_block_size=4096,physical_block_size=4096", "-device", "nvme-ns,bus=n,drive=ssd,nsid=3"],
     "discos estragados": ["-device", "nvme,serial=1,id=n"] + [a for n in range(1, ESTRAGOS + 1) for a in ("-drive", f"if=none,id=ruim{n},format=raw,file={{t}}/ruim{n}.img", "-device", f"nvme-ns,bus=n,drive=ruim{n},nsid={n}")],
     "abre pelo SSD, sem mais nada": ["-device", "nvme,serial=1,drive=boot,bootindex=0"],
-    "dois controladores e aparelhos estranhos": XHCI + ["-device", "nec-usb-xhci,id=y", "-device", "usb-ehci", "-device", "usb-tablet,bus=x.0", "-device", "usb-kbd,bus=y.0"] + PENDRIVE
+    "dois controladores e aparelhos estranhos": XHCI + ["-device", "nec-usb-xhci,id=y", "-device", "usb-ehci", "-device", "pci-ohci", "-device", "usb-tablet,bus=x.0", "-device", "usb-kbd,bus=y.0"] + PENDRIVE
         + ["-device", "usb-bot,bus=y.0,id=b", "-device", "scsi-cd,bus=b.0,lun=0", "-device", "scsi-hd,bus=b.0,lun=1,drive=pen"],
 }
 
 # Criar, mudar e apagar, em cada tipo de FAT. Depois o computador de fora confere o disco: veja `confere_gravado`.
-GRAVA = {"FAT12": ["-F", "12", "-s", "4", 4], "FAT16": ["-F", "16", "-s", "4", 64], "FAT32": ["-F", "32", "-s", "1", 80], "do iniciador": None, "pendrive": ["-F", "32", "-s", "8", 300]}
+GRAVA = {"FAT12": ["-F", "12", "-s", "4", 4], "FAT16": ["-F", "16", "-s", "4", 64], "FAT32": ["-F", "32", "-s", "1", 80], "do iniciador": None, "pendrive": ["-F", "32", "-s", "8", 300], "pendrive no USB 2": ["-F", "32", "-s", "8", 300]}
 MUITOS = 40
 
 
@@ -267,7 +275,7 @@ CASOS = {
                           + [("mostra curto.txt", r"\nso isto\r"), ("prova memoria", "memoria certa|Pyxel parado")], SAIU + ["memoria certa"]),
     # Quatro vezes, porque a memoria do arquivo tem que voltar
     "programa enorme": ("none", [("kernel", "pyxel> "), ("memoria", r"\d+ MB livres")] + [("rodar enorme codigo7", "codigo 7")] * 4 + [("memoria", r"\d+ MB livres"), ("prova memoria", "memoria certa|Pyxel parado")], SAIU + ["memoria certa"]),
-    **{f"gravar em {k}": ("none", [("kernel", "pyxel> ")] + gravar("pendrive/" if k == "pendrive" else "") + [("create EFI/x.txt", "Nela eu nao mexo"), ("delete curto.txt", "so leio|protegido"), ("prova memoria", "memoria certa|Pyxel parado")], SAIU + ["memoria certa"]) for k in GRAVA},
+    **{f"gravar em {k}": ("none", [("kernel", "pyxel> ")] + gravar("pendrive/" if "pendrive" in k else "") + [("create EFI/x.txt", "Nela eu nao mexo"), ("delete curto.txt", "so leio|protegido"), ("prova memoria", "memoria certa|Pyxel parado")], SAIU + ["memoria certa"]) for k in GRAVA},
     "gravar sem lugar": ("none", [("kernel", "pyxel> "), ("create nada.txt", "Nao ha onde gravar"), ("create folder nada", "Nao ha onde gravar"), ("delete EFI", "Nela eu nao mexo"), ("write curto.txt mais", "so leio|emprestada")], SAIU),
     **{f"exFAT em {k}": ("none", [("kernel", "pyxel> "), ("disks", r"\d  exFAT"), ("open pequeno.txt", r"\ncabe no registro\r"), ("open Users/Bruno/um documento comprido.txt", r"linha 2999 do livro\r\nfim do livr\?\r"),
         ("list muitos", r"\n +266 .*arquivo numero"), ("open muitos/arquivo numero 398.txt", r"\nsou o 398\r"), ("open muitos/arquivo numero 399.txt", "Nao achei"), ("info partido.txt", r"2457600 bytes(.*\n)*.*com 600 linhas"), ("info buracos.txt", "3145749 bytes"), ("disks", r"\n +(\d)  FAT16"), ("copy partido.txt to @:partido.txt", "Copiado"), ("copy buracos.txt to @:buracos.txt", "Copiado"), ("copy Users to @:Users", "Copiado"), ("move muitos to @:mudou", "so leio"), ("copy muitos to @:muitos", "Copiado"), ("delete pequeno.txt", "so leio"), ("prova memoria", "memoria certa|Pyxel parado")], SAIU + ["memoria certa"]) for k in ("pendrive", "NVMe")},
@@ -337,6 +345,11 @@ CASOS = {
        for k in ("Intel", "Intel de 2008", "Realtek", "NE2000", "AMD")},
     "comandos antigos": ("none", [("sobre", "Nasceu em"), ("eco abc", "  abc"), ("kernel xyz", "pilha ou panico"), ("sair", "desligando")], []),
 }
+# Os mesmos passos, em um computador que so tem USB 2
+for antigo, igual in {"abre pelo pendrive de 2011, sem mais nada": "abre pelo pendrive, sem mais nada", "por e tirar no USB 2": "por e tirar", "tirar no meio da leitura no USB 2": "tirar no meio da leitura"}.items():
+    CASOS[antigo] = CASOS[igual]
+for antigo in ("2008", "2011"):
+    CASOS[f"computador de {antigo} com pendrive"] = ("std", [(None, "pyxel> "), ("placas", r"USB[^\n]*\[driver do Pyxel: USB 2\](.*\n)*.*no USB: pendrive .*USB 2(.*\n)*  pendrive de 80 MB")] + LER_PENDRIVE + [(TECLADO, r"\n  Oi_7&/\?;\\5Ab\r"), ("prova memoria", "memoria certa|Pyxel parado")], SAIU + ["memoria certa"])
 
 
 # --- leitura da tela: compara cada letra da foto com a fonte ---
@@ -602,7 +615,7 @@ def roda(nome):
                 faz("mkfs.vfat", *tipo[:-1], gravado)
             else:
                 iniciador(t, gravado)
-            extras += ["-drive", f"if=none,id=gravado,format=raw,file={gravado}", "-device"] + (["qemu-xhci,id=x", "-device", "usb-storage,bus=x.0,drive=gravado"] if "pendrive" in nome else ["virtio-blk-pci,drive=gravado"])
+            extras += ["-drive", f"if=none,id=gravado,format=raw,file={gravado}", "-device"] + ([("usb-ehci" if "USB 2" in nome else "qemu-xhci") + ",id=x", "-device", "usb-storage,bus=x.0,drive=gravado"] if "pendrive" in nome else ["virtio-blk-pci,drive=gravado"])
         copiado = f"{t}/copiado.img" if re.search("(Windows|exFAT) em", nome) else None
         if copiado:
             iniciador(t, copiado)
@@ -670,7 +683,7 @@ def roda(nome):
             disco, ligado = pendrive, []
             extras += ["-drive", f"if=none,id=boot,{pendrive}"]
         # O QEMU esquece um disco quando o aparelho dele sai: um para cada vez
-        if nome == "por e tirar":
+        if nome in ("por e tirar", "por e tirar no USB 2"):
             extras += [a for n in range(TROCAS + 1) for a in ("-drive", f"if=none,id=pen{n},readonly=on,{pendrive}")]
         shutil.copy(OVMF / "OVMF_VARS_4M.fd", f"{t}/vars.fd")
         ligou, abriu = time.monotonic(), 0
@@ -807,7 +820,7 @@ def roda(nome):
                     except subprocess.TimeoutExpired:
                         pass
                 livres = [int(n) for n in re.findall(r"\n  (\d+) MB livres", texto())]
-                if nome in ("por e tirar", "programa enorme") and max(livres, default=0) - min(livres, default=9) > 0:
+                if nome in ("por e tirar", "por e tirar no USB 2", "programa enorme") and max(livres, default=0) - min(livres, default=9) > 0:
                     faltou.append(f"memoria perdida: {livres} MB livres")
                 if aparelhos and "sem mais nada" not in nome and any(Path(f"{t}/{i}.img").read_bytes() != antes for i in ("pendrive", "ssd", "grande")):
                     faltou.append("o Pyxel escreveu em um disco")

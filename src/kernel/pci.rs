@@ -107,7 +107,7 @@ impl Placa {
             (4, _) => "som",
             (6, 0) => "processador",
             (6, _) => "ponte",
-            (0x0C, 3) => if self.e_xhci() || self.e_usb(super::uhci::JEITO) { "USB" } else { "USB antigo, que ainda nao sei usar" },
+            (0x0C, 3) => if self.e_xhci() || self.e_usb(super::ehci::JEITO) || self.e_usb(super::uhci::JEITO) { "USB" } else { "USB antigo, que ainda nao sei usar" },
             _ => "outra",
         }
     }

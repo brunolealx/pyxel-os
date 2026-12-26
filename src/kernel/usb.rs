@@ -4,8 +4,9 @@ use alloc::{format, string::String, vec, vec::Vec};
 use core::ptr::addr_of_mut;
 use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
-use super::xhci::{self, Canal, Erro, Hub, Lugar, LENTA, MUDOU, RAPIDA, SUPER};
+use super::controlador::{self, Canal, Erro, Hub, Lugar, LENTA, MUDOU, RAPIDA, SUPER};
 use super::{janela, mouse, pci::Placa, teclado, uhci};
+use super::ehci;
 
 const NIVEIS: u8 = 5; // hubs em fila, o limite do USB
 const TENTATIVAS: usize = 3;
@@ -77,7 +78,7 @@ fn aviso(texto: &str) { super::por_cima(janela::AMARELO, texto); }
 
 /// O timer bateu
 pub fn tique() {
-    xhci::atende();
+    controlador::atende();
     uhci::atende();
     teclado::repete();
 }
@@ -86,20 +87,21 @@ pub fn mudou() -> bool { MUDOU.load(Relaxed) }
 
 /// Se ha um driver para esse controlador
 pub fn driver(p: &Placa) -> Option<&'static str> {
-    if p.e_xhci() { Some("USB 3") } else if p.e_usb(uhci::JEITO) { Some("USB 1, so teclados e mouses") } else { None }
+    if p.e_xhci() { Some("USB 3") } else if p.e_usb(ehci::JEITO) { Some("USB 2") } else if p.e_usb(uhci::JEITO) { Some("USB 1, so teclados e mouses") } else { None }
 }
 
 /// Liga os controladores e o que ja estiver neles
 pub fn instala() {
-    uhci::instala();
     let mut algum = false;
-    for (p, certo) in xhci::instala() {
+    for (p, certo) in controlador::instala() {
         crate::diz!("[usb] controlador {:04x}:{:04x} {}", p.marca, p.modelo, if certo { "ligado" } else { "nao respondeu" });
         algum |= certo;
     }
+    // Depois do USB 2, que lhe entrega os aparelhos USB 1
+    uhci::instala();
     if !algum { return; }
     // Tempo de os aparelhos perceberem que ha alguem do outro lado
-    xhci::dorme(200);
+    controlador::dorme(200);
     MUDOU.store(true, Relaxed);
     cuida();
 }
@@ -108,7 +110,7 @@ pub fn instala() {
 pub fn cuida() {
     if !mudou() || CUIDANDO.swap(true, Relaxed) { return; }
     MUDOU.store(false, Relaxed);
-    let vivos = xhci::portas();
+    let vivos = controlador::portas();
     // Um controlador que parou leva junto o que estava nele
     while let Some(i) = aparelhos().iter().position(|a| !vivos.iter().any(|v| v.0 == a.lugar.controle)) {
         aviso(&format!("  [usb: {} parou, com o controlador]", aparelhos()[i].nome));
@@ -117,9 +119,9 @@ pub fn cuida() {
     }
     for (c, portas) in vivos {
         for p in 1..=portas {
-            let v = xhci::ve_porta(c, p);
+            let v = controlador::ve_porta(c, p);
             let lugar = Lugar { controle: c, raiz: p, rota: 0, nivel: 0, hub: 0, porta: p };
-            confere(lugar, v & xhci::LIGADO != 0, v & xhci::TROCOU != 0);
+            confere(lugar, v & controlador::LIGADO != 0, v & controlador::TROCOU != 0);
         }
     }
     // Um hub pode ter outro dentro: vai ate nao sobrar nenhum sem olhar
@@ -138,9 +140,9 @@ fn retoma_parados() {
     while i < aparelhos().len() {
         let a = &mut aparelhos()[i];
         i += 1;
-        if a.vaga == 0 || !xhci::parou(a.lugar.controle, a.vaga) { continue; }
+        if a.vaga == 0 || !controlador::parou(a.lugar.controle, a.vaga) { continue; }
         a.erros += 1;
-        if a.erros <= ERROS_MAX && xhci::retoma(a.lugar.controle, a.vaga).is_ok() { continue; }
+        if a.erros <= ERROS_MAX && controlador::retoma(a.lugar.controle, a.vaga).is_ok() { continue; }
         // Fica na lista sem vaga, para nao ser procurado de novo ate sair da porta
         let l = a.lugar;
         aviso(&format!("  [usb: {} parou de responder]", a.nome));
@@ -174,15 +176,15 @@ fn esquece(lugar: Lugar) {
     let a = aparelhos().swap_remove(i);
     if a.vaga == 0 { return; }
     while let Some(filho) = aparelhos().iter().map(|f| f.lugar).find(|f| f.controle == lugar.controle && f.hub == a.vaga) { esquece(filho); }
-    xhci::fecha(lugar.controle, a.vaga);
+    controlador::fecha(lugar.controle, a.vaga);
 }
 
 fn chegou(l: Lugar) -> Option<Aparelho> {
     // O encaixe leva um tempo para firmar
-    xhci::dorme(100);
+    controlador::dorme(100);
     for t in 0..TENTATIVAS {
         let (velocidade, tradutor) = if l.hub == 0 {
-            (xhci::acorda_porta(l.controle, l.raiz, t > 0), None)
+            (controlador::acorda_porta(l.controle, l.raiz, t > 0), None)
         } else {
             let pai = aparelhos().iter().find(|a| a.lugar.controle == l.controle && a.vaga == l.hub)?;
             let tradutor = if pai.velocidade == RAPIDA { Some((pai.vaga, l.porta)) } else { pai.tradutor };
@@ -190,17 +192,17 @@ fn chegou(l: Lugar) -> Option<Aparelho> {
         };
         let Some(velocidade) = velocidade else { continue };
         let tradutor = tradutor.filter(|_| velocidade < RAPIDA);
-        let Ok(vaga) = xhci::abre(&l, velocidade, tradutor) else { continue };
+        let Ok(vaga) = controlador::abre(&l, velocidade, tradutor) else { continue };
         match conhece(&l, vaga, velocidade) {
             Ok((papel, nome)) => return Some(Aparelho { lugar: l, velocidade, tradutor, vaga, nome, papel, erros: 0 }),
-            Err(_) => xhci::fecha(l.controle, vaga),
+            Err(_) => controlador::fecha(l.controle, vaga),
         }
     }
     None
 }
 
 fn descricao(l: &Lugar, vaga: u8, tipo: u8, qual: u8, lingua: u16, para: &mut [u8]) -> Result<(), Erro> {
-    xhci::pede(l.controle, vaga, DO_APARELHO, DESCREVE, (tipo as u16) << 8 | qual as u16, lingua, para)
+    controlador::pede(l.controle, vaga, DO_APARELHO, DESCREVE, (tipo as u16) << 8 | qual as u16, lingua, para)
 }
 
 // So letras que a tela tem. Quem escreve e o aparelho, entao pode vir qualquer coisa.
@@ -223,7 +225,7 @@ fn conhece(l: &Lugar, vaga: u8, velocidade: u8) -> Result<(Papel, String), Erro>
     descricao(l, vaga, APARELHO, 0, 0, &mut d[..8])?;
     if velocidade < RAPIDA && velocidade != LENTA && d[7] != 8 {
         if !matches!(d[7], 16 | 32 | 64) { return Err(Erro::Falhou); }
-        xhci::muda_pacote(c, vaga, d[7] as u16)?;
+        controlador::muda_pacote(c, vaga, d[7] as u16)?;
     }
     descricao(l, vaga, APARELHO, 0, 0, &mut d)?;
     let nome = texto(l, vaga, d[15]);
@@ -231,27 +233,27 @@ fn conhece(l: &Lugar, vaga: u8, velocidade: u8) -> Result<(Papel, String), Erro>
 
     let mut cabeca = [0; 9];
     descricao(l, vaga, JEITO, 0, 0, &mut cabeca)?;
-    let mut tudo = vec![0; (u16::from_le_bytes([cabeca[2], cabeca[3]]) as usize).clamp(9, xhci::PEDIDO)];
+    let mut tudo = vec![0; (u16::from_le_bytes([cabeca[2], cabeca[3]]) as usize).clamp(9, controlador::PEDIDO)];
     descricao(l, vaga, JEITO, 0, 0, &mut tudo)?;
     let partes = escolhe_partes(&tudo, d[4] == 9);
     let Some(&Parte { tipo: oque, parte, ref canais, .. }) = partes.first() else { return Ok((Papel::Outro, com_nome("aparelho que ainda nao sei usar,"))) };
-    let liga = || xhci::pede(c, vaga, 0, ESCOLHE, cabeca[5] as u16, 0, &mut []);
+    let liga = || controlador::pede(c, vaga, 0, ESCOLHE, cabeca[5] as u16, 0, &mut []);
     match oque {
         Tipo::Teclado | Tipo::Mouse => {
             // Um receptor sem fio e um teclado e um mouse no mesmo aparelho
             let todos: Vec<Canal> = partes.iter().map(|p| p.canais[0]).collect();
-            xhci::configura(c, vaga, velocidade, &todos, None)?;
+            controlador::configura(c, vaga, velocidade, &todos, None)?;
             liga()?;
             let mut nomes: Vec<&str> = Vec::new();
             for p in &partes {
-                let pede = |tipo, qual, valor| xhci::pede(c, vaga, tipo, qual, valor, p.parte as u16, &mut []);
+                let pede = |tipo, qual, valor| controlador::pede(c, vaga, tipo, qual, valor, p.parte as u16, &mut []);
                 let e = if let Tipo::Teclado = p.tipo {
                     // O formato simples, que todo teclado sabe
                     let _ = pede(DA_PARTE, 0x0B, 0);
                     Entrada::Teclado(teclado::Usb::default())
                 } else {
-                    let mut relato = vec![0; (p.relato as usize).min(xhci::PEDIDO)];
-                    let leu = !relato.is_empty() && xhci::pede(c, vaga, DO_APARELHO | 1, DESCREVE, (RELATO as u16) << 8, p.parte as u16, &mut relato).is_ok();
+                    let mut relato = vec![0; (p.relato as usize).min(controlador::PEDIDO)];
+                    let leu = !relato.is_empty() && controlador::pede(c, vaga, DO_APARELHO | 1, DESCREVE, (RELATO as u16) << 8, p.parte as u16, &mut relato).is_ok();
                     let f = if leu { mouse::Formato::novo(&relato) } else { None };
                     if p.simples { let _ = pede(DA_PARTE, 0x0B, f.is_some() as u16); }
                     let Some(f) = f.or(p.simples.then_some(mouse::Formato::SIMPLES)) else { continue };
@@ -260,17 +262,17 @@ fn conhece(l: &Lugar, vaga: u8, velocidade: u8) -> Result<(Papel, String), Erro>
                 // Sem repetir a mesma coisa a toa
                 let _ = pede(DA_PARTE, 0x0A, 0);
                 if !nomes.contains(&e.nome()) { nomes.push(e.nome()); }
-                xhci::escuta(c, vaga, p.canais[0].indice(), Some(e))?;
+                controlador::escuta(c, vaga, p.canais[0].indice(), Some(e))?;
             }
             if nomes.is_empty() { return Ok((Papel::Outro, com_nome("aparelho que ainda nao sei usar,"))); }
             Ok((Papel::Entrada, com_nome(&nomes.join(" e "))))
         }
         Tipo::Guardador => {
-            xhci::configura(c, vaga, velocidade, canais, None)?;
+            controlador::configura(c, vaga, velocidade, canais, None)?;
             liga()?;
             let mut ultimo = [0];
             // Quem so tem um disco pode recusar a pergunta
-            let partes = match xhci::pede(c, vaga, DO_APARELHO | DA_PARTE, 0xFE, 0, parte as u16, &mut ultimo) {
+            let partes = match controlador::pede(c, vaga, DO_APARELHO | DA_PARTE, 0xFE, 0, parte as u16, &mut ultimo) {
                 Ok(()) => ultimo[0].min(15) + 1,
                 Err(Erro::Sumiu) => return Err(Erro::Sumiu),
                 Err(_) => 1,
@@ -284,15 +286,15 @@ fn conhece(l: &Lugar, vaga: u8, velocidade: u8) -> Result<(Papel, String), Erro>
             // Primeiro o que ele e, porque o controlador tambem precisa saber
             let usb3 = velocidade >= SUPER;
             let mut h = [0; 7];
-            xhci::pede(c, vaga, DO_HUB, DESCREVE, (if usb3 { HUB_3 } else { HUB } as u16) << 8, 0, &mut h)?;
+            controlador::pede(c, vaga, DO_HUB, DESCREVE, (if usb3 { HUB_3 } else { HUB } as u16) << 8, 0, &mut h)?;
             let portas = h[2].min(15);
-            xhci::configura(c, vaga, velocidade, canais, Some(Hub { portas, tempo: if velocidade == RAPIDA { h[3] >> 5 & 3 } else { 0 } }))?;
+            controlador::configura(c, vaga, velocidade, canais, Some(Hub { portas, tempo: if velocidade == RAPIDA { h[3] >> 5 & 3 } else { 0 } }))?;
             liga()?;
             // O nivel em que ele esta, para achar a parte dele no caminho
-            if usb3 { xhci::pede(c, vaga, DA_CLASSE, 12, l.nivel as u16, 0, &mut [])?; }
-            for p in 1..=portas { xhci::pede(c, vaga, DA_PORTA, LIGA, COM_FORCA, p as u16, &mut [])?; }
-            xhci::dorme(h[5] as u64 * 2 + 100);
-            xhci::escuta(c, vaga, canais[0].indice(), None)?;
+            if usb3 { controlador::pede(c, vaga, DA_CLASSE, 12, l.nivel as u16, 0, &mut [])?; }
+            for p in 1..=portas { controlador::pede(c, vaga, DA_PORTA, LIGA, COM_FORCA, p as u16, &mut [])?; }
+            controlador::dorme(h[5] as u64 * 2 + 100);
+            controlador::escuta(c, vaga, canais[0].indice(), None)?;
             Ok((Papel::Hub(portas), com_nome("hub")))
         }
     }
@@ -355,12 +357,12 @@ fn escolhe_partes(tudo: &[u8], e_hub: bool) -> Vec<Parte> {
 
 fn porta_do_hub(c: usize, vaga: u8, porta: u8) -> Option<u32> {
     let mut v = [0; 4];
-    xhci::pede(c, vaga, DO_HUB | 3, COMO_ESTA, 0, porta as u16, &mut v).ok()?;
+    controlador::pede(c, vaga, DO_HUB | 3, COMO_ESTA, 0, porta as u16, &mut v).ok()?;
     let v = u32::from_le_bytes(v);
     // Apaga os avisos: cada um tem um numero, a partir de 16
     for i in (0..8).filter(|i| v >> (16 + i) & 1 != 0) {
         let qual = match i { 5 => 29, 6 => 25, 7 => 26, i => 16 + i };
-        let _ = xhci::pede(c, vaga, DA_PORTA, APAGA, qual, porta as u16, &mut []);
+        let _ = controlador::pede(c, vaga, DA_PORTA, APAGA, qual, porta as u16, &mut []);
     }
     Some(v)
 }
@@ -375,18 +377,18 @@ fn olha_hub(i: usize) {
     }
 }
 
-// O mesmo que `xhci::acorda_porta`, em uma porta de hub
+// O mesmo que `controlador::acorda_porta`, em uma porta de hub
 fn acorda_no_hub(l: &Lugar, usb3: bool, de_novo: bool) -> Option<u8> {
     let (c, hub, p) = (l.controle, l.hub, l.porta);
     let mut v = porta_do_hub(c, hub, p)?;
     if !usb3 || v & 2 == 0 || de_novo {
-        xhci::pede(c, hub, DA_PORTA, LIGA, REINICIA, p as u16, &mut []).ok()?;
+        controlador::pede(c, hub, DA_PORTA, LIGA, REINICIA, p as u16, &mut []).ok()?;
         for _ in 0..40 {
-            xhci::dorme(20);
+            controlador::dorme(20);
             v = porta_do_hub(c, hub, p)?;
             if v & 1 << REINICIA == 0 && v & 2 != 0 { break; }
         }
-        xhci::dorme(20);
+        controlador::dorme(20);
     }
     if v & 3 != 3 { return None; }
     Some(if usb3 { SUPER } else if v & 1 << 9 != 0 { LENTA } else if v & 1 << 10 != 0 { RAPIDA } else { 1 })
@@ -397,7 +399,7 @@ pub fn guardadores() -> Vec<Guardador> {
 }
 
 /// Se ele ainda esta ligado, e respondendo
-pub fn ainda_esta(g: &Guardador) -> bool { guardadores().iter().any(|o| o.numero == g.numero) && !xhci::parou(g.controle, g.vaga) }
+pub fn ainda_esta(g: &Guardador) -> bool { guardadores().iter().any(|o| o.numero == g.numero) && !controlador::parou(g.controle, g.vaga) }
 
 /// Nome e velocidade de tudo que esta ligado
 pub fn ligados() -> impl Iterator<Item = (&'static str, &'static str)> {
