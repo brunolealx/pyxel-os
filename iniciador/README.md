@@ -6,7 +6,8 @@ Os arquivos criados dentro do Pyxel ficam em `arquivos.img`, um disco de 64 MB q
 
 Se o [`Ponte.exe`](../ponte/) estiver na mesma pasta, ele também abre e fecha a ponte que liga o sistema ao Claude Code.
 
-Para compilar no Linux (precisa do `gcc-mingw-w64-x86-64`):
+O GitHub monta o `Pyxel.exe` a cada PR que mexe nele, e confere se ele abre: baixe em Actions, `iniciador`, no fim da página da execução. Montado no Linux, com o MinGW, ele já saiu caindo ao abrir.
 
-    rustup target add x86_64-pc-windows-gnu
-    cargo build --release --target x86_64-pc-windows-gnu
+Para compilar no Windows (precisa do Visual Studio Build Tools):
+
+    cargo build --release

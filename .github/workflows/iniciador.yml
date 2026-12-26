@@ -11,16 +11,26 @@ permissions:
 
 jobs:
   monta:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    # No Windows: montado no Linux, com o MinGW, ele caia ao abrir
+    runs-on: windows-latest
+    timeout-minutes: 15
+    env: { RUSTFLAGS: -C target-feature=+crt-static }
+    defaults: { run: { shell: pwsh, working-directory: iniciador } }
     steps:
       - uses: actions/checkout@v4
-      - run: |
-          sudo apt-get update -q >/dev/null
-          sudo apt-get install -yq gcc-mingw-w64-x86-64 >/dev/null
-          rustup target add x86_64-pc-windows-gnu
-          cargo build --release --target x86_64-pc-windows-gnu
-          sha256sum target/x86_64-pc-windows-gnu/release/*.exe
-        working-directory: iniciador
+      - run: cargo build --release --target x86_64-pc-windows-msvc
+      - name: Abre de verdade?
+        run: |
+          $pasta = New-Item -ItemType Directory "$env:RUNNER_TEMP/abre"
+          Copy-Item target/x86_64-pc-windows-msvc/release/pyxel.exe $pasta/Pyxel.exe
+          $p = Start-Process "$pasta/Pyxel.exe" -PassThru
+          # Sem o QEMU ele baixa o sistema e fica aberto, com o aviso de que falta instalar
+          for ($i = 0; $i -lt 60 -and -not $p.HasExited -and -not (Test-Path "$pasta/pendrive/EFI/BOOT/BOOTX64.EFI"); $i++) { Start-Sleep 1 }
+          Start-Sleep 3
+          Get-ChildItem $pasta | Format-Table Name, Length
+          if ($p.HasExited) { throw "o Pyxel.exe caiu, com o codigo $($p.ExitCode)" }
+          if (-not (Test-Path "$pasta/pendrive/EFI/BOOT/BOOTX64.EFI")) { throw "nao preparou o sistema" }
+          Stop-Process $p
+          "abriu e preparou o sistema"
       - uses: actions/upload-artifact@v4
-        with: { name: Pyxel.exe, path: iniciador/target/x86_64-pc-windows-gnu/release/*.exe, retention-days: 30, if-no-files-found: error }
+        with: { name: Pyxel.exe, path: iniciador/target/x86_64-pc-windows-msvc/release/pyxel.exe, retention-days: 30, if-no-files-found: error }
