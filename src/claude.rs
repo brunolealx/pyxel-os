@@ -13,7 +13,7 @@ const RECUO: usize = 2;
 struct Ponte { ip: [u8; 4], porta: u16, senha: [u8; 64] }
 
 #[derive(Default)]
-pub struct Conversa { rede: Option<Rede>, comecou: bool }
+pub struct Conversa { pub rede: Option<Rede>, comecou: bool }
 
 // ponte.txt: "ip:porta" na primeira linha, senha de 64 letras na segunda
 fn le_ponte(texto: &[u8]) -> Option<Ponte> {

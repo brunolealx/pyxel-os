@@ -1,13 +1,14 @@
 // Tarefas: a 0 e o terminal, e as outras sao programas. O processador e um so, e passa de uma para
 // outra quando a vez acaba ou quando ela espera algo. Dentro do kernel ninguem e interrompido por outra
 // tarefa: a troca so acontece em `cede`, e quem chama nao pode estar no meio de uma mudanca.
-use alloc::{format, string::String};
+use alloc::{format, string::String, vec::Vec};
 use core::arch::{asm, global_asm};
 use core::mem::{size_of, take};
 use core::ptr::{addr_of, addr_of_mut};
 use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed};
 
 use super::paginas::{self, Espaco};
+use super::guardados::{self, Pedido};
 use super::{falhas, interrupcoes, janela, usb};
 use crate::{diz, escreve};
 
@@ -32,6 +33,8 @@ pub enum Espera {
     Letra,
     /// Voltar a ser quem usa o teclado e a tela
     Frente,
+    /// O terminal mexer no disco por ela
+    Disco,
 }
 
 pub enum Fim { Saiu(u8), Parado, Errou }
@@ -50,7 +53,7 @@ impl Fpu {
 
 pub struct Tarefa {
     viva: bool,
-    nome: String,
+    pub nome: String,
     espera: Espera,
     rsp: u64,
     espaco: Espaco,
@@ -59,12 +62,17 @@ pub struct Tarefa {
     pub cor: u32,
     // O que ela escreveu atras e ainda nao virou uma linha inteira
     linha: String,
+    // O que ela quer do disco, e o que veio. Ficam aqui porque ela pode ser parada enquanto espera.
+    pub pedido: Option<Pedido>,
+    pub resposta: Option<Option<Vec<u8>>>,
+    // Nunca se repete, para uma resposta atrasada nao ir para outra na mesma vaga
+    pub numero: u64,
 }
 impl Tarefa {
     const fn nova() -> Self {
         Tarefa {
             viva: false, nome: String::new(), espera: Espera::Nada, rsp: 0, espaco: Espaco::VAZIO, fpu: Fpu::nova(),
-            monte_fim: 0, cor: janela::NORMAL, linha: String::new(),
+            monte_fim: 0, cor: janela::NORMAL, linha: String::new(), pedido: None, resposta: None, numero: 0,
         }
     }
 }
@@ -82,8 +90,10 @@ static VENCEU: AtomicBool = AtomicBool::new(false);
 static PARAR: AtomicBool = AtomicBool::new(false);
 static PARA_TRAS: AtomicBool = AtomicBool::new(false);
 static GASTO: AtomicU64 = AtomicU64::new(0);
+static NUMERO: AtomicU64 = AtomicU64::new(0);
 
 fn tarefa(i: usize) -> &'static mut Tarefa { unsafe { &mut *addr_of_mut!(TAREFAS[i]) } }
+pub fn todas() -> impl Iterator<Item = &'static mut Tarefa> { (1..MAX).map(tarefa).filter(|t| t.viva) }
 pub fn atual() -> &'static mut Tarefa { tarefa(ATUAL.load(Relaxed)) }
 pub fn no_terminal() -> bool { ATUAL.load(Relaxed) == TERMINAL }
 pub fn na_frente() -> bool { ATUAL.load(Relaxed) == FRENTE.load(Relaxed) }
@@ -148,13 +158,14 @@ pub fn cede(espera: Espera) {
 fn pronta(i: usize) -> bool {
     let t = tarefa(i);
     let frente = FRENTE.load(Relaxed) == i;
-    // Quem cuida do USB e o terminal, mesmo com um programa na frente
-    let chamado = i == TERMINAL && usb::mudou();
+    // Quem cuida do USB e do disco e o terminal, mesmo com um programa na frente
+    let chamado = i == TERMINAL && (usb::mudou() || guardados::ha_pedido());
     t.viva && match t.espera {
         Espera::Nada => true,
         Espera::Ate(fim) => interrupcoes::agora() >= fim,
         Espera::Letra => chamado || frente && interrupcoes::tem_letra(),
         Espera::Frente => chamado || frente,
+        Espera::Disco => t.resposta.is_some(),
     }
 }
 
@@ -219,7 +230,7 @@ pub unsafe fn abre(i: usize, nome: &str, inicio: u64, pilha_dele: u64, texto: u6
         0, 0, 0, 0, tam, texto, pyxel_comeca as *const () as u64,
         inicio, falhas::CODIGO_USUARIO as u64, 0x202, pilha_dele, falhas::DADOS_USUARIO as u64,
     ]);
-    *tarefa(i) = Tarefa { viva: true, nome: String::from(nome), rsp, espaco: paginas::troca_espaco(Espaco::VAZIO), monte_fim: monte, ..Tarefa::nova() };
+    *tarefa(i) = Tarefa { viva: true, nome: String::from(nome), rsp, espaco: paginas::troca_espaco(Espaco::VAZIO), monte_fim: monte, numero: NUMERO.fetch_add(1, Relaxed) + 1, ..Tarefa::nova() };
 }
 
 /// O programa que esta rodando termina
@@ -243,6 +254,7 @@ pub fn fecha(i: usize, fim: Fim) {
         }
     }
     t.viva = false;
+    (t.pedido, t.resposta) = (None, None);
     let nome = take(&mut t.nome);
     if FRENTE.load(Relaxed) == i {
         janela::cor(janela::AMARELO);
@@ -322,6 +334,7 @@ pub fn leva_para_frente(i: usize) {
     while !na_frente() {
         cede(Espera::Frente);
         usb::cuida();
+        guardados::atende();
     }
 }
 
@@ -331,7 +344,7 @@ pub fn aberto(i: usize) -> bool { (1..MAX).contains(&i) && tarefa(i).viva }
 pub fn abertas() -> impl Iterator<Item = (usize, &'static str, usize, &'static str)> {
     (1..MAX).filter(|&i| aberto(i)).map(|i| {
         let t = tarefa(i);
-        let faz = match t.espera { Espera::Ate(_) => "dormindo", Espera::Letra => "espera voce digitar", _ => "rodando" };
+        let faz = match t.espera { Espera::Ate(_) => "dormindo", Espera::Letra => "espera voce digitar", Espera::Disco => "usando o disco", _ => "rodando" };
         (i, t.nome.as_str(), t.espaco.quadros, faz)
     })
 }

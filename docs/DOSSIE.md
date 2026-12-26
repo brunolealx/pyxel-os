@@ -2,7 +2,7 @@
 
 A história, o estado e o rumo do projeto, para o Bruno e para qualquer Claude que comece sem ter visto as conversas. As regras de trabalho estão no [`CLAUDE.md`](../CLAUDE.md), e o que cada comando faz, no [`README.md`](../README.md).
 
-Retrato de 26/12/2026, com o Pyxel OS na v1.28 e o Pyxel Linux na 0.1.8. Se o `git log` mostrar versões mais novas, ele vale mais que este texto.
+Retrato de 26/12/2026, com o Pyxel OS na v1.30 e o Pyxel Linux na 0.1.8. Se o `git log` mostrar versões mais novas, ele vale mais que este texto.
 
 ## Em resumo
 
@@ -45,7 +45,7 @@ A lista de versões está no `README.md`, e o que cada uma mudou e testou, nos [
 
 - Usa um núcleo só do processador, e um programa não abre outro.
 - Não tem Wi-Fi.
-- Não abre partições ext4 ou APFS, nem BitLocker. Não lê SATA com setor de 4096 bytes, nem SSD atrás de Intel RST/VMD.
+- Não abre partições ext4 ou APFS, nem BitLocker. Não lê SSD atrás de Intel RST/VMD.
 - O QEMU não imita as Realtek de 1 Gb/s, as Intel de dentro dos computadores, hubs USB 2 e 3, nem controladores xHCI com contextos de 64 bytes. Essas partes seguem só a especificação.
 - Falta testar o x2APIC.
 
@@ -121,8 +121,8 @@ Existe um rascunho não testado, para abrir esse pendrive no QEMU do Windows, no
 
 O caminho até o Claude Code rodar no kernel próprio:
 
-1. **Rede:** feita no QEMU, com DHCP e TCP. DNS vem na v1.29.
-2. **Internet segura e arquivos dos programas:** em andamento, é a v1.29, no branch `claude/project-thread-d4d1kv`. Traz TLS 1.3, o comando `baixar`, e programas que guardam arquivos.
+1. **Rede:** feita no QEMU, com DHCP e TCP. DNS veio na v1.29.
+2. **Internet segura e arquivos dos programas:** feita no QEMU, na v1.29. Trouxe TLS 1.3, o comando `baixar`, e programas que guardam arquivos.
 3. **Imitar o Linux:** o kernel aceitar programas feitos para Linux, até rodar o Claude Code. É a parte maior e não começou. Antes dela, convém usar mais de um núcleo e deixar um programa abrir outro.
 4. **Pôr o kernel próprio no menu do pendrive**, ao lado do Pyxel Linux, quando o passo 3 funcionar.
 

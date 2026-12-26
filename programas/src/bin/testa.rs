@@ -3,7 +3,7 @@
 #![no_main]
 use core::arch::asm;
 use core::hint::black_box;
-use pyxel::{diz, dorme, escreve, letra, letra_pronta, memoria, tempo, termina};
+use pyxel::{apaga_arquivo, arquivos, diz, dorme, escreve, grava_arquivo, le_arquivo, letra, letra_pronta, memoria, tempo, termina};
 
 pyxel::programa!(principal);
 
@@ -77,10 +77,48 @@ fn mistura(n: u64) {
     diz!("  mistura {n} certa");
 }
 
+fn chama4(numero: u64, a: u64, b: u64, c: u64, d: u64) -> i64 {
+    let r;
+    unsafe { asm!("int 48", inlateout("rax") numero => r, in("rdi") a, in("rsi") b, in("rdx") c, in("rcx") d); }
+    r
+}
+
+fn com_arquivos() {
+    let grande = memoria(1_500_000).unwrap();
+    for (i, b) in grande.iter_mut().enumerate() { *b = (i * i >> 7) as u8; }
+    let volta = memoria(1_500_000).unwrap();
+    let mut b = [0; 64];
+    assert!(le_arquivo("nada.txt", &mut b).is_none() && !apaga_arquivo("nada.txt"));
+    assert!(grava_arquivo("um.txt", b"primeiro") && le_arquivo("um.txt", &mut b) == Some(8) && b[..9] == *b"primeiro\0");
+    assert!(grava_arquivo("um.txt", b"outro") && le_arquivo("um.txt", &mut b[..2]) == Some(5) && b[..4] == *b"ouim");
+    assert!(grava_arquivo("vazio", b"") && le_arquivo("vazio", &mut b) == Some(0));
+    assert!(grava_arquivo("grande.bin", grande) && le_arquivo("grande.bin", volta) == Some(grande.len()) && grande == volta);
+    let n = arquivos(&mut b).unwrap();
+    assert!(n == 23 && b[..n].split(|&c| c == b'\n').filter(|p| [&b"um.txt"[..], b"vazio", b"grande.bin"].contains(p)).count() == 3);
+    assert!(apaga_arquivo("vazio") && le_arquivo("vazio", &mut b).is_none());
+    // So a pasta dele, e so nomes simples
+    for ruim in ["", ".", "..", "../x", "/curto.txt", "a/b", "a\\b", "2:x", "a:b", "con", ".oculto", "a\nb", " a", "a."] {
+        assert!(!grava_arquivo(ruim, b"x") && le_arquivo(ruim, &mut b).is_none() && !apaga_arquivo(ruim), "aceitou {ruim:?}");
+    }
+    // O kernel nao pode ler nem escrever por nos onde nao podemos
+    let (nome, tam) = ("um.txt".as_ptr() as u64, 6);
+    let codigo = com_arquivos as fn() as u64;
+    for p in [0, 0x10_0000, codigo, nome, u64::MAX - 1, 1 << 63] {
+        assert!(chama4(8, nome, tam, p, 64) == -1, "escreveu em {p:#x}");
+        assert!(p == codigo || p == nome || chama4(9, nome, tam, p, 64) == -1 && chama4(8, p, 6, b.as_mut_ptr() as u64, 64) == -1, "leu de {p:#x}");
+    }
+    assert!(chama4(9, nome, tam, nome, 1 << 40) == -1 && chama4(8, nome, u64::MAX, 0, 0) == -1 && chama4(11, codigo, 64, 0, 0) == -1);
+    assert!(le_arquivo("um.txt", &mut b) == Some(5));
+    diz!("  arquivos certos");
+}
+
 fn principal(qual: &str) {
     if let Some(n) = qual.strip_prefix("mistura ") { return mistura(n.parse().unwrap()); }
     match qual {
         "certo" => certo(),
+        "arquivos" => com_arquivos(),
+        "sem disco" => { assert!(!grava_arquivo("a", b"a") && arquivos(&mut [0; 9]) == Some(0)); diz!("  sem disco"); }
+        "grava" => { diz!("  gravando"); loop { grava_arquivo("sempre.txt", &[b's'; 5000]); } }
         "kernel" => { le(0x10_0000); }
         "nulo" => { le(0); }
         "longe" => { le(1 << 63); }

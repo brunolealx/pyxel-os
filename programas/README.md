@@ -21,7 +21,7 @@ Cada um tem a própria memória, os próprios registradores e as próprias conta
 
 ## Chamadas
 
-`int 48`, com o número em `rax` e os valores em `rdi` e `rsi`. A resposta volta em `rax`.
+`int 48`, com o número em `rax` e os valores em `rdi`, `rsi`, `rdx` e `rcx`. A resposta volta em `rax`.
 
 | Número | Chamada | Resposta |
 |---|---|---|
@@ -33,6 +33,12 @@ Cada um tem a própria memória, os próprios registradores e as próprias conta
 | 5 | dorme, em milissegundos | 0 |
 | 6 | pede memória, em bytes | o endereço, zerada, ou -1 |
 | 7 | muda a cor do texto: 0 normal, 1 verde, 2 ciano, 3 amarelo | 0 |
+| 8 | lê um arquivo: endereço e tamanho do nome, e onde pôr e quanto cabe | o tamanho dele inteiro, ou -1 |
+| 9 | grava um arquivo, novo ou no lugar do que havia: o nome, e o conteúdo | 0, ou -1 |
+| 10 | apaga um arquivo: o nome | 0, ou -1 |
+| 11 | os nomes dos arquivos, um por linha: onde pôr e quanto cabe | o tamanho da lista inteira |
+
+Os arquivos ficam na pasta `dados/NOME DO PROGRAMA` do disco, e um programa só vê os dele. O nome é simples, sem pastas, com até 100 letras sem acento, números, espaços, `.`, `_` e `-`. Cada arquivo tem até 16 MB, e é lido e gravado inteiro. Só grava onde o próprio Pyxel grava: pendrives e discos virtio, com FAT.
 
 As teclas que não são letras chegam com estes números: setas 128 (cima), 129 (baixo), 130 (esquerda) e 131 (direita), Home 132, End 133, Delete 134, Page Up 135 e Page Down 136.
 

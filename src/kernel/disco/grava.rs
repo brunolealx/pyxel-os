@@ -17,7 +17,7 @@ const PASTA: u8 = 0x10;
 const NORMAL: u8 = 0x20;
 
 /// Se da para dar esse nome a um arquivo
-fn nome_serve(nome: &str) -> Feito {
+pub fn nome_serve(nome: &str) -> Feito {
     // Um nome com acentos nao se digita aqui, mas pode vir em uma pasta copiada
     if !(1..=200).contains(&nome.encode_utf16().count()) { return Err("O nome precisa ter de 1 a 200 letras."); }
     if nome.chars().any(|c| c.is_control() || "\\/:*?\"<>|".contains(c)) { return Err("O nome nao pode ter \\ / : * ? \" < > |"); }
