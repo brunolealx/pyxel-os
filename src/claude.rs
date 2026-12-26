@@ -1,8 +1,8 @@
 // Comando `claude`: manda a pergunta para a ponte (programa que roda num PC com
 // o Claude Code) e mostra a resposta conforme ela chega. Protocolo em ponte/README.md.
 use crate::tcp::{Conexao, Estado, Falha, Rede};
-use crate::{arquivo, cor, espera, igual, le_linha, le_tecla, print, print_num, print_str, sha, tela};
-use crate::{Handle, SystemTable, AMARELO, BRANCO, CIANO, ESC, LINHA_MAX, VERDE};
+use crate::{cor, espera, igual, le_arquivo, le_linha, le_tecla, print, print_num, print_str, sha, tamanho};
+use crate::{Sistema, AMARELO, BRANCO, CIANO, ESC, LINHA_MAX, VERDE};
 
 const ARQUIVO: &str = "\\EFI\\BOOT\\PONTE.TXT";
 const FIM: u8 = 0x04;
@@ -36,7 +36,7 @@ fn numero(s: &[u8]) -> Option<u32> {
     Some(s.iter().fold(0, |n, b| n * 10 + (b - b'0') as u32))
 }
 
-fn aviso(st: &SystemTable, texto: &str) {
+fn aviso(st: &Sistema, texto: &str) {
     cor(st, AMARELO);
     print_str(st, texto);
     cor(st, BRANCO);
@@ -47,12 +47,12 @@ fn aviso(st: &SystemTable, texto: &str) {
 struct Escritor { largura: usize, altura: usize, col: usize, linhas: usize, palavra: [u8; 160], n: usize, cor: usize }
 
 impl Escritor {
-    fn novo() -> Escritor {
-        let (colunas, linhas) = tela::tamanho();
+    fn novo(st: &Sistema) -> Escritor {
+        let (colunas, linhas) = tamanho(st);
         Escritor { largura: colunas - 1, altura: linhas - 2, col: 0, linhas: 0, palavra: [0; 160], n: 0, cor: CIANO }
     }
 
-    fn escreve(&mut self, st: &SystemTable, con: &mut Conexao, b: u8) -> bool {
+    fn escreve(&mut self, st: &Sistema, con: &mut Conexao, b: u8) -> bool {
         match b {
             b'\n' => { self.solta(st, con) && self.pula(st, con) }
             b' ' => {
@@ -72,13 +72,13 @@ impl Escritor {
         }
     }
 
-    fn recua(&mut self, st: &SystemTable) {
+    fn recua(&mut self, st: &Sistema) {
         for _ in 0..RECUO { print_str(st, " "); }
         self.col = RECUO;
     }
 
     // Mostra a palavra que estava juntando
-    fn solta(&mut self, st: &SystemTable, con: &mut Conexao) -> bool {
+    fn solta(&mut self, st: &Sistema, con: &mut Conexao) -> bool {
         if self.n == 0 { return true; }
         if self.col + self.n > self.largura && self.col > RECUO && !self.pula(st, con) { return false; }
         if self.col == 0 { self.recua(st); }
@@ -91,7 +91,7 @@ impl Escritor {
     }
 
     // Devolve false se a pessoa apertou Esc na pausa
-    fn pula(&mut self, st: &SystemTable, con: &mut Conexao) -> bool {
+    fn pula(&mut self, st: &Sistema, con: &mut Conexao) -> bool {
         print_str(st, "\r\n");
         self.col = 0;
         self.linhas += 1;
@@ -113,12 +113,12 @@ impl Escritor {
     }
 }
 
-fn apaga_linha(st: &SystemTable) {
+fn apaga_linha(st: &Sistema) {
     print_str(st, "\r                                                \r");
 }
 
 // Proximo byte da ponte; None se cancelou, caiu ou demorou demais
-fn proximo(st: &SystemTable, con: &mut Conexao, cancelou: &mut bool) -> Option<u8> {
+fn proximo(st: &Sistema, con: &mut Conexao, cancelou: &mut bool) -> Option<u8> {
     let mut ms = 0;
     loop {
         if let Some(b) = con.le(st) { return Some(b); }
@@ -137,9 +137,9 @@ fn hex(b: u8) -> [u8; 2] {
 }
 
 // Uma pergunta e a resposta inteira
-fn pergunta(st: &SystemTable, imagem: Handle, conversa: &mut Conversa, texto: &[u8]) {
+fn pergunta(st: &Sistema, conversa: &mut Conversa, texto: &[u8]) {
     let mut buf = [0u8; 256];
-    let ponte = match arquivo::le(st, imagem, ARQUIVO, &mut buf) {
+    let ponte = match le_arquivo(st, ARQUIVO, &mut buf) {
         None => {
             aviso(st, "  A ponte com o Claude nao esta aberta. Abra o Pyxel OS\r\n  pelo Pyxel.exe, com o Ponte.exe na mesma pasta.\r\n  Direto pelo pendrive, sem o Windows, ainda nao funciona.\r\n");
             return;
@@ -153,7 +153,7 @@ fn pergunta(st: &SystemTable, imagem: Handle, conversa: &mut Conversa, texto: &[
         cor(st, CIANO);
         print_str(st, "  Ligando a rede...\r\n");
         cor(st, BRANCO);
-        conversa.rede = crate::liga_rede(st, imagem, false);
+        conversa.rede = crate::liga_rede(st, false);
     }
     let rede = match conversa.rede { Some(r) => r, None => return };
 
@@ -188,7 +188,7 @@ fn pergunta(st: &SystemTable, imagem: Handle, conversa: &mut Conversa, texto: &[
 
 enum Fim { Certo, Erro, Cancelou, Caiu }
 
-fn conversa_ponte(st: &SystemTable, con: &mut Conexao, conversa: &Conversa, ponte: &Ponte, texto: &[u8]) -> Fim {
+fn conversa_ponte(st: &Sistema, con: &mut Conexao, conversa: &Conversa, ponte: &Ponte, texto: &[u8]) -> Fim {
     let mut cancelou = false;
     let parou = |cancelou: bool| if cancelou { Fim::Cancelou } else { Fim::Caiu };
 
@@ -209,7 +209,7 @@ fn conversa_ponte(st: &SystemTable, con: &mut Conexao, conversa: &Conversa, pont
     cab[71] = b'\n';
     if !con.manda(st, &cab) || !con.manda(st, texto) { return Fim::Caiu; }
 
-    let mut e = Escritor::novo();
+    let mut e = Escritor::novo(st);
     let mut primeiro = true;
     let mut fim = Fim::Certo;
     loop {
@@ -235,8 +235,8 @@ fn conversa_ponte(st: &SystemTable, con: &mut Conexao, conversa: &Conversa, pont
 }
 
 // `texto` vazio abre a conversa; com texto, faz uma pergunta so
-pub fn comando(st: &SystemTable, imagem: Handle, conversa: &mut Conversa, texto: &[u8]) {
-    if !texto.is_empty() { pergunta(st, imagem, conversa, texto); return; }
+pub fn comando(st: &Sistema, conversa: &mut Conversa, texto: &[u8]) {
+    if !texto.is_empty() { pergunta(st, conversa, texto); return; }
     cor(st, CIANO);
     print_str(st, "  Conversa com o Claude. Escreva e tecle Enter.\r\n");
     print_str(st, "  novo = comeca outra conversa, sair = volta\r\n\r\n");
@@ -252,7 +252,7 @@ pub fn comando(st: &SystemTable, imagem: Handle, conversa: &mut Conversa, texto:
             conversa.comecou = false;
             aviso(st, "  Conversa nova.\r\n");
         } else if !l.is_empty() {
-            pergunta(st, imagem, conversa, l);
+            pergunta(st, conversa, l);
         }
         print_str(st, "\r\n");
     }

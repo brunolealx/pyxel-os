@@ -1,10 +1,10 @@
-// TCP proprio do Pyxel OS: uma conexao por vez, em cima da placa (SNP).
-use core::ptr::{addr_of_mut, null_mut};
+// TCP proprio do Pyxel OS: uma conexao por vez, em cima da placa de rede.
+use core::ptr::addr_of_mut;
 
-use crate::{envia, espera, soma16, Snp, SystemTable};
+use crate::{envia, espera, recebe, soma16, Placa, Sistema};
 
 #[derive(Clone, Copy)]
-pub struct Rede { pub snp: *mut Snp, pub mac: [u8; 6], pub ip: [u8; 4], pub mascara: [u8; 4], pub gateway: [u8; 4] }
+pub struct Rede { pub placa: Placa, pub mac: [u8; 6], pub ip: [u8; 4], pub mascara: [u8; 4], pub gateway: [u8; 4] }
 
 const FIN: u8 = 0x01;
 const SYN: u8 = 0x02;
@@ -36,13 +36,7 @@ pub struct Conexao {
     pub estado: Estado,
 }
 
-fn recebe(snp: *mut Snp, buf: &mut [u8]) -> Option<usize> {
-    let mut tam = buf.len();
-    let r = unsafe { ((*snp).receive)(snp, null_mut(), &mut tam, buf.as_mut_ptr(), null_mut(), null_mut(), null_mut()) };
-    if r == 0 { Some(tam.min(buf.len())) } else { None }
-}
-
-fn manda_arp(st: &SystemTable, rede: &Rede, resposta: bool, mac: &[u8; 6], ip: &[u8]) {
+fn manda_arp(st: &Sistema, rede: &Rede, resposta: bool, mac: &[u8; 6], ip: &[u8]) {
     let mut p = [0u8; 60];
     if resposta { p[..6].copy_from_slice(mac); } else { p[..6].fill(0xFF); }
     p[6..12].copy_from_slice(&rede.mac);
@@ -52,11 +46,11 @@ fn manda_arp(st: &SystemTable, rede: &Rede, resposta: bool, mac: &[u8; 6], ip: &
     p[28..32].copy_from_slice(&rede.ip);
     if resposta { p[32..38].copy_from_slice(mac); }
     p[38..42].copy_from_slice(ip);
-    envia(unsafe { &*st.boot_services }, rede.snp, &p);
+    envia(st, rede.placa, &p);
 }
 
 // Pacote ARP: responde quem procura a gente e devolve quem mandou (mac, ip)
-fn trata_arp(st: &SystemTable, rede: &Rede, q: &[u8]) -> Option<([u8; 6], [u8; 4])> {
+fn trata_arp(st: &Sistema, rede: &Rede, q: &[u8]) -> Option<([u8; 6], [u8; 4])> {
     if q.len() < 42 || q[12..20] != [0x08, 0x06, 0, 1, 0x08, 0x00, 6, 4] { return None; }
     let mut mac = [0u8; 6];
     let mut ip = [0u8; 4];
@@ -66,13 +60,13 @@ fn trata_arp(st: &SystemTable, rede: &Rede, q: &[u8]) -> Option<([u8; 6], [u8; 4
     Some((mac, ip))
 }
 
-fn acha_mac(st: &SystemTable, rede: &Rede, ip: &[u8; 4]) -> Option<[u8; 6]> {
+fn acha_mac(st: &Sistema, rede: &Rede, ip: &[u8; 4]) -> Option<[u8; 6]> {
     let mut buf = [0u8; 1514];
     for _ in 0..4 {
         manda_arp(st, rede, false, &[0; 6], ip);
         let mut ms = 0;
         while ms < 1000 {
-            match recebe(rede.snp, &mut buf) {
+            match recebe(rede.placa, &mut buf) {
                 Some(n) => if let Some((mac, de)) = trata_arp(st, rede, &buf[..n]) { if de == *ip { return Some(mac); } },
                 None => { espera(st, 1); ms += 1; }
             }
@@ -93,10 +87,10 @@ fn soma_tcp(de: &[u8], para: &[u8], seg: &[u8]) -> u16 {
 }
 
 impl Conexao {
-    pub fn abre(st: &SystemTable, rede: &Rede, ip: [u8; 4], porta: u16) -> Result<Conexao, Falha> {
+    pub fn abre(st: &Sistema, rede: &Rede, ip: [u8; 4], porta: u16) -> Result<Conexao, Falha> {
         // joga fora o que chegou enquanto ninguem escutava
         let mut buf = [0u8; 1514];
-        for _ in 0..256 { if recebe(rede.snp, &mut buf).is_none() { break; } }
+        for _ in 0..256 { if recebe(rede.placa, &mut buf).is_none() { break; } }
         let perto = (0..4).all(|i| ip[i] & rede.mascara[i] == rede.ip[i] & rede.mascara[i]);
         let passo = if perto { ip } else { rede.gateway };
         let la_mac = acha_mac(st, rede, &passo).ok_or(Falha::SemMaquina)?;
@@ -127,7 +121,7 @@ impl Conexao {
 
     fn janela(&self) -> u16 { (GUARDA - self.guardados).min(8192) as u16 }
 
-    fn segmento(&self, st: &SystemTable, marcas: u8, dados: &[u8]) {
+    fn segmento(&self, st: &Sistema, marcas: u8, dados: &[u8]) {
         let mut p = [0u8; CABECALHOS + 4 + PEDACO];
         let opcao = if marcas & SYN != 0 { 4 } else { 0 };
         let fim = CABECALHOS + opcao + dados.len();
@@ -156,13 +150,13 @@ impl Conexao {
         let c = soma_tcp(&self.rede.ip, &self.la_ip, &p[34..fim]);
         p[50..52].copy_from_slice(&c.to_be_bytes());
         // Ethernet nao aceita quadro menor que 60 bytes
-        envia(unsafe { &*st.boot_services }, self.rede.snp, &p[..fim.max(60)]);
+        envia(st, self.rede.placa, &p[..fim.max(60)]);
     }
 
     // Trata um pacote da placa. Devolve false se nao havia nenhum.
-    pub fn escuta(&mut self, st: &SystemTable) -> bool {
+    pub fn escuta(&mut self, st: &Sistema) -> bool {
         let mut buf = [0u8; 1514];
-        let n = match recebe(self.rede.snp, &mut buf) { Some(n) => n, None => return false };
+        let n = match recebe(self.rede.placa, &mut buf) { Some(n) => n, None => return false };
         let q = &buf[..n];
         if trata_arp(st, &self.rede, q).is_some() { return true; }
         if n < CABECALHOS || q[12] != 0x08 || q[13] != 0 || q[14] >> 4 != 4 || q[23] != 6 { return true; }
@@ -181,7 +175,7 @@ impl Conexao {
         true
     }
 
-    fn trata(&mut self, st: &SystemTable, marcas: u8, seq: u32, ack: u32, dados: &[u8]) {
+    fn trata(&mut self, st: &Sistema, marcas: u8, seq: u32, ack: u32, dados: &[u8]) {
         if self.estado == Estado::Abrindo {
             if marcas & ACK == 0 || ack != self.seq { return; }
             if marcas & RST != 0 { self.estado = Estado::Caiu; return; }
@@ -220,7 +214,7 @@ impl Conexao {
         self.segmento(st, ACK, &[]);
     }
 
-    pub fn manda(&mut self, st: &SystemTable, dados: &[u8]) -> bool {
+    pub fn manda(&mut self, st: &Sistema, dados: &[u8]) -> bool {
         for pedaco in dados.chunks(PEDACO) {
             let inicio = self.seq;
             let fim = inicio.wrapping_add(pedaco.len() as u32);
@@ -242,7 +236,7 @@ impl Conexao {
         true
     }
 
-    pub fn le(&mut self, st: &SystemTable) -> Option<u8> {
+    pub fn le(&mut self, st: &Sistema) -> Option<u8> {
         if self.guardados == 0 { return None; }
         let cheia = self.janela() < 1460;
         let b = recebido()[self.inicio];
@@ -253,25 +247,11 @@ impl Conexao {
         Some(b)
     }
 
-    pub fn fecha(self, st: &SystemTable) {
+    pub fn fecha(self, st: &Sistema) {
         match self.estado {
             Estado::Terminou => self.segmento(st, FIN | ACK, &[]),
             Estado::Aberta => self.segmento(st, RST | ACK, &[]),
             _ => {}
         }
     }
-}
-
-// Desliga a placa do resto da UEFI: os drivers de rede dela tambem leem
-// pacotes e roubariam os nossos.
-pub fn reserva(st: &SystemTable, imagem: crate::Handle, placa: crate::Handle, guid: &crate::Guid) -> *mut Snp {
-    const EXCLUSIVO: u32 = 0x20;
-    const SO_PEGA: u32 = 0x02;
-    let bs = unsafe { &*st.boot_services };
-    let mut p = null_mut();
-    if (bs.open_protocol)(placa, guid, &mut p, imagem, null_mut(), EXCLUSIVO) != 0 || p.is_null() {
-        p = null_mut();
-        (bs.open_protocol)(placa, guid, &mut p, imagem, null_mut(), SO_PEGA);
-    }
-    p as *mut Snp
 }

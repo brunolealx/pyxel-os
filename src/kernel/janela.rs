@@ -13,6 +13,7 @@ use crate::tela::Quadro;
 
 pub const VERDE: u32 = 0x4ADE80;
 pub const AMARELO: u32 = 0xFACC15;
+pub const CIANO: u32 = 0x67E8F9;
 pub const NORMAL: u32 = CLARO;
 
 struct Spleen;
@@ -52,8 +53,7 @@ fn usa(f: impl FnOnce(&mut Janela)) {
 /// Com a memoria de video de `q` nas tabelas de pagina, e uma vez so.
 pub unsafe fn abre(q: &Quadro) -> bool {
     let (larg, alt, por_linha) = (q.largura as usize, q.altura as usize, q.por_linha as usize);
-    // 0 = vermelho primeiro, 1 = azul primeiro; os outros formatos sao raros
-    if q.formato > 1 || por_linha < larg || q.tamanho < por_linha * alt * 4 { return false; }
+    if !serve(q) { return false; }
     let Some(m) = Medidas::novas(larg, alt, Medidas::escala_natural(larg)) else { return false };
     let mut j = Janela {
         video: q.base as *mut u32, por_linha, vermelho_primeiro: q.formato == 0,
@@ -75,6 +75,20 @@ pub fn escreve(texto: fmt::Arguments) {
         let _ = fmt::write(j, texto);
         j.mostra_texto();
     });
+}
+
+/// (colunas, linhas) de texto; so com a serial, o de um terminal comum
+pub fn tamanho() -> (usize, usize) {
+    let mut t = (80, 25);
+    usa(|j| t = (j.m.colunas, j.m.linhas));
+    t
+}
+
+/// Se o kernel sabe desenhar nessa tela
+pub fn serve(q: &Quadro) -> bool {
+    // 0 = vermelho primeiro, 1 = azul primeiro; os outros formatos sao raros
+    q.formato <= 1 && q.por_linha >= q.largura && q.tamanho >= q.por_linha as usize * q.altura as usize * 4
+        && Medidas::novas(q.largura as usize, q.altura as usize, Medidas::escala_natural(q.largura as usize)).is_some()
 }
 
 pub fn cor(c: u32) { usa(|j| j.cor = c); }

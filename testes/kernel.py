@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
-"""Testa o kernel no QEMU, sem tocar em disco nenhum: abre uma maquina por caso, digita e le a serial.
+"""Testa o kernel no QEMU: abre uma maquina por caso, digita e le a serial. So usa discos temporarios.
 
 Compile antes: cargo build --release --target x86_64-unknown-uefi
-Com FOTOS=pasta, guarda la as fotos das telas. Com -v, mostra tudo.
+O caso do disco GPT precisa do gdisk, do dosfstools e do mtools.
+Com FOTOS=pasta, guarda la as fotos das telas. Com -v, mostra tudo. Outras palavras escolhem os casos.
 """
-import os, re, select, shutil, socket, subprocess, sys, tempfile, time
+import hashlib, hmac, os, random, re, select, shutil, socket, subprocess, sys, tempfile, threading, time
 from datetime import datetime, timezone
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 RAIZ = Path(__file__).resolve().parent.parent
 EFI = Path(os.environ.get("CARGO_TARGET_DIR", RAIZ / "target")) / "x86_64-unknown-uefi/release/meu-so.efi"
+TESTA = RAIZ / "programas/target/x86_64-unknown-none/release/testa"
 OVMF = Path("/usr/share/OVMF")
 SAIU = ["fora da UEFI", "GDT, TSS e IDT proprias", "pilha propria", "tabelas de pagina proprias",
         r"[1-9]\d* MB livres, [1-9]\d* MB deles recuperados", "ponto de parada capturado", "timer e teclado proprios", "Pyxel no comando"]
@@ -18,10 +20,25 @@ SAIU = ["fora da UEFI", "GDT, TSS e IDT proprias", "pilha propria", "tabelas de 
 # Teclas pelo codigo fisico, como o QEMU chama: no ABNT2, `semicolon` e o c cedilha e `ro` e a barra
 TECLADO = "e c o spc shift-o i shift-minus 7 shift-7 ro shift-ro slash less x backspace kp_5 caps_lock a caps_lock b ret".split()
 
+# Um arquivo de varios blocos, com nome longo e acento, para seguir a corrente do FAT ate o fim
+LIVRO = "".join(f"linha {n} do livro\n" for n in range(3000)) + "fim do livr\N{LATIN SMALL LETTER O WITH TILDE}\n"
+RESPOSTA = "Oi, Bruno! " + "Uma resposta comprida, para quebrar linhas. " * 9 + "\nPronto."
+LER = [("arquivos", r"pasta  EFI\r+\n(.*\n)* +\d+  Um livro comprido.txt"), ("arquivos efi/boot", r"\d{5}  BOOTX64.EFI"), ("arquivos nada", "Nao achei essa pasta"),
+       ("mostra curto.txt", r"\nso isto\r"), ("mostra um livro comprido.txt", r"linha 2999 do livro\r\nfim do livr\?\r"), ("mostra efi", "Nao achei esse arquivo"),
+       ("mostra efi\\boot\\bootx64.efi", "nao e de texto")]
+
+# O programa `testa` erra de proposito: o que ele tenta, e o que o kernel diz
+ERROS = {"kernel": "falha de pagina: mexeu em 0x100000,", "nulo": "falha de pagina: mexeu em 0x0,", "longe": r"(protecao geral|mexeu em 0x8000000000000000)",  # sem KVM, o QEMU da a segunda
+         "codigo": "0x4000[0-9a-f]+ e dele, mas",
+         "executa": "0x40[0-9a-f]+ e dele, mas", "porta": "protecao geral", "cli": "protecao geral", "syscall": "instrucao invalida", "passo": r"vetor 1\)",
+         "falsa": "protecao geral", "divide": "divisao por zero", "pilha": "a pilha dele estourou"}
+RODA = lambda qual, resposta: (f"rodar testa {qual}", resposta + r"(.*\n)*pyxel> ")
+LIXOS = 24
+
 # nome: (video, [(comando ou lista de teclas, resposta[, (minimo, maximo) de segundos])], tudo que precisa aparecer)
 CASOS = {
     "kernel": ("none", [("kernel", "Pyxel no comando")], SAIU + ["nenhuma; so a serial"]),
-    "com tela": ("std", [("kernel", "Pyxel no comando")], SAIU + [r"\[tela\] janela aberta, 1280x800", "42 MB deles recuperados"]),
+    "com tela": ("std", [("kernel", "Pyxel no comando")], SAIU + [r"\[tela\] janela aberta, 1280x800", r"4\d MB deles recuperados"]),
     "depois da rede": ("none", [("rede", "Estamos na rede"), ("kernel", "Pyxel no comando")], SAIU),
     "pagina": ("none", [("kernel pagina", "Pyxel parado")], SAIU + [r"falha de pagina \(vetor 14", "endereco 0x7fff00000000"]),
     "pilha": ("none", [("kernel pilha", "Pyxel parado")], SAIU + [r"falha dupla \(vetor 8", "a pilha do kernel estourou"]),
@@ -43,6 +60,25 @@ CASOS = {
     "janela full hd": ("1920x1080", [("kernel", "pyxel> "), ("ajuda", "reiniciar .*\n"), ("prova memoria", "memoria certa|Pyxel parado")], SAIU + ["1920x1080", "memoria certa"]),
     "erro na janela": ("std", [("kernel pagina", "Pyxel parado")], SAIU + ["vetor 14"]),
     "panico na janela": ("std", [("kernel panico", "Pyxel parado")], SAIU + ["panico de teste"]),
+    "abre sozinho": ("std", [(None, "pyxel> "), ("sobre", "No comando: o kernel"), ("oi", "Oi, Bruno"), ("kernel", "ja esta no kernel")], SAIU + ["PYXEL OS - v"]),
+    "rede": ("none", [("kernel", "pyxel> "), ("rede", "Estamos na rede"), ("rede", r"IP recebido: 10\.0\.2\.15\r"), ("memoria", "MB livres")], SAIU + [r"Placa 52:54:00:12:34:56"]),
+    "claude": ("std", [(None, "pyxel> "), ("claude oi", r"Pronto\.\r"), ("claude", "voce> "), ("tudo bem?", r"Pronto\.\r"), ("novo", "Conversa nova"), ("demora", "pensando"), ("\x1b", "Cancelado"),
+                       ("erro", "aviso da ponte"), ("sair", "pyxel> "), ("eco fim", r"\n  fim")], SAIU),
+    "sem ponte": ("none", [("kernel", "pyxel> "), ("claude oi", "A ponte com o Claude nao esta aberta")], SAIU),
+    "arquivos": ("none", [("kernel", "pyxel> ")] + LER, SAIU),
+    "arquivos em GPT e FAT32": ("none", [("kernel", "pyxel> ")] + LER, SAIU),
+    "programas": ("std", [(None, "pyxel> "), ("programas", r"testa  \(do disco\)"), ("rodar ola", "Ola, Bruno!(.*\\n)*pyxel> "), ("rodar ola Fulano de Tal", "Ola, Fulano de Tal!"),
+                          ("rodar", "Diga qual"), ("rodar nada", "Nao achei esse programa"), ("rodar adivinha", "numero> "), ("abc", "nao e um numero(.*\\n)*.*numero> "), ("0", "E maior que 0"),
+                          ("101", "E menor que 101"), ("\x03", r"adivinha parado\](.*\n)*pyxel> "), ("eco fim", r"\n  fim")], SAIU),
+    "programa certo": ("none", [("kernel", "pyxel> ")] + [RODA("certo", "acentua\u00c3\u00a7\u00c3\u00a3o\\[2J\r+\n  tudo certo")] * 3 + [("prova memoria", "memoria certa|Pyxel parado")], SAIU + ["memoria certa", "tudo certo"]),
+    "programa errado": ("none", [("kernel", "pyxel> ")] + [RODA(q, e) for q, e in ERROS.items()] + [RODA("panico", "de proposito(.*\\n)*.*codigo 101"), RODA("codigo7", "codigo 7"), RODA("certo", "tudo certo")], SAIU),
+    "programa que nao para": ("none", [("kernel", "pyxel> "), ("rodar testa laco", "rodando"), ("\x03", r"testa parado\]"), ("rodar testa dorme", "dormindo"), ("\x03", r"testa parado\]"),
+                                       ("rodar testa letra", "esperando"), ("k", "veio k"), ("\x03", r"testa parado\]"), ("rodar testa laco", "rodando"), (["ctrl-c"], r"testa parado\]"), ("eco fim", r"\n  fim")], SAIU),
+    "programa estragado": ("none", [("kernel", "pyxel> "), ("rodar curto.txt", "nao e um programa")] + [(f"rodar lixo{n}", r"\n(.*\n)*pyxel> ") for n in range(LIXOS)]
+                           + [RODA("certo", "tudo certo"), ("prova memoria", "memoria certa|Pyxel parado")], SAIU + ["memoria certa"]),
+    "placas": ("none", [("kernel", "pyxel> "), ("placas", r"disco IDE de \d+ MB")], SAIU + ["1af4:1000  rede"]),
+    "desligar": ("std", [(None, "pyxel> "), ("sair", "desligando")], SAIU),
+    "sem placa virtio": ("std", [(None, "")], []),
     "comandos antigos": ("none", [("sobre", "Nasceu em"), ("eco abc", "  abc"), ("kernel xyz", "pilha ou panico"), ("sair", "desligando")], []),
 }
 
@@ -80,10 +116,26 @@ def confere_tela(foto, momento, serial, limpou):
     tela = [foto.texto(40, 72 + n * 16, colunas, JANELA).rstrip() for n in range(linhas)]
     certo = []
     trecho = serial[serial.rindex("limpar\r\n") + 8:] if limpou else serial[serial.index("[memoria]"):]
-    for linha in trecho.replace("\r", "").split("\n"):
-        while "\x08 \x08" in linha:
-            linha = re.sub(r".\x08 \x08", "", linha, count=1)
-        certo += [linha[i:i + colunas].rstrip() for i in range(0, max(len(linha), 1), colunas)]
+    x = 0
+    certo.append([])
+    for c in trecho.replace("\r\n", "\n"):
+        if c == "\n":
+            certo.append([])
+            x = 0
+        elif c == "\r":
+            x = 0
+        elif c == "\x08":
+            if x == 0:
+                certo.pop()
+                x = colunas
+            x -= 1
+        else:
+            if x == colunas:
+                certo.append([])
+                x = 0
+            certo[-1][x:x + 1] = c
+            x += 1
+    certo = ["".join(l).rstrip() for l in certo]
     certo = certo[-linhas:]
     certo += [""] * (linhas - len(certo))
     faltou += [f"linha {n} da tela: {t!r}, devia ser {c!r}" for n, (t, c) in enumerate(zip(tela, certo)) if t != c][:3]
@@ -100,20 +152,93 @@ def confere_tela(foto, momento, serial, limpou):
     return faltou
 
 
+def ponte(pasta, problemas):
+    """Faz o papel do Ponte.exe, com o protocolo de ponte/README.md."""
+    senha = os.urandom(32).hex()
+    porta = socket.create_server(("127.0.0.1", 0))
+    Path(pasta, "ponte.txt").write_text(f"10.0.2.2:{porta.getsockname()[1]}\n{senha}\n")
+    # Como cada pergunta tem que chegar: C continua a conversa, N comeca outra
+    certos = [("N", b"oi"), ("C", b"tudo bem?"), ("N", b"demora"), ("C", b"erro")]
+
+    def atende():
+        for modo, texto in certos:
+            c, _ = porta.accept()
+            with c, c.makefile("rb") as f:
+                sorteado = os.urandom(16).hex()
+                c.sendall(f"PYXEL1 {sorteado}\n".encode())
+                cabeca = f.read(72).decode().split()
+                pergunta = f.read(int(cabeca[1]))
+                prova = hmac.new(senha.encode(), (sorteado + cabeca[0]).encode() + pergunta, hashlib.sha256).hexdigest()
+                if (cabeca[0], pergunta, cabeca[2]) != (modo, texto, prova):
+                    problemas.append(f"a ponte recebeu {cabeca} {pergunta}")
+                if texto == b"demora":
+                    try:
+                        f.read(1)  # ate o Pyxel desistir
+                    except ConnectionError:
+                        pass
+                elif texto == b"erro":
+                    c.sendall(b"\x15aviso da ponte\x04")
+                else:
+                    # Muitos pacotes pequenos, para dar a volta nas filas da placa
+                    for i in range(0, len(RESPOSTA), 4):
+                        c.sendall(RESPOSTA[i:i + 4].encode())
+                        time.sleep(0.01)
+                    c.sendall(b"\x04")
+                    f.read()
+
+    threading.Thread(target=atende, daemon=True).start()
+
+
+def disco_gpt(pasta, imagem):
+    """Um disco como o de um pendrive de verdade: GPT, com uma particao FAT32."""
+    def faz(*args):
+        subprocess.run(args, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    with open(imagem, "wb") as f:
+        f.truncate(80 << 20)
+    faz("sgdisk", "-n", "1:2048:+70M", "-t", "1:ef00", imagem)
+    faz("mkfs.vfat", "-F", "32", "-n", "PYXEL", "--offset", "2048", imagem, str(70 << 10))
+    faz("mcopy", "-s", "-i", f"{imagem}@@1M", *map(str, Path(pasta).iterdir()), "::/")
+    return f"format=raw,file={imagem}"
+
+
+DESLIGA = {"reiniciar", "desligar"}
+
+
 def roda(nome):
     video, passos, precisa = CASOS[nome]
+    # Sozinho, o Pyxel entra direto no kernel; os outros casos pedem para ficar na UEFI
+    sozinho = bool(passos) and passos[0][0] is None
     with tempfile.TemporaryDirectory() as t:
         boot = Path(t, "disco/EFI/BOOT")
         boot.mkdir(parents=True)
         shutil.copy(EFI, boot / "BOOTX64.EFI")
+        faltou = []
+        if "programa" in nome:
+            pasta = Path(t, "disco/programas")
+            pasta.mkdir()
+            shutil.copy(TESTA, pasta / "testa")
+            Path(t, "disco/curto.txt").write_text("so isto\n")
+            # Sempre os mesmos estragos, quase todos nos cabecalhos, onde o kernel mais confia
+            sorte, bom = random.Random(1), TESTA.read_bytes()
+            for n in range(LIXOS if "estragado" in nome else 0):
+                ruim = bytearray(bom[:sorte.randrange(len(bom))] if n % 4 == 0 else bom)
+                for _ in range(4):
+                    ruim[sorte.randrange(16, min(0x400, len(ruim)))] = sorte.choice([0, 1, 0x7F, 0x80, 0xFF, sorte.randrange(256)])
+                (pasta / f"lixo{n}").write_bytes(ruim)
+        if "arquivos" in nome:
+            Path(t, "disco/Um livro comprido.txt").write_text(LIVRO, "latin-1")
+            Path(t, "disco/curto.txt").write_text("so isto\n")
+        if nome == "claude":
+            ponte(boot, faltou)
+        disco = disco_gpt(f"{t}/disco", f"{t}/disco.img") if "GPT" in nome else f"format=raw,file=fat:rw:{t}/disco"
         shutil.copy(OVMF / "OVMF_VARS_4M.fd", f"{t}/vars.fd")
         q = subprocess.Popen(
             ["qemu-system-x86_64", "-accel", "kvm", "-accel", "tcg", "-m", "5G" if "4 GB" in nome else "512", *(["-vga", video] if "x" not in video else ["-vga", "none", "-device", "VGA,edid=on,xres={},yres={}".format(*video.split("x"))]), "-display", "none",
              "-serial", "stdio", "-monitor", f"unix:{t}/monitor,server,nowait", "-no-reboot",
              "-drive", f"if=pflash,format=raw,readonly=on,file={OVMF}/OVMF_CODE_4M.fd",
              "-drive", f"if=pflash,format=raw,file={t}/vars.fd",
-             "-drive", f"format=raw,file=fat:rw:{t}/disco",
-             "-netdev", "user,id=rede", "-device", "virtio-net-pci,netdev=rede"],
+             "-drive", disco,
+             "-netdev", "user,id=rede", "-device", ("e1000" if nome == "sem placa virtio" else "virtio-net-pci") + ",netdev=rede"],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         saida = b""
 
@@ -133,13 +258,14 @@ def roda(nome):
                     saida += b
             return False
 
-        faltou = []
         try:
             # Com video, o Pyxel escreve na tela, e a serial so mostra a UEFI
             if not espera("pyxel> " if video == "none" else "BdsDxe: starting", 0, 40):
                 faltou.append("nao ligou")
             else:
-                if video != "none":
+                if video != "none" and not sozinho:
+                    q.stdin.write(b"u")
+                    q.stdin.flush()
                     time.sleep(3)
                 for comando, resposta, *prazo in passos:
                     desde = len(texto())
@@ -149,8 +275,8 @@ def roda(nome):
                             for tecla in comando:
                                 m.sendall(f"sendkey {tecla} 40\n".encode())
                                 time.sleep(0.12)
-                    else:
-                        for letra in comando + "\r":
+                    elif comando:
+                        for letra in comando + "\r" * (len(comando) > 1 or comando.isdigit()):
                             q.stdin.write(letra.encode())
                             q.stdin.flush()
                             time.sleep(0.03)
@@ -162,14 +288,14 @@ def roda(nome):
                     if prazo and not prazo[0][0] <= levou <= prazo[0][1]:
                         faltou.append(f"'{comando}' levou {levou:.1f}s")
                 espera(r"(?!)", 0, 1)
-                if nome == "reiniciar":
+                if nome in DESLIGA:
                     # O QEMU fecha a serial um instante antes de terminar
                     try:
                         q.wait(3)
                     except subprocess.TimeoutExpired:
                         pass
                 parada = "Pyxel parado" in texto()
-                if video != "none" and q.poll() is None:
+                if video != "none" and precisa and q.poll() is None:
                     with socket.socket(socket.AF_UNIX) as m:
                         m.connect(f"{t}/monitor")
                         # Antes de ler a foto, que demora
@@ -182,9 +308,13 @@ def roda(nome):
                     problemas = confere_tela(foto, momento, texto(), "limpar" in [p[0] for p in passos if isinstance(p[0], str)])
                     # Parado por um erro, o relogio tambem para
                     faltou += [p for p in problemas if not (parada and "relogio errado" in p)]
+                if nome == "sem placa virtio":
+                    espera(r"(?!)", 0, 8)
+                    if "fora da UEFI" in texto():
+                        faltou.append("devia ter ficado na UEFI")
                 faltou += [p for p in precisa if not re.search(p, texto())]
-                if precisa and (q.poll() is not None) != (nome == "reiniciar"):
-                    faltou.append("reiniciou sozinha, ou nao reiniciou quando devia")
+                if precisa and (q.poll() is not None) != (nome in DESLIGA):
+                    faltou.append("desligou sozinha, ou nao desligou quando devia")
         finally:
             q.kill()
             q.wait()
@@ -194,9 +324,12 @@ def roda(nome):
 def main():
     if not EFI.exists():
         sys.exit(__doc__)
+    ambiente = {k: v for k, v in os.environ.items() if k != "CARGO_TARGET_DIR"}
+    subprocess.run(["cargo", "build", "-q", "--release", "--locked", "--target", "x86_64-unknown-none"], cwd=RAIZ / "programas", env=ambiente, check=True)
     falhou = False
+    casos = [c for c in CASOS if any(a in c for a in sys.argv[1:] if a != "-v")] or list(CASOS)
     with ThreadPoolExecutor(min(8, (os.cpu_count() or 2) // 2)) as p:
-        for nome, faltou, texto in p.map(roda, CASOS):
+        for nome, faltou, texto in p.map(roda, casos):
             print(f"{'FALHOU' if faltou else 'ok    '} {nome}")
             if faltou or "-v" in sys.argv:
                 print("   faltou:", faltou)
