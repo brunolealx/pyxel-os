@@ -174,28 +174,45 @@ pub(super) fn para_abrir(c: String) -> Resultado<usize> {
     match adquire(c, SO_DELE)? { Tipo::Arquivo(i) => Ok(i), t => { if let Some(i) = t.no() { guardados::solta(i, false); } else { espera::larga(t); } Err(EACCES) } }
 }
 
-// Onde estaria no disco: em /bin, os programas instalados; o resto, na pasta do proprio programa
-fn junto(c: &str) -> Resultado<String> {
-    let (pasta, resto) = match abre::instalado(c) {
-        Some(n) => (abre::no_disco(n)?, "/programa"),
-        None => (copia(&estado().origem)?, c),
+// Os comandos que o busybox faz. Se ele veio com o programa, cada um deles existe em /bin.
+const DO_BUSYBOX: &str = " [ [[ ash awk base64 basename bc bunzip2 bzcat bzip2 cat chgrp chmod chown cksum clear cmp comm cp cut date dd df diff dirname du echo egrep env expand expr factor false fgrep find fold free getopt grep groups gunzip gzip head hexdump hostname id install kill killall less link ln ls md5sum mkdir mktemp more mv nc nl nohup nproc od paste pgrep pidof pkill printenv printf ps pwd readlink realpath rev rm rmdir sed seq sh sha1sum sha256sum sha512sum shuf sleep sort split stat strings stty sum sync tac tail tar tee test time timeout top touch tr tree true truncate tty uname unexpand uniq unlink unxz unzip uptime usleep vi watch wc wget which whoami xargs xxd xzcat yes zcat ";
+
+/// Onde um arquivo que nao e do programa pode estar no disco: com o primeiro da familia, com ele mesmo, ou em /bin
+fn junto(c: &str, qual: usize) -> Resultado<Option<String>> {
+    let comando = abre::instalado(c);
+    let familia = &tarefas::tarefa(tarefas::familia()).linux.as_deref().ok_or(EIO)?.origem;
+    let (pasta, resto) = match qual {
+        0 => (copia(familia)?, c),
+        1 if *familia != estado().origem => (copia(&estado().origem)?, c),
+        2 if comando.is_some_and(|n| DO_BUSYBOX.split(' ').any(|p| !p.is_empty() && p == n)) => (copia(familia)?, "/bin/busybox"),
+        3 => match comando { Some(n) => (abre::no_disco(n)?, "/programa"), None => return Ok(None) },
+        _ => return Ok(None),
     };
-    if pasta.is_empty() || resto == "/" { return Err(ENOENT); }
+    if pasta.is_empty() || resto == "/" { return Ok(None); }
     let mut s = pasta;
     s.try_reserve(resto.len()).map_err(|_| ENOMEM)?;
     s.push_str(resto);
-    Ok(s)
+    Ok(Some(s))
 }
-fn olha_junto(c: &str) -> Resultado<(bool, usize)> {
-    let Resposta::Item(pasta, tam) = guardados::pede(Pedido::Olha(junto(c)?))? else { return Err(EIO) };
-    Ok((pasta, tam))
+// O caminho no disco, se e pasta, e o tamanho
+fn olha_junto(c: &str) -> Resultado<(String, bool, usize)> {
+    for i in 0..4 {
+        let Some(onde) = junto(c, i)? else { continue };
+        match guardados::pede(Pedido::Olha(copia(&onde)?)) {
+            Ok(Resposta::Item(pasta, tam)) => return Ok((onde, pasta, tam)),
+            Err(ENOENT) => {}
+            Err(e) => return Err(e),
+            _ => return Err(EIO),
+        }
+    }
+    Err(ENOENT)
 }
 /// O arquivo, e a pasta do programa de onde ele veio
 pub(super) fn que_veio_junto(c: &str) -> Resultado<(Rc<Imagem>, String)> {
-    let onde = junto(c)?;
+    let (onde, e_pasta, _) = olha_junto(c)?;
     let pasta = copia(&onde[..onde.bytes().enumerate().filter(|b| b.1 == b'/').nth(1).map_or(onde.len(), |b| b.0)])?;
     if let Some(i) = elf::procura(&onde) { return Ok((i, pasta)); }
-    if olha_junto(c)?.0 { return Err(EACCES); }
+    if e_pasta { return Err(EACCES); }
     let Resposta::Bytes(b) = guardados::pede(Pedido::Traz(copia(&onde)?))? else { return Err(EIO) };
     Ok((guarda(onde, b), pasta))
 }
@@ -609,7 +626,7 @@ fn do_tipo(t: Tipo) -> Resultado<Item> {
         if n.c.is_empty() { a.links = 0; }
         return Ok(a);
     }
-    if let Tipo::Junto(p) = t { return Ok(item(false, espera::tamanho(p) as usize, 6)); }
+    if let Tipo::Junto(p) = t { let n = espera::imagem(p).map_or(6, |i| if i.caminho.is_empty() { Rc::as_ptr(&i) as u64 } else { numero(&i.caminho) }); return Ok(item(false, espera::tamanho(p) as usize, n)); }
     if let Some(modo) = match t { Tipo::Cano(Some(_), Some(_)) | Tipo::Rede(..) => Some(0o140777), Tipo::Texto(_) => Some(0o100444), Tipo::Cano(..) => Some(0o10600), Tipo::Conta(_) | Tipo::Relogio(_) | Tipo::Lista(_) => Some(0o600), _ => None } {
         return Ok(Item { modo, tam: 0, numero: 5, aparelho: 0, links: 1 });
     }
@@ -627,7 +644,7 @@ fn ve(dir: u64, p: u64, marcas: u64, escrita: bool) -> Resultado<Item> {
     }
     let c = caminho(dir, p)?;
     if let Some(t) = dispositivo(&c)? { return do_tipo(t); }
-    let ino = numero(&c);
+    let mut ino = numero(&c);
     if textos::existe(&c) { return if escrita { Err(EROFS) } else { do_tipo(Tipo::Texto(Ponta::NENHUMA)) }; }
     if c == "/dev" { return if escrita { Err(EROFS) } else { Ok(item(true, 0, ino)) }; }
     if !escrita {
@@ -639,7 +656,7 @@ fn ve(dir: u64, p: u64, marcas: u64, escrita: bool) -> Resultado<Item> {
     let virtual_ = matches!(c.as_str(), "/bin" | "/usr" | "/usr/bin" | "/etc" | "/proc");
     let r = match pede(c, Ordem::Ver(escrita)) {
         Err(ENOENT) if virtual_ && !escrita => return Ok(item(true, 0, ino)),
-        Err(ENOENT) if !escrita => olha_junto(&nome).map(|(p, t)| Resposta::Item(p, t)),
+        Err(ENOENT) if !escrita => olha_junto(&nome).map(|(onde, p, t)| { ino = numero(&onde); Resposta::Item(p, t) }),
         r => r,
     };
     let Resposta::Item(pasta, tam) = r? else { return Err(EIO) };

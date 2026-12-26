@@ -630,6 +630,11 @@ fn executa(q: &Quadro) -> Resultado {
             Ok(0)
         }
         102 | 104 | 107 | 108 => Ok(1000),
+        // So existe uma pessoa: pode continuar sendo ela, e nenhuma outra
+        105 | 106 | 113 | 114 | 117 | 119 => if [a, b, c][..match q.rax { 105 | 106 => 1, 113 | 114 => 2, _ => 3 }].iter().all(|&n| n == 1000 || n as u32 == u32::MAX) { Ok(0) } else { Err(EPERM) },
+        118 | 120 => { for p in [a, b, c] { poe(p, &1000u32.to_le_bytes())?; } Ok(0) }
+        115 => Ok(0),
+        116 => Err(EPERM),
         131 => alternativa(a, b),
         158 => arch_prctl(a, b),
         218 => {

@@ -3,7 +3,7 @@
 use alloc::{format, string::String, vec, vec::Vec};
 
 use super::{acima, casa, conta, disco, e_sim, janela, mostravel, nome_do_disco, programa, tarefas, Alvo, Faz, Terminal};
-use crate::kernel::{interrupcoes, limpa_tudo};
+use crate::kernel::{instala, interrupcoes, limpa_tudo};
 use crate::{diz, escreve};
 
 const POR_TELA: usize = 15;
@@ -388,9 +388,26 @@ impl Terminal {
     // ===== Claude e internet =====
 
     fn fala_com_claude(&mut self) {
-        titulo("FALAR COM O CLAUDE");
-        diz!("  Escreva a pergunta e aperte Enter. 0 volta.\n");
-        while let Some(p) = self.pede("  Voce> ") { self.faz(Faz::Claude, &p, "claude"); }
+        while !self.sai {
+            let tem = instala::instalado();
+            let opcoes = textos(&["Fazer uma pergunta", if tem { "Abrir o Claude Code" } else { "Instalar o Claude Code" }, "Atualizar o Claude Code"]);
+            let nota = "O Claude Code faz trabalhos no computador. Ele pede o login da sua conta.";
+            let Some(n) = self.escolhe("FALAR COM O CLAUDE", nota, &opcoes[..if tem { 3 } else { 2 }]) else { return };
+            titulo(&opcoes[n].to_uppercase());
+            match n {
+                0 => {
+                    diz!("  Escreva a pergunta e aperte Enter. 0 volta.\n");
+                    while let Some(p) = self.pede("  Voce> ") { self.faz(Faz::Claude, &p, "claude"); }
+                    continue;
+                }
+                1 if tem => self.faz(Faz::Comeca, instala::NOME, "start"),
+                _ => {
+                    diz!("  Ele baixa uns 160 MB da internet, e ocupa uns 330 MB no disco.\n");
+                    self.faz(Faz::Instala, "claude", "install");
+                }
+            }
+            self.continua();
+        }
     }
 
     fn minha_internet(&mut self) {
