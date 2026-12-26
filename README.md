@@ -30,6 +30,7 @@ Sistema operacional do Bruno, feito do zero em Rust (no_std, direto na UEFI).
 - v1.28 - lê SSDs NVMe e HDs USB com setores de até 4096 bytes, e com mais de uma placa de rede fica com a que tem cabo
 - v1.29 - `baixar`: pega arquivos da internet por HTTPS, com DNS, TLS 1.3 e certificados próprios, e grava no disco; e os programas podem guardar arquivos
 - v1.30 - um comando comprido, digitado ou mandado de uma vez, não perde mais letras; discos SATA com setores de 4096 bytes (ainda sem teste)
+- v1.31 - a placa Intel não para mais de receber em máquinas virtuais com rede cheia, a NE2000 baixa arquivos grandes sem perder pacotes, e o relógio e os programas não esperam uma rede cheia
 
 A história, o estado de cada parte, as decisões e os próximos passos estão no [dossiê](docs/DOSSIE.md). O [`CLAUDE.md`](CLAUDE.md) é a memória que o Claude Code lê ao abrir o projeto.
 
@@ -79,7 +80,7 @@ Escreva o que você quer, em português ou inglês. `help` mostra tudo, e `help 
 
 ### Compilar e testar
 
-Para compilar: `cargo build --release --target x86_64-unknown-uefi`. `python3 testes/kernel.py` testa tudo no QEMU, com uma ponte de mentira no lugar do Claude. `python3 testes/cripto.py` confere a criptografia e o HTTPS contra o OpenSSL, sem o QEMU.
+Para compilar: `cargo build --release --target x86_64-unknown-uefi`. `python3 testes/kernel.py` testa tudo no QEMU, com uma ponte de mentira no lugar do Claude. O GitHub Actions faz o mesmo a cada PR que mexe no kernel. `python3 testes/cripto.py` confere a criptografia e o HTTPS contra o OpenSSL, sem o QEMU.
 
 O iniciador para Windows é um programa separado, em [`iniciador/`](iniciador/); não faz parte do sistema.
 

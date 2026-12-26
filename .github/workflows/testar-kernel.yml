@@ -41,6 +41,10 @@ jobs:
           ls -l /dev/kvm
       - name: Compilar
         run: cargo build --release --locked --target x86_64-unknown-uefi
+      # O mesmo arquivo que passar aqui vira o BOOTX64.EFI.b64
+      - if: matrix.parte == 0
+        uses: actions/upload-artifact@v4
+        with: { name: sistema, path: target/x86_64-unknown-uefi/release/meu-so.efi, retention-days: 7 }
       # Como root, porque alguns casos montam discos de mentira
       - name: Testar no QEMU
         run: |
