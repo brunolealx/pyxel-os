@@ -1,8 +1,9 @@
 // O editor da linha: setas, Home, End, Delete, historia, e Tab para completar. A linha so tem letras ASCII.
-use alloc::{string::String, vec::Vec};
+use alloc::{format, string::String, vec::Vec};
 
-use super::{disco, entre_aspas, interrupcoes, janela, programa, Terminal, COMANDOS, NA_AJUDA};
-use crate::kernel::teclado::{APAGA, BAIXO, CIMA, COMECO, DIREITA, ESQUERDA, FIM, PAGINA_BAIXO, PAGINA_CIMA};
+use super::{disco, entre_aspas, interrupcoes, janela, programa, Terminal, COMANDOS, DE_COMANDO, NA_AJUDA};
+use crate::kernel::teclado::{APAGA, BAIXO, CIMA, COMECO, CLIQUE, DIREITA, ESQUERDA, FIM, PAGINA_BAIXO, PAGINA_CIMA, RODA_BAIXO, RODA_CIMA};
+use crate::kernel::mouse;
 use crate::{diz, escreve};
 
 const LINHA_MAX: usize = 512;
@@ -71,6 +72,8 @@ impl Terminal {
             match t {
                 PAGINA_CIMA => { janela::rola(true); continue; }
                 PAGINA_BAIXO => { janela::rola(false); continue; }
+                RODA_CIMA | RODA_BAIXO => { janela::rola_pouco(t == RODA_CIMA); continue; }
+                CLIQUE => { if self.clicou(&mut l) { diz!(""); return l.texto; } continue; }
                 _ => janela::no_fim(),
             }
             let fim = l.texto.len();
@@ -100,6 +103,27 @@ impl Terminal {
                 _ => {}
             }
         }
+    }
+
+    /// Um clique em um item da lista escreve o numero dele e, se a linha estava vazia, abre. Em um comando da
+    /// ajuda, escreve o nome. Na propria linha, leva o cursor. Devolve se ja e para obedecer.
+    fn clicou(&self, l: &mut Linha) -> bool {
+        let (x, y) = mouse::clique();
+        let Some((marca, longe)) = janela::em(x, y) else { return false };
+        let (qual, n) = (marca >> 16, marca as usize & 0xFFFF);
+        // No meio de uma pergunta, um clique nao e resposta
+        let texto = if marca == 0 || self.outra.is_some() {
+            let para = l.aqui as isize + longe;
+            if (0..=l.texto.len() as isize).contains(&para) { janela::no_fim(); l.anda(para as usize); }
+            return false;
+        } else if marca & DE_COMANDO == DE_COMANDO {
+            let Some(c) = COMANDOS.get(n - 1).filter(|_| l.texto.is_empty()) else { return false };
+            format!("{} ", c.nomes[0])
+        } else if qual == self.vez as u32 && n <= self.lista.len() { format!("{n}") } else { return false };
+        janela::no_fim();
+        let vazia = l.texto.is_empty();
+        if l.texto.len() + texto.len() <= LINHA_MAX { l.troca(l.aqui, l.aqui, &texto); }
+        vazia && marca & DE_COMANDO != DE_COMANDO
     }
 
     fn completa(&self, l: &mut Linha) {

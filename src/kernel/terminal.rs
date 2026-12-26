@@ -8,7 +8,7 @@ use super::provas::{self, Prova};
 use super::tarefas::{self, Fim};
 use super::{disco, energia, interrupcoes, janela, mb, pci, programa, rede, relogio, usb};
 use crate::claude::Conversa;
-use crate::{diz, Sistema};
+use crate::{diz, escreve, Sistema};
 
 mod linha;
 
@@ -128,7 +128,10 @@ macro_rules! avisa { ($($a:tt)*) => { aviso(format_args!($($a)*)) }; }
 #[derive(Clone)]
 enum Alvo { Caminho(String), Programa(String), Aberto(usize) }
 
-struct Terminal { pasta: String, antes: Vec<String>, lista: Vec<Alvo>, historia: Vec<String>, sugestao: String, /** O que perguntar no lugar do `pyxel>` */ outra: Option<&'static str>, conversa: Conversa }
+/// As marcas dos nomes de comandos na ajuda. As das listas tem o numero da lista em cima.
+const DE_COMANDO: u32 = 0xFFFF_0000;
+
+struct Terminal { /** Qual foi a ultima lista, para um clique em uma antiga nao abrir outra coisa */ vez: u16, pasta: String, antes: Vec<String>, lista: Vec<Alvo>, historia: Vec<String>, sugestao: String, /** O que perguntar no lugar do `pyxel>` */ outra: Option<&'static str>, conversa: Conversa }
 
 impl Terminal {
     /// O caminho inteiro de algo dito nesta pasta. A pasta de cima e o vazio; `2:` e o segundo disco.
@@ -157,8 +160,13 @@ impl Terminal {
 
     /// Mostra uma linha com o numero que serve para abrir ela
     fn mostra_item(&mut self, alvo: Alvo, texto: core::fmt::Arguments) {
+        if self.lista.is_empty() { self.vez = (self.vez + 1) % 0xFFFF; }
         self.lista.push(alvo);
-        diz!("  {:>3}  {texto}", self.lista.len());
+        let n = self.lista.len();
+        janela::marca(if n <= 0xFFFF { (self.vez as u32) << 16 | n as u32 } else { 0 });
+        escreve!("  {n:>3}  {texto}");
+        janela::marca(0);
+        diz!("");
     }
 
     fn mostra_pasta(&mut self, pasta: &str) -> bool {
@@ -167,7 +175,7 @@ impl Terminal {
         self.lista.clear();
         if lista.is_empty() { diz!("  Pasta vazia."); }
         for a in &lista {
-            let alvo = Alvo::Caminho(format!("{pasta}/{}", a.nome));
+            let alvo = Alvo::Caminho(self.caminho(&format!("/{pasta}/{}", a.nome)));
             let nome = mostravel(&a.nome);
             if a.pasta { self.mostra_item(alvo, format_args!("{:>10}  {nome}", "pasta")); } else { self.mostra_item(alvo, format_args!("{:>10}  {nome}", a.tam)); }
         }
@@ -546,8 +554,14 @@ impl Terminal {
             return;
         }
         diz!("  Escreva o que voce quer, em portugues ou em ingles:");
-        for c in &COMANDOS[..NA_AJUDA] { diz!("  {:<11}{:<11}{:<3}{}", c.nomes[0], c.nomes[1], c.uso, c.oque); }
+        for (i, c) in COMANDOS[..NA_AJUDA].iter().enumerate() {
+            janela::marca(DE_COMANDO | i as u32 + 1);
+            escreve!("  {:<11}{:<11}{:<3}{}", c.nomes[0], c.nomes[1], c.uso, c.oque);
+            janela::marca(0);
+            diz!("");
+        }
         diz!("  Tab completa, as setas repetem e corrigem, Page Up mostra o que ja passou.");
+        diz!("  Com o mouse: a rodinha rola o texto, e um clique abre um item de uma lista.");
         diz!("  Em um programa: Ctrl+C fecha, Ctrl+Z deixa ele rodando atras.");
     }
 
@@ -694,7 +708,7 @@ fn explica(d: &Driver) {
 pub fn abre(mapa: &Mapa) -> ! {
     unsafe { MAPA = mapa; }
     crate::banner(&Sistema::Kernel);
-    let mut t = Terminal { pasta: String::new(), antes: Vec::new(), lista: Vec::new(), historia: Vec::new(), sugestao: String::new(), outra: None, conversa: Conversa::default() };
+    let mut t = Terminal { vez: 0, pasta: String::new(), antes: Vec::new(), lista: Vec::new(), historia: Vec::new(), sugestao: String::new(), outra: None, conversa: Conversa::default() };
     loop {
         let linha = t.le_linha();
         let linha = linha.trim();

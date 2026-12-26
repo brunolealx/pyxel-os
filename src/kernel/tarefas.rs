@@ -122,6 +122,7 @@ pub unsafe fn instala() {
 /// O timer bateu
 pub fn tique() { if GASTO.fetch_add(1, Relaxed) + 1 >= VEZ { VENCEU.store(true, Relaxed); } }
 /// Chegou uma letra: quem espera por ela nao precisa aguardar a vez dos outros acabar
+pub fn terminal_na_frente() -> bool { FRENTE.load(Relaxed) == TERMINAL }
 pub fn chegou_letra() { VENCEU.store(true, Relaxed); }
 /// Ctrl+C e Ctrl+Z. Devolve se havia um programa na frente para receber.
 pub fn pede(para_tras: bool) -> bool {

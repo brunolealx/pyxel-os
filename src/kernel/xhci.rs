@@ -9,7 +9,8 @@ use super::interrupcoes::{agora, ate, sem_interrupcoes};
 use super::memoria::{self, QUADRO};
 use super::pci::{self, Placa};
 use super::tarefas::{self, Espera};
-use super::{paginas, teclado};
+use super::paginas;
+use super::usb::Entrada;
 
 /// Quanto cabe em uma transferencia grande
 pub const GRANDE: usize = 64 * 1024;
@@ -155,14 +156,15 @@ impl Canal {
 }
 
 // `avisos`: onde o aparelho escreve quando tem algo a dizer, e o tamanho
-struct Ponta { indice: u8, endereco: u8, anel: Anel, resposta: Option<(u8, u32)>, avisos: Option<(u64, u32)> }
+struct Ponta { indice: u8, endereco: u8, anel: Anel, resposta: Option<(u8, u32)>, avisos: Option<(u64, u32)>,
+    /// Quem entende os avisos: ninguem, em um hub
+    leva: Option<Entrada>, ouve: bool, parada: bool }
 
 struct Vaga {
     contexto: u64,
     pedidos: u64,
     grande: u64,
     pontas: Vec<Ponta>,
-    teclado: Option<teclado::Usb>,
     /// Um canal de avisos parou por erro, ou o aparelho deixou de responder
     parado: bool,
 }
@@ -247,15 +249,15 @@ impl Controle {
         let Some(p) = dela.pontas.iter_mut().find(|p| p.indice == indice) else { return };
         let Some((onde, tam)) = p.avisos else { p.resposta = Some((codigo, sobrou)); return };
         if !matches!(codigo, CERTO | CURTO) {
-            dela.parado = true;
+            (dela.parado, p.parada) = (true, true);
             MUDOU.store(true, Relaxed);
             return;
         }
         let n = tam.saturating_sub(sobrou) as usize;
         let dados = unsafe { core::slice::from_raw_parts(onde as *const u8, n) };
-        match &mut dela.teclado {
-            Some(t) => t.chegou(dados),
-            // So os hubs mandam avisos alem dos teclados
+        match &mut p.leva {
+            Some(e) => e.chegou(dados),
+            // Foi um hub
             None => MUDOU.store(true, Relaxed),
         }
         unsafe {
@@ -453,8 +455,8 @@ pub fn abre(l: &Lugar, velocidade: u8, tradutor: Option<(u8, u8)>) -> Result<u8,
     let v = ordem(c, 0, ABRE_VAGA << 10)?;
     let nova = || {
         let (contexto, pedidos, anel) = (quadros(1)?, quadros(1)?, Anel::novo()?);
-        Some(Box::new(Vaga { contexto, pedidos, grande: 0, teclado: None, parado: false,
-            pontas: alloc::vec![Ponta { indice: 1, endereco: 0, anel, resposta: None, avisos: None }] }))
+        Some(Box::new(Vaga { contexto, pedidos, grande: 0, parado: false,
+            pontas: alloc::vec![Ponta { indice: 1, endereco: 0, anel, resposta: None, avisos: None, leva: None, ouve: false, parada: false }] }))
     };
     let Some(nova) = nova() else { let _ = ordem(c, 0, para_a_vaga(v, FECHA_VAGA)); return Err(Erro::Falhou) };
     let entrada = com(c, |x| unsafe {
@@ -480,8 +482,8 @@ pub fn abre(l: &Lugar, velocidade: u8, tradutor: Option<(u8, u8)>) -> Result<u8,
 /// O aparelho saiu: devolve a vaga e a memoria dela
 pub fn fecha(c: usize, v: u8) {
     let certo = ordem(c, 0, para_a_vaga(v, FECHA_VAGA)).is_ok();
-    let Some(dela) = com(c, |x| x.vagas[v as usize].take()) else { return };
-    if let Some(t) = &dela.teclado { sem_interrupcoes(|| t.solta_tudo()); }
+    let Some(mut dela) = com(c, |x| x.vagas[v as usize].take()) else { return };
+    sem_interrupcoes(|| for e in dela.pontas.iter_mut().filter_map(|p| p.leva.as_mut()) { e.solta_tudo(); });
     // Se o controlador nao confirmou, ele ainda pode escrever nela: melhor perder essa memoria
     if !certo { return; }
     com(c, |x| unsafe { ((x.contextos + v as u64 * 8) as *mut u64).write_volatile(0) });
@@ -512,7 +514,7 @@ pub fn configura(c: usize, v: u8, velocidade: u8, canais: &[Canal], hub: Option<
     let mut pontas = Vec::new();
     for k in canais {
         let ponta = || Some(Ponta { indice: k.indice(), endereco: k.endereco, anel: Anel::novo()?, resposta: None,
-            avisos: if k.tipo == 3 { Some((quadros(1)?, k.pacote.min(1024) as u32)) } else { None } });
+            avisos: if k.tipo == 3 { Some((quadros(1)?, k.pacote.min(1024) as u32)) } else { None }, leva: None, ouve: false, parada: false });
         pontas.push(ponta().ok_or(Erro::Falhou)?);
     }
     let grande = if canais.iter().any(|k| k.tipo == 2) { quadros_grandes().ok_or(Erro::Falhou)? } else { 0 };
@@ -552,31 +554,36 @@ pub fn configura(c: usize, v: u8, velocidade: u8, canais: &[Canal], hub: Option<
     ordem(c, entrada, para_a_vaga(v, CONFIGURA)).map(|_| ())
 }
 
-/// Comeca a receber os avisos do aparelho
-pub fn escuta(c: usize, v: u8, teclado: Option<teclado::Usb>) -> Result<(), Erro> {
+/// Comeca a receber os avisos de um canal
+pub fn escuta(c: usize, v: u8, indice: u8, leva: Option<Entrada>) -> Result<(), Erro> {
     vaga(c, v, |x, dela| {
-        dela.teclado = teclado;
-        dela.parado = false;
-        for p in &mut dela.pontas {
-            let Some((onde, tam)) = p.avisos else { continue };
-            unsafe { p.anel.poe(onde, tam, NORMAL << 10 | AVISA); }
-            x.toca(v, p.indice);
-        }
+        let Some(p) = dela.pontas.iter_mut().find(|p| p.indice == indice) else { return };
+        let Some((onde, tam)) = p.avisos else { return };
+        (p.leva, p.ouve, p.parada) = (leva, true, false);
+        unsafe { p.anel.poe(onde, tam, NORMAL << 10 | AVISA); }
+        x.toca(v, indice);
     })
 }
 
 /// Se o aparelho parou por erro
 pub fn parou(c: usize, v: u8) -> bool { vaga(c, v, |_, dela| dela.parado).unwrap_or(false) }
 
-/// Poe de volta um canal de avisos que parou
+/// Poe de volta os canais de avisos que pararam
 pub fn retoma(c: usize, v: u8) -> Result<(), Erro> {
-    let (indice, teclado) = vaga(c, v, |_, dela| {
-        let t = dela.teclado.take();
-        if let Some(t) = &t { t.solta_tudo(); }
-        (dela.pontas.iter().find(|p| p.avisos.is_some()).map(|p| p.indice), t.map(|_| teclado::Usb::default()))
-    })?;
-    destrava(c, v, indice.ok_or(Erro::Falhou)?)?;
-    escuta(c, v, teclado)
+    let mut algum = false;
+    while let Some((indice, leva)) = vaga(c, v, |_, dela| {
+        let p = dela.pontas.iter_mut().find(|p| p.ouve && p.parada)?;
+        p.parada = false;
+        if let Some(e) = &mut p.leva { e.solta_tudo(); }
+        Some((p.indice, p.leva.take()))
+    })? {
+        destrava(c, v, indice)?;
+        escuta(c, v, indice, leva)?;
+        algum = true;
+    }
+    // Nenhum canal parou: foi o aparelho que deixou de responder
+    if !algum { return Err(Erro::Falhou); }
+    vaga(c, v, |_, dela| dela.parado = dela.pontas.iter().any(|p| p.parada))
 }
 
 fn responde(c: usize, v: u8, indice: u8, ms: u64) -> Result<u32, Erro> {
