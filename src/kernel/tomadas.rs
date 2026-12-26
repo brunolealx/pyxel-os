@@ -929,10 +929,12 @@ impl Pilha {
         let Some(t) = q.get(inicio..14 + curto(q, 16) as usize) else { return false };
         if inicio < 34 || t.len() < 8 || q[22] == 0 || curto(q, 20) & !0x4000 != 0 || soma16(&q[14..inicio]) != 0 { return false; }
         let (de, para) = ((de, curto(t, 0)), (para, curto(t, 2)));
-        if de.1 == 0 || para.1 < 1024 || soma_com_enderecos(q[23], &de.0, &para.0, t) != 0 { return false; }
+        // No UDP, a soma zero quer dizer que quem mandou nao somou
+        let sem_soma = q[23] == UDP && curto(t, 6) == 0;
+        if de.1 == 0 || para.1 < 1024 || !sem_soma && soma_com_enderecos(q[23], &de.0, &para.0, t) != 0 { return false; }
         let destino = |a: &Tomada| a.daqui.1 == para.1 && (a.daqui.0 == QUALQUER || a.daqui.0 == para.0);
         if q[23] == UDP {
-            if curto(t, 4) as usize != t.len() || curto(t, 6) == 0 { return false; }
+            if curto(t, 4) as usize != t.len() { return false; }
             let Some(a) = self.todas.iter_mut().find(|a| a.udp && destino(a) && (a.de_la.1 == 0 || a.de_la == de)) else { return false };
             if !a.sem_ler && a.chegam.len() < DATAGRAMAS && !matches!(a.fase, Fase::Falhou(_)) {
                 if let Some(d) = a.chegam.try_reserve(1).ok().and_then(|_| datagrama(de, &t[8..]).ok()) { a.chegam.push_back(d); a.vieram += 1; }
