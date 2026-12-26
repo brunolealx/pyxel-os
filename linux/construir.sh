@@ -76,7 +76,7 @@ cat > "$r/etc/fstab" <<F
 UUID=$uuid / ext4 noatime,errors=remount-ro 0 1
 UUID=${esp:0:4}-${esp:4} /boot/efi vfat umask=0077,nofail 0 2
 F
-"$aqui/grub.sh" "$uuid" > "$temp/grub.cfg"
+"$aqui/grub.sh" "$uuid" "" "" "${esp:0:4}-${esp:4}" > "$temp/grub.cfg"
 mkdir -p "$r/boot/grub" && cp "$temp/grub.cfg" "$r/boot/grub/"
 
 # GPT: 1 = boot de PCs antigos (BIOS), 2 = boot UEFI, 3 = sistema
@@ -90,7 +90,9 @@ mke2fs -q -t ext4 -L pyxel -U "$uuid" -m 1 -d "$r" -E offset=$((66 * MB * 512)) 
 
 truncate -s 64M "$temp/esp.img"
 mkfs.vfat -F 32 -n PYXEL -i "$esp" "$temp/esp.img" >/dev/null
-mmd -i "$temp/esp.img" ::/EFI ::/EFI/BOOT ::/EFI/ubuntu
+mmd -i "$temp/esp.img" ::/EFI ::/EFI/BOOT ::/EFI/ubuntu ::/EFI/pyxel
+base64 -d "$aqui/../BOOTX64.EFI.b64" > "$temp/pyxel.efi"
+mcopy -i "$temp/esp.img" "$temp/pyxel.efi" ::/EFI/pyxel/pyxel.efi
 # Assinados pela Canonical, para funcionar tambem com o Secure Boot ligado
 mcopy -i "$temp/esp.img" "$(readlink -f /usr/lib/shim/shimx64.efi.signed)" ::/EFI/BOOT/BOOTX64.EFI
 mcopy -i "$temp/esp.img" /usr/lib/grub/x86_64-efi-signed/grubx64.efi.signed ::/EFI/BOOT/grubx64.efi

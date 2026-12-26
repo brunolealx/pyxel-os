@@ -1,0 +1,19 @@
+[Unit]
+Description=Atualiza o kernel próprio e procura uma versão nova do Pyxel Linux
+# O alvo de boot nao espera este servico.
+DefaultDependencies=no
+After=multi-user.target pyxel-tela.service
+Conflicts=shutdown.target
+Before=shutdown.target
+
+[Service]
+Type=oneshot
+Nice=19
+IOSchedulingClass=idle
+# Sem internet, o timeout sai com 124 e o systemd pula os dois passos.
+ExecCondition=/usr/bin/timeout 120 /bin/bash -c 'until curl -fsI --max-time 5 -o /dev/null https://github.com; do sleep 5; done'
+ExecStart=-/usr/lib/pyxel/baixa-kernel
+ExecStart=-/bin/bash /usr/lib/pyxel/avisa-versao
+
+[Install]
+WantedBy=multi-user.target

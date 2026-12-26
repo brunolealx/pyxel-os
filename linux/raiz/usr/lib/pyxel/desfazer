@@ -6,8 +6,18 @@ d=/var/lib/pyxel/desfazer
 [ -e $d/arquivos.tar ] || { echo "Não há nada para desfazer."; exit 1; }
 boot() { find /etc/initramfs-tools -type f -exec sha256sum {} + | sort -k2; }
 antes=$(boot)
+# Os pacotes antigos nao guardavam os menus. Restaura cada um sem truncar o atual.
+if grep -qxF boot/efi/EFI/ubuntu/grub.cfg "$d/havia" "$d/novos"; then
+  mountpoint -q /boot/efi || mount /boot/efi
+fi
+for menu in boot/grub/grub.cfg boot/efi/EFI/ubuntu/grub.cfg; do
+  grep -qxF "$menu" "$d/havia" || continue
+  tar -xOf "$d/arquivos.tar" "$menu" > "/$menu.novo"
+  sync "/$menu.novo"
+  mv "/$menu.novo" "/$menu"
+done
 (cd / && xargs -rd '\n' rm -f -- < $d/novos)
-tar -C / -xf $d/arquivos.tar
+tar -C / --exclude=boot/grub/grub.cfg --exclude=boot/efi/EFI/ubuntu/grub.cfg -xf $d/arquivos.tar
 mv $d "$d.feito-$(date +%s)"
 systemctl daemon-reload
 udevadm control --reload

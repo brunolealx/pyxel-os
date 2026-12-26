@@ -131,6 +131,10 @@ UUID=$uuid_boot /boot/efi vfat umask=0077,nofail 0 2
 F
 # A particao ja tem o tamanho final
 mkdir -p "$alvo/var/lib/pyxel"
+# O desfazer do pendrive guarda menus com os UUIDs de la.
+if [ -d "$alvo/var/lib/pyxel/desfazer" ]; then
+  mv "$alvo/var/lib/pyxel/desfazer" "$alvo/var/lib/pyxel/desfazer-do-pendrive"
+fi
 touch "$alvo/var/lib/pyxel/cresceu"
 echo "$windows" > "$alvo/etc/pyxel/windows"
 
@@ -140,7 +144,7 @@ e=$alvo/boot/efi/EFI
 mkdir -p "$e/pyxel" "$e/ubuntu"
 cp /boot/efi/EFI/BOOT/BOOTX64.EFI "$e/pyxel/shimx64.efi"
 cp /boot/efi/EFI/BOOT/grubx64.efi "$e/pyxel/"
-/usr/lib/pyxel/grub.sh "$uuid" "" "$windows" > "$alvo/boot/grub/grub.cfg"
+/usr/lib/pyxel/grub.sh "$uuid" "" "$windows" "$uuid_boot" > "$alvo/boot/grub/grub.cfg"
 cp "$alvo/boot/grub/grub.cfg" "$e/ubuntu/"   # onde o GRUB assinado procura
 
 echo "4/4 Conferindo..."

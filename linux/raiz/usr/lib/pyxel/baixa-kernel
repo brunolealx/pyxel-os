@@ -1,0 +1,102 @@
+#!/bin/bash
+# Baixa e confere tudo fora da particao de boot.
+set -euo pipefail
+set -E
+para() { echo "$1" >&2; exit 1; }
+trap 'para "Não consegui preparar o kernel próprio no menu."' ERR
+url=${PYXEL_KERNEL_URL:-https://raw.githubusercontent.com/brunolealx/pyxel-os/main/BOOTX64.EFI.b64}
+destino=${PYXEL_KERNEL_DESTINO:-/boot/efi/EFI/pyxel}
+protocolo='=https'
+[[ ${PYXEL_KERNEL_URL:-} != file://* ]] || protocolo='=file'
+if [ -z "${PYXEL_KERNEL_DESTINO:-}" ]; then
+  [ "$EUID" = 0 ] || para "Precisa de root para instalar o kernel próprio."
+  exec 9>/run/pyxel-kernel.lock
+  temp=$(mktemp -d /var/tmp/pyxel-kernel.XXXXXXXX)
+else
+  exec 9<"$0"
+  temp=$(mktemp -d)
+fi
+trap 'rm -rf "$temp"' EXIT
+flock -n 9 || para "Já estou atualizando o kernel próprio."
+
+confere() {
+  python3 - "$1" <<'P'
+import os, struct, sys
+
+def exige(ok):
+    if not ok:
+        sys.exit("O arquivo não é um kernel próprio EFI de 64 bits inteiro.")
+
+nome = sys.argv[1]
+exige(64 * 1024 <= os.path.getsize(nome) <= 16 * 1024 * 1024)
+with open(nome, "rb") as f:
+    b = f.read()
+exige(b[:2] == b"MZ")
+pe, = struct.unpack_from("<I", b, 60)
+exige(64 <= pe <= len(b) - 24 and b[pe:pe+4] == b"PE\0\0")
+maquina, n, tamanho = struct.unpack_from("<HH12xH", b, pe + 4)
+op = pe + 24
+tabela = op + tamanho
+exige(maquina == 0x8664 and n > 0 and tamanho >= 112 and tabela + 40*n <= len(b))
+exige(struct.unpack_from("<H66xH", b, op) == (0x20b, 10))
+for i in range(n):
+    tamanho, inicio = struct.unpack_from("<II", b, tabela + 40*i + 16)
+    exige(inicio + tamanho <= len(b))
+marca = b"PYXEL OS - v"
+exige(marca in b)
+i = b.index(marca) + len(marca)
+fim = i
+while fim < len(b) and b[fim] in b"0123456789.":
+    fim += 1
+exige(all(p.isdigit() for p in b[i:fim].split(b".")))
+sys.stdout.write("v" + b[i:fim].decode("ascii"))
+P
+}
+
+curl -fsSL --proto "$protocolo" --retry 3 --max-time 120 --max-filesize 25165824 -o "$temp/base64" "$url" ||
+  para "Não consegui baixar o kernel próprio."
+base64 -d "$temp/base64" > "$temp/kernel" || para "O download do kernel próprio veio cortado ou inválido."
+versao=$(confere "$temp/kernel") || exit 1
+
+if [ -z "${PYXEL_KERNEL_DESTINO:-}" ]; then
+  mountpoint -q /boot/efi || mount /boot/efi || para "Não consegui montar a partição de boot."
+  cd /boot/efi  # mantem a particao em uso ate terminar a troca
+  mountpoint -q /boot/efi || para "A partição de boot não está montada."
+fi
+mkdir -p "$destino"
+cd "$destino"
+guardar=
+preciso=$(stat -c %s "$temp/kernel")
+if [ -f pyxel.efi ]; then
+  if cmp -s "$temp/kernel" pyxel.efi; then
+    echo "O kernel próprio já está na última versão ($versao)."
+    exit 0
+  else
+    [ "$?" = 1 ] || para "Não consegui ler o kernel próprio instalado."
+  fi
+  # Nao perca a reserva se o atual ficou estragado.
+  if confere pyxel.efi >/dev/null 2>&1; then
+    guardar=1
+    atual=$(stat -c %s pyxel.efi)
+    preciso=$((preciso + atual))
+  fi
+fi
+rm -f pyxel.novo anterior.novo
+livre=$(df -B1 --output=avail . | tail -1)
+# Folga para arredondar as duas copias e crescer a pasta na FAT.
+[ "$livre" -ge $((preciso + 3 * 64 * 1024)) ] || para "Falta espaço na partição de boot."
+
+grava() {
+  cp "$1" "$2"
+  sync "$2"
+  cmp -s "$1" "$2" || para "A cópia do kernel próprio saiu diferente na partição de boot."
+}
+grava "$temp/kernel" pyxel.novo
+if [ -n "$guardar" ]; then
+  grava pyxel.efi anterior.novo
+  mv -fT anterior.novo pyxel-anterior.efi
+  sync -f .
+fi
+mv -fT pyxel.novo pyxel.efi
+sync -f .
+echo "Kernel próprio $versao pronto no menu."

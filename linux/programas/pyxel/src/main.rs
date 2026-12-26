@@ -65,7 +65,11 @@ fn atualiza(args: &[String]) -> Resultado {
     if !Command::new("bash").args(["-c", &script, "atualizar"]).args(args).status().is_ok_and(|s| s.success()) {
         return Err("A atualização do Pyxel parou com um erro.".into());
     }
-    claude::atualiza()
+    let resultado = claude::atualiza();
+    if !Command::new("sudo").arg("/usr/lib/pyxel/baixa-kernel").status().is_ok_and(|s| s.success()) {
+        eprintln!("{AMARELO}Não consegui atualizar o kernel próprio. Tente de novo mais tarde.{NORMAL}");
+    }
+    resultado
 }
 
 /// Substitui este programa por outro.
@@ -91,11 +95,20 @@ fn abertura() {
     println!("Digite {VERDE}claude{NORMAL} para abrir o Claude Code, ou {VERDE}ajuda{NORMAL} para ver o resto.\n");
 }
 
+fn avisa_versao() {
+    if let Ok(nova) = fs::read_to_string("/run/pyxel-versao-nova") {
+        let nova = nova.trim();
+        if !nova.is_empty() && nova != env!("CARGO_PKG_VERSION") {
+            println!("Há uma versão nova do Pyxel Linux: {nova}. Para instalar: atualizar");
+        }
+    }
+}
+
 fn ajuda() {
     for (c, o) in [
         ("claude", "abre o Claude Code (instala e faz o login na primeira vez)"),
         ("entrar", "faz o login na sua conta Claude de novo"),
-        ("atualizar", "baixa a versão nova do Pyxel e do Claude Code"),
+        ("atualizar", "atualiza o Pyxel, o Claude Code e o kernel próprio"),
         ("aplicar", "compila o código do Pyxel e troca o que mudou, sem reiniciar"),
         ("desfazer", "volta ao que era antes do último aplicar ou atualizar"),
         ("rede", "mostra se estamos na internet"),
@@ -112,6 +125,7 @@ fn ajuda() {
     }
     println!("\nF11 aumenta a letra. PgUp e PgDn rolam a tela.");
     println!("Os comandos do Linux também funcionam aqui.");
+    avisa_versao();
 }
 
 fn sobre() {
@@ -126,6 +140,7 @@ fn sobre() {
     if let Some(d) = saida(&["df", "-h", "--output=avail", "/"]) {
         println!("Disco livre:  {}", d.lines().last().unwrap_or("").trim());
     }
+    avisa_versao();
 }
 
 /// Endereco deste computador na rede local.
