@@ -5,7 +5,7 @@ use core::ptr::addr_of_mut;
 use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 use super::xhci::{self, Canal, Erro, Hub, Lugar, LENTA, MUDOU, RAPIDA, SUPER};
-use super::{janela, teclado};
+use super::{janela, pci::Placa, teclado, uhci};
 
 const NIVEIS: u8 = 5; // hubs em fila, o limite do USB
 const TENTATIVAS: usize = 3;
@@ -66,13 +66,20 @@ fn aviso(texto: &str) { super::por_cima(janela::AMARELO, texto); }
 /// O timer bateu
 pub fn tique() {
     xhci::atende();
+    uhci::atende();
     teclado::repete();
 }
 
 pub fn mudou() -> bool { MUDOU.load(Relaxed) }
 
+/// Se ha um driver para esse controlador
+pub fn driver(p: &Placa) -> Option<&'static str> {
+    if p.e_xhci() { Some("USB 3") } else if p.e_usb(uhci::JEITO) { Some("USB 1, so teclados") } else { None }
+}
+
 /// Liga os controladores e o que ja estiver neles
 pub fn instala() {
+    uhci::instala();
     let mut algum = false;
     for (p, certo) in xhci::instala() {
         crate::diz!("[usb] controlador {:04x}:{:04x} {}", p.marca, p.modelo, if certo { "ligado" } else { "nao respondeu" });
@@ -257,6 +264,11 @@ fn conhece(l: &Lugar, vaga: u8, velocidade: u8) -> Result<(Papel, String), Erro>
             Ok((Papel::Hub(portas), com_nome("hub")))
         }
     }
+}
+
+/// O numero da parte e o canal por onde um teclado conta as teclas
+pub fn teclado_em(tudo: &[u8]) -> Option<(u8, Canal)> {
+    escolhe_parte(tudo, false).filter(|p| matches!(p.0, Tipo::Teclado)).map(|p| (p.1, p.2[0]))
 }
 
 #[derive(Clone, Copy)]

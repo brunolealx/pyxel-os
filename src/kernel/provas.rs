@@ -134,8 +134,8 @@ fn reaproveita() {
     let frase: String = format!("{}-{}", "py", "xel");
     assert!(frase == "py-xel");
     drop(frase);
-    // Com tudo devolvido, os pedacos tem que ter se juntado. O monte pode ter crescido em outros lugares.
+    // Com tudo devolvido, os pedacos tem que ter se juntado; so o que a prova fez crescer pode sobrar separado
     let (buracos, agora) = monte::estado();
-    assert!(agora == uso && buracos <= antes + 3, "{buracos} buracos, {antes} antes, {uso} bytes em uso antes e {agora} depois");
+    assert!(agora == uso && buracos <= antes + 3, "{antes} e {buracos} buracos, {uso} bytes em uso antes e {agora} depois");
     diz!("[prova] monte de volta ao que era, em {buracos} buracos");
 }

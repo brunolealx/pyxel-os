@@ -197,19 +197,17 @@ fn copia(para: u64, dados: &[u8]) -> Option<()> {
 }
 
 /// Os que vem com o sistema tem preferencia; depois, a pasta `programas` do disco
-fn acha(nome: &str) -> Option<Vec<u8>> {
-    if let Some((_, b)) = DE_DENTRO.iter().find(|p| p.0 == nome) { return Some(b.to_vec()); }
-    [format!("programas/{nome}"), String::from(nome)].iter().find_map(|c| disco::le(c, TAM_MAX as usize)).map(|a| a.0)
+/// O programa com esse nome: um dos que vem com o sistema, ou da pasta `programas` do disco
+pub fn acha(nome: &str) -> Option<Vec<u8>> {
+    if let Some((_, b)) = DE_DENTRO.iter().find(|p| p.0.eq_ignore_ascii_case(nome)) { return Some(b.to_vec()); }
+    le(&format!("programas/{nome}"))
 }
+pub fn le(caminho: &str) -> Option<Vec<u8>> { disco::le(caminho, TAM_MAX as usize).map(|a| a.0) }
 
 /// Abre o programa. Atras, o terminal continua livre; senao, so volta quando o programa sair da frente.
-pub fn roda(nome: &str, texto: &str, atras: bool) {
+pub fn roda(nome: &str, arquivo: Vec<u8>, texto: &str, atras: bool) {
     let Some(vaga) = tarefas::vaga() else {
-        diz!("  Ha programas demais abertos. Pare um deles: abertos");
-        return;
-    };
-    let Some(arquivo) = acha(nome) else {
-        diz!("  Nao achei esse programa. Veja a lista com: programas");
+        diz!("  Ha programas demais abertos. Feche um deles: close");
         return;
     };
     let texto = &texto.as_bytes()[..texto.len().min(TEXTO_MAX)];

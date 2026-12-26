@@ -26,6 +26,7 @@ impl Fonte for Spleen {
 
 #[derive(Clone, Copy, PartialEq)]
 struct Celula { letra: char, cor: u32, cursor: bool }
+const PASSADO: usize = 1000; // linhas
 const VAZIA: Celula = Celula { letra: ' ', cor: CLARO, cursor: false };
 
 struct Janela {
@@ -34,6 +35,8 @@ struct Janela {
     // O texto que deve aparecer e o que ja esta na tela
     quer: Vec<Celula>, mostra: Vec<Celula>,
     x: usize, y: usize, cor: u32,
+    // As linhas que ja subiram, em uma volta que nunca cresce: escrever nao pode precisar de memoria
+    passado: Vec<Celula>, subiram: usize, recuo: usize,
     piscando: bool, segundo: u64,
 }
 
@@ -67,6 +70,7 @@ pub unsafe fn abre(q: &Quadro) -> bool {
         pixels: vec![0; larg * alt], m,
         quer: vec![VAZIA; m.colunas * m.linhas], mostra: vec![VAZIA; m.colunas * m.linhas],
         x: 0, y: 0, cor: NORMAL,
+        passado: vec![VAZIA; m.colunas * PASSADO], subiram: 0, recuo: 0,
         piscando: false, segundo: u64::MAX,
     };
     j.tela().moldura(&Spleen, "Terminal");
@@ -79,6 +83,7 @@ pub unsafe fn abre(q: &Quadro) -> bool {
 
 pub fn escreve(texto: fmt::Arguments) {
     usa(|j| {
+        j.recuo = 0;
         let _ = fmt::write(j, texto);
         j.mostra_texto();
     });
@@ -109,10 +114,22 @@ pub fn cor_atual() -> u32 {
 pub fn limpa() {
     usa(|j| {
         j.quer.fill(VAZIA);
-        (j.x, j.y) = (0, 0);
+        (j.x, j.y, j.recuo) = (0, 0, 0);
         j.mostra_texto();
     });
 }
+
+/// Mostra o que ja subiu, ou volta, quase uma tela por vez. Qualquer texto novo volta para o fim.
+pub fn rola(para_cima: bool) {
+    usa(|j| {
+        let passo = j.m.linhas - 2;
+        j.recuo = if para_cima { (j.recuo + passo).min(j.subiram.min(PASSADO)) } else { j.recuo.saturating_sub(passo) };
+        j.mostra_texto();
+    });
+}
+
+/// Volta para o fim do texto
+pub fn no_fim() { usa(|j| if j.recuo != 0 { j.recuo = 0; j.mostra_texto(); }); }
 
 /// Chamada enquanto o kernel espera: move o relogio e o robozinho
 pub fn anima(ms: u64) {
@@ -171,6 +188,9 @@ impl Janela {
     fn pula_linha(&mut self) {
         if self.y + 1 < self.m.linhas { self.y += 1; return; }
         let c = self.m.colunas;
+        let onde = self.subiram % PASSADO * c;
+        self.passado[onde..onde + c].copy_from_slice(&self.quer[..c]);
+        self.subiram += 1;
         self.quer.copy_within(c.., 0);
         let ultima = self.quer.len() - c;
         self.quer[ultima..].fill(VAZIA);
@@ -181,7 +201,12 @@ impl Janela {
         let colunas = self.m.colunas;
         for i in 0..self.quer.len() {
             let (linha, coluna) = (i / colunas, i % colunas);
-            let cel = Celula { cursor: linha == self.y && coluna == self.x, ..self.quer[i] };
+            let cel = if linha < self.recuo {
+                self.passado[(self.subiram + linha - self.recuo) % PASSADO * colunas + coluna]
+            } else {
+                let linha = linha - self.recuo;
+                Celula { cursor: linha == self.y && coluna == self.x, ..self.quer[linha * colunas + coluna] }
+            };
             if cel == self.mostra[i] { continue; }
             self.mostra[i] = cel;
             let (frente, fundo) = if cel.cursor { (FUNDO_JANELA, CLARO) } else { (cel.cor, FUNDO_JANELA) };

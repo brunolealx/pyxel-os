@@ -19,6 +19,17 @@ static SEGURAS: AtomicU8 = AtomicU8::new(0);
 static MAIUSCULAS: AtomicBool = AtomicBool::new(false);
 static ESPECIAL: AtomicBool = AtomicBool::new(false);
 
+// As teclas que nao sao letras chegam ao terminal com estes numeros
+pub const CIMA: u8 = 128;
+pub const BAIXO: u8 = 129;
+pub const ESQUERDA: u8 = 130;
+pub const DIREITA: u8 = 131;
+pub const COMECO: u8 = 132;
+pub const FIM: u8 = 133;
+pub const APAGA: u8 = 134;
+pub const PAGINA_CIMA: u8 = 135;
+pub const PAGINA_BAIXO: u8 = 136;
+
 // Posicao = codigo da tecla; zero = nada
 const NORMAL: &[u8; 0x3A] = b"\0\x1b1234567890-=\x08\tqwertyuiop'[\r\0asdfghjkl\0~'\0]zxcvbnm,.;\0*\0 ";
 const COM_SHIFT: &[u8; 0x3A] = b"\0\x1b!@#$%\0&*()_+\x08\tQWERTYUIOP`{\r\0ASDFGHJKL\0^\"\0}ZXCVBNM<>:\0*\0 ";
@@ -62,7 +73,7 @@ pub unsafe fn liga() {
     esvazia();
 }
 
-// Chamada na interrupcao. None para tecla solta, de modo ou sem letra.
+// Chamada na interrupcao
 pub fn le() -> Option<u8> {
     if unsafe { pega(ESTADO) } & CHEGOU == 0 { return None; }
     let codigo = unsafe { pega(DADO) };
@@ -87,7 +98,11 @@ fn evento(especial: bool, tecla: u8, desceu: bool) -> Option<u8> {
     }
     if !desceu { return None; }
     if especial {
-        return match tecla { 0x1C => Some(b'\r'), 0x35 => Some(b'/'), _ => None };
+        return match tecla { 0x1C => Some(b'\r'), 0x35 => Some(b'/'),
+            0x48 => Some(CIMA), 0x50 => Some(BAIXO), 0x4B => Some(ESQUERDA), 0x4D => Some(DIREITA),
+            0x47 => Some(COMECO), 0x4F => Some(FIM), 0x53 => Some(APAGA), 0x49 => Some(PAGINA_CIMA), 0x51 => Some(PAGINA_BAIXO),
+            _ => None,
+        };
     }
     if tecla == 0x3A { MAIUSCULAS.fetch_xor(true, Relaxed); return None; }
     let seguras = SEGURAS.load(Relaxed);
@@ -125,7 +140,9 @@ const DO_USB: [u8; 0x61] = [
     0x31, 0x18, 0x19, 0x10, 0x13, 0x1F, 0x14, 0x16, 0x2F, 0x11, 0x2D, 0x15, 0x2C, // N a Z
     0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, // 1 a 0
     0x1C, 0x01, 0x0E, 0x0F, 0x39, 0x0C, 0x0D, 0x1A, 0x1B, 0x2B, 0x2B, 0x27, 0x28, 0x29, 0x33, 0x34, 0x35, 0x3A,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, // F1 as setas e o Num Lock
+    0x3B, 0x3C, 0x3D, 0x3E, 0x3F, 0x40, 0x41, 0x42, 0x43, 0x44, 0x57, 0x58, 0, 0x46, 0, // F1 a F12, e as tres do lado
+    E_ESPECIAL | 0x52, E_ESPECIAL | 0x47, E_ESPECIAL | 0x49, E_ESPECIAL | 0x53, E_ESPECIAL | 0x4F, E_ESPECIAL | 0x51, // Insert, Home, Page Up, Delete, End, Page Down
+    E_ESPECIAL | 0x4D, E_ESPECIAL | 0x4B, E_ESPECIAL | 0x50, E_ESPECIAL | 0x48, 0x45, // setas e Num Lock
     E_ESPECIAL | 0x35, 0x37, 0x4A, 0x4E, E_ESPECIAL | 0x1C, 0x4F, 0x50, 0x51, 0x4B, 0x4C, 0x4D, 0x47, 0x48, 0x49, 0x52, 0x53, 0x56,
 ];
 // Ctrl, Shift, Alt e Windows da esquerda, e depois os da direita

@@ -167,6 +167,16 @@ pub fn tem_letra() -> bool { TIRADAS.load(Relaxed) != POSTAS.load(Acquire) }
 /// A proxima letra, se ja chegou alguma
 pub fn letra_pronta() -> Option<u8> { tira() }
 
+/// Uma letra que ja deve estar chegando, como o resto do codigo de uma seta
+pub fn letra_em(ms: u64) -> Option<u8> {
+    let fim = agora() + ms;
+    loop {
+        if let Some(l) = tira() { return Some(l); }
+        if agora() >= fim { return None; }
+        espera(1);
+    }
+}
+
 /// Dorme ate chegar uma letra, do teclado ou da serial. So o terminal chama.
 pub fn letra() -> u8 {
     loop {

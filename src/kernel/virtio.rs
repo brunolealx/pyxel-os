@@ -1,14 +1,15 @@
 // Placas virtio 1.0, as do QEMU: o que e igual em todas, e a de rede. O disco esta em `bloco`.
 // Sem interrupcoes: o kernel pergunta se chegou algo.
-use core::ptr::{addr_of_mut, copy_nonoverlapping};
+use alloc::boxed::Box;
+use core::ptr::copy_nonoverlapping;
 use core::sync::atomic::{fence, Ordering::SeqCst};
 
 use super::memoria::{self, QUADRO};
-use super::pci::{self, Placa};
+use super::pci::Placa;
+use super::rede::Motor;
 use super::{interrupcoes, paginas};
 
 const RESERVADO: usize = 2048; // por pacote
-const PACOTE: usize = 1514;
 const CABECALHO: usize = 12; // da virtio, antes de cada pacote
 const FILA_MAX: u16 = 64;
 const RECEBE: u16 = 0;
@@ -42,14 +43,10 @@ const USADOS: u64 = 2048;
 
 pub struct Fila { base: u64, pacotes: u64, pub n: u16, pub posto: u16, pub visto: u16, numero: u16, aviso: *mut u16 }
 
-pub struct Rede { recebe: Fila, manda: Fila, mac: [u8; 6] }
-static mut REDE: Option<Rede> = None;
+struct Rede { recebe: Fila, manda: Fila, mac: [u8; 6] }
 
 /// Cada tipo de placa tem dois codigos, o de antes e o da versao 1.0
-pub fn acha(modelos: [u16; 2]) -> Option<Placa> { pci::placas().find(|p| p.marca == 0x1AF4 && modelos.contains(&p.modelo)) }
-
-const DE_REDE: [u16; 2] = [0x1000, 0x1041];
-pub fn existe() -> bool { acha(DE_REDE).is_some() }
+pub fn de_rede(p: &Placa) -> bool { p.marca == 0x1AF4 && matches!(p.modelo, 0x1000 | 0x1041) }
 
 impl Fila {
     /// Avisa que o descritor `i` esta pronto para a placa usar
@@ -157,9 +154,9 @@ pub unsafe fn liga(p: &Placa, quero: u32) -> Option<Ligada> {
     Some(Ligada { comum, avisos, passo, estado, propria })
 }
 
-unsafe fn liga_rede() -> Option<Rede> {
+pub unsafe fn liga_rede(p: &Placa) -> Option<Box<dyn Motor>> {
     const TEM_ENDERECO: u32 = 1 << 5;
-    let l = liga(&acha(DE_REDE)?, TEM_ENDERECO)?;
+    let l = liga(p, TEM_ENDERECO)?;
     let mut recebe = l.fila(RECEBE, RESERVADO)?;
     let manda = l.fila(MANDA, RESERVADO)?;
     for i in 0..recebe.n {
@@ -170,41 +167,35 @@ unsafe fn liga_rede() -> Option<Rede> {
     recebe.avisa();
     let mut mac = [0; 6];
     for (i, b) in mac.iter_mut().enumerate() { *b = ((l.propria + i as u64) as *const u8).read_volatile(); }
-    Some(Rede { recebe, manda, mac })
+    Some(Box::new(Rede { recebe, manda, mac }))
 }
 
-fn rede() -> Option<&'static mut Rede> { unsafe { (*addr_of_mut!(REDE)).as_mut() } }
+impl Motor for Rede {
+    fn mac(&self) -> [u8; 6] { self.mac }
 
-/// Liga a placa na primeira vez, e devolve o endereco dela
-pub fn acorda() -> Option<[u8; 6]> {
-    if rede().is_none() { unsafe { *addr_of_mut!(REDE) = liga_rede(); } }
-    rede().map(|r| r.mac)
-}
-
-pub fn manda(pacote: &[u8]) -> bool {
-    let Some(r) = rede() else { return false };
-    if pacote.len() > PACOTE { return false; }
-    let f = &mut r.manda;
-    // Um pacote por vez, sempre no mesmo lugar: antes de mexer nele, a placa tem que ter acabado
-    let fim = interrupcoes::agora() + 100;
-    while f.visto != f.posto {
-        if f.tira().is_none() && interrupcoes::agora() > fim { return false; }
+    fn manda(&mut self, pacote: &[u8]) -> bool {
+        let f = &mut self.manda;
+        // Um pacote por vez, sempre no mesmo lugar: antes de mexer nele, a placa tem que ter acabado
+        let fim = interrupcoes::agora() + 100;
+        while f.visto != f.posto {
+            if f.tira().is_none() && interrupcoes::agora() > fim { return false; }
+        }
+        unsafe {
+            copy_nonoverlapping(pacote.as_ptr(), f.pacote(0).add(CABECALHO), pacote.len());
+            f.descritor(0).write(Descritor { endereco: f.pacote(0) as u64, tam: (CABECALHO + pacote.len()) as u32, marcas: 0, prox: 0 });
+        }
+        f.poe(0);
+        f.avisa();
+        true
     }
-    unsafe {
-        copy_nonoverlapping(pacote.as_ptr(), f.pacote(0).add(CABECALHO), pacote.len());
-        f.descritor(0).write(Descritor { endereco: f.pacote(0) as u64, tam: (CABECALHO + pacote.len()) as u32, marcas: 0, prox: 0 });
-    }
-    f.poe(0);
-    f.avisa();
-    true
-}
 
-pub fn recebe(para: &mut [u8]) -> Option<usize> {
-    let f = &mut rede()?.recebe;
-    let (i, tam) = f.tira()?;
-    let tam = tam.min(RESERVADO).saturating_sub(CABECALHO).min(para.len());
-    unsafe { copy_nonoverlapping(f.pacote(i).add(CABECALHO), para.as_mut_ptr(), tam); }
-    f.poe(i);
-    f.avisa();
-    Some(tam)
+    fn recebe(&mut self, para: &mut [u8]) -> Option<usize> {
+        let f = &mut self.recebe;
+        let (i, tam) = f.tira()?;
+        let tam = tam.min(RESERVADO).saturating_sub(CABECALHO).min(para.len());
+        unsafe { copy_nonoverlapping(f.pacote(i).add(CABECALHO), para.as_mut_ptr(), tam); }
+        f.poe(i);
+        f.avisa();
+        Some(tam)
+    }
 }

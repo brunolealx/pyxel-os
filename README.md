@@ -15,17 +15,41 @@ Sistema operacional do Bruno, feito do zero em Rust (no_std, direto na UEFI).
 - v1.13 - sem o planeta no fundo
 - v1.14 - lê o SSD NVMe
 - v1.15 - revisão do kernel: funciona em computadores sem o timer antigo, e abre programas grandes
+- v1.16 - terminal que entende português e inglês, mais hardware, novo e antigo (rede, discos, CD, USB 1), e drivers de Linux, Windows e Mac reconhecidos
 
 Nasceu em 25/12/2026. Arquitetura: interface, serviços, kernel e drivers em Rust; Assembly só no baixo nível.
 
 `BOOTX64.EFI.b64` é o sistema pronto (base64). O iniciador baixa e decodifica a cada abertura.
 
-O kernel próprio fica em `src/kernel/`. Na abertura ele sai da UEFI e fica com o computador: memória, interrupções, timer, teclado, tela, rede, disco e energia. A janela é desenhada pelo mesmo `linux/programas/nucleo` da versão Linux.
+O kernel próprio fica em `src/kernel/` e é 100% Rust: nada de C, nem bibliotecas de fora. O pouco de Assembly que o processador exige fica dentro do próprio Rust, e os testes conferem essa regra. Na abertura ele sai da UEFI e fica com o computador: memória, interrupções, timer, teclado, tela, rede, disco e energia. A janela é desenhada pelo mesmo `linux/programas/nucleo` da versão Linux.
 
-- Ele assume sozinho quando sabe usar a tela e a placa de rede (virtio, a do QEMU). Em outros computadores o Pyxel fica na UEFI, como antes, e o comando `kernel` passa para ele. Para ficar na UEFI no QEMU, segure `u` na abertura.
-- Aparelhos que ele conhece: teclados PS/2 e USB, rede virtio 1.0, discos virtio, IDE e NVMe e pendrives com FAT16 ou FAT32, só para leitura. O USB é pelo controlador xHCI (USB 3), que também cuida dos aparelhos USB 1 e 2. Ainda não conhece mouse, SATA, NTFS (a do Windows) nem placas de rede de verdade.
-- `arquivos pendrive`, `mostra pendrive/X` e `rodar pendrive/X` usam o pendrive; o segundo é `pendrive2`. Para o SSD, `ssd` no lugar.
+- Em uma máquina virtual (QEMU, VirtualBox, VMware), ele assume sozinho quando sabe usar a tela e a placa de rede. Em um computador de verdade o Pyxel fica na UEFI, e o comando `kernel` passa para ele. Para ficar na UEFI na máquina virtual, segure `u` na abertura.
+- Aparelhos que ele conhece:
+  - teclados PS/2 e USB; ainda não o mouse
+  - USB pelo controlador xHCI (USB 3), com pendrives e hubs, que podem entrar e sair com o Pyxel ligado. Nos computadores de antes de 2010 (UHCI), só teclados que já estavam ligados na abertura, direto no computador.
+  - rede virtio, Intel PRO/1000, Realtek 8139, NE2000 e AMD PCnet; ainda não o Wi-Fi
+  - discos virtio, SATA (AHCI), NVMe e IDE, pendrives e leitores de CD, com FAT12, FAT16, FAT32 e ISO 9660. Só para leitura: nenhum driver tem ordem de escrever. NTFS, ext4, APFS e outros ele só reconhece pelo nome.
+- Reconhece drivers de outros sistemas postos na pasta `drivers` do disco: `.ko` do Linux, `.sys` e `.inf` do Windows, `.kext` do Mac. O comando `drivers` diz de quem é, que placas atende e se alguma está neste computador. Ele não roda esses drivers: cada um só funciona dentro do kernel para o qual foi feito.
 - Roda até 15 programas ao mesmo tempo, dos que vêm com o sistema ou da pasta `programas` do disco. Um programa só mexe na própria memória: se errar, só ele para. Como fazer um está em [`programas/`](programas/).
+
+### O terminal
+
+Escreva o que você quer, em português ou inglês. `help` mostra tudo, e `help open` explica um comando.
+
+| Comando | O que faz |
+|---|---|
+| `open X`, `abrir X` | abre uma pasta, um arquivo ou um programa |
+| `back`, `voltar` | volta para a pasta de antes |
+| `start "X"`, `iniciar X` | começa o programa X; com `&` no fim, ele roda atrás |
+| `close X`, `fechar X` | fecha o programa X; `close all` fecha todos |
+
+- Toda lista tem números: digite `2` para abrir o segundo item.
+- Frases simples valem: `quero abrir o programa ola`.
+- Errou uma letra? Ele deixa a frase certa pronta, e Enter confirma.
+- `open pendrive` abre o pendrive; o segundo é `pendrive2`, e o SSD é `ssd`. `disks` mostra todos os discos.
+- Tab completa, as setas repetem e corrigem, e Page Up mostra o que já passou.
+
+### Compilar e testar
 
 Para compilar: `cargo build --release --target x86_64-unknown-uefi`. `python3 testes/kernel.py` testa tudo no QEMU, com uma ponte de mentira no lugar do Claude.
 

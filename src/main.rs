@@ -155,7 +155,7 @@ fn banner(st: &Sistema) {
     cor(st, VERDE);
     print_str(st, "\r\n  ================================\r\n");
     cor(st, BRANCO);
-    print_str(st, "        PYXEL OS - v1.15\r\n");
+    print_str(st, "        PYXEL OS - v1.16\r\n");
     cor(st, CIANO);
     print_str(st, "   o sistema operacional do Bruno\r\n");
     cor(st, VERDE);
@@ -189,7 +189,7 @@ fn comando(st: &Sistema, conversa: &mut claude::Conversa, linha: &[u8]) -> bool 
         print_str(st, "    kernel  - passa o comando para o kernel\r\n");
     } else if igual(linha, "sobre") {
         cor(st, CIANO);
-        print_str(st, "  Pyxel OS v1.15 - feito do zero pelo Bruno\r\n");
+        print_str(st, "  Pyxel OS v1.16 - feito do zero pelo Bruno\r\n");
         print_str(st, "  em Rust, sem biblioteca. Nasceu em 25/12/2026.\r\n");
         print_str(st, match st {
             Sistema::Uefi(..) => "  No comando: a UEFI. O kernel do Pyxel abre\r\n  com o comando kernel.\r\n",
@@ -220,7 +220,7 @@ fn comando(st: &Sistema, conversa: &mut claude::Conversa, linha: &[u8]) -> bool 
         } else if contem(linha, "quem") {
             print_str(st, "  Pyxel: Sou o Pyxel, o assistente do Bruno,\r\n  agora dentro do Pyxel OS.\r\n");
         } else if contem(linha, "versao") {
-            print_str(st, "  Pyxel: Estamos na v1.15, Bruno.\r\n");
+            print_str(st, "  Pyxel: Estamos na v1.16, Bruno.\r\n");
         } else if contem(linha, "tchau") {
             print_str(st, "  Pyxel: Tchau, Bruno! Digita 'sair'\r\n  pra desligar.\r\n");
         } else if contem(linha, "obrigado") || contem(linha, "valeu") {
@@ -285,7 +285,7 @@ struct Snp {
 
 // Por onde os pacotes entram e saem
 #[derive(Clone, Copy)]
-enum Placa { Uefi(*mut Snp), Virtio }
+enum Placa { Uefi(*mut Snp), Kernel }
 
 fn soma16(dados: &[u8]) -> u16 {
     let mut soma: u32 = 0;
@@ -402,7 +402,7 @@ fn print_ip(st: &Sistema, nome: &str, ip: &[u8; 4]) {
 
 // Envia um pacote. Na UEFI, espera a placa devolver o buffer.
 fn envia(st: &Sistema, placa: Placa, pkt: &[u8]) -> bool {
-    let snp = match placa { Placa::Uefi(p) => p, Placa::Virtio => return kernel::virtio::manda(pkt) };
+    let snp = match placa { Placa::Uefi(p) => p, Placa::Kernel => return kernel::rede::manda(pkt) };
     let s = unsafe { &*snp };
     // header_size 0: o cabecalho Ethernet ja vai pronto dentro do pacote
     if (s.transmit)(snp, 0, pkt.len(), pkt.as_ptr(), null_mut(), null_mut(), null_mut()) != 0 {
@@ -419,7 +419,7 @@ fn envia(st: &Sistema, placa: Placa, pkt: &[u8]) -> bool {
 
 // O proximo pacote que chegou, se houver
 fn recebe(placa: Placa, buf: &mut [u8]) -> Option<usize> {
-    let snp = match placa { Placa::Uefi(p) => p, Placa::Virtio => return kernel::virtio::recebe(buf) };
+    let snp = match placa { Placa::Uefi(p) => p, Placa::Kernel => return kernel::rede::recebe(buf) };
     let mut tam = buf.len();
     let r = unsafe { ((*snp).receive)(snp, null_mut(), &mut tam, buf.as_mut_ptr(), null_mut(), null_mut(), null_mut()) };
     if r == 0 { Some(tam.min(buf.len())) } else { None }
@@ -450,7 +450,7 @@ fn conversa_dhcp(st: &Sistema, placa: Placa, mac: &[u8], oferta: Option<&Respost
 fn liga_rede(st: &Sistema, detalhes: bool) -> Option<tcp::Rede> {
     let achada = match st {
         Sistema::Uefi(st, imagem) => acha_placa(st, *imagem),
-        Sistema::Kernel => kernel::virtio::acorda().map(|mac| (Placa::Virtio, mac)),
+        Sistema::Kernel => kernel::rede::acorda().map(|mac| (Placa::Kernel, mac)),
     };
     cor(st, CIANO);
     let rede = match achada {
