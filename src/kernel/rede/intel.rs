@@ -41,7 +41,7 @@ struct Recebido { endereco: u64, tam: u16, soma: u16, estado: u8, erros: u8, ext
 #[derive(Clone, Copy)]
 struct Enviado { endereco: u64, tam: u16, soma: u8, ordem: u8, estado: u8, inicio: u8, extra: u16 }
 
-struct Intel { r: Registros, filas_novas: bool, recebidos: *mut Recebido, enviados: *mut Enviado, pacotes: u64, prox_r: usize, prox_e: usize, mac: [u8; 6] }
+struct Intel { r: Registros, filas_novas: bool, recebidos: *mut Recebido, enviados: *mut Enviado, pacotes: u64, prox_r: usize, prox_e: usize, mac: [u8; 6], devolvi: bool }
 
 #[derive(Clone, Copy, PartialEq)]
 enum Familia { Primeira, PciExpress, VariasFilas }
@@ -141,7 +141,7 @@ pub unsafe fn liga(p: &Placa) -> Option<Box<dyn Motor>> {
         if familia == Familia::VariasFilas { r.poe(CABO, 1 << 26 | 1 << 21 | 0x1200); }
         ligado(4000);
     }
-    Some(Box::new(Intel { r, filas_novas: familia == Familia::VariasFilas, recebidos, enviados, pacotes, prox_r: 0, prox_e: 0, mac }))
+    Some(Box::new(Intel { r, filas_novas: familia == Familia::VariasFilas, recebidos, enviados, pacotes, prox_r: 0, prox_e: 0, mac, devolvi: false }))
 }
 
 impl Motor for Intel {
@@ -181,7 +181,12 @@ impl Motor for Intel {
                     let v = d.read_volatile();
                     (v.estado, v.erros != 0, v.tam)
                 };
-                if estado & FEITO == 0 { return None; }
+                if estado & FEITO == 0 {
+                    // As escritas podem ficar paradas no caminho ate alguem ler algo da placa. No KVM ficam mesmo: sem isto,
+                    // ela nunca sabe dos lugares devolvidos, e para de receber.
+                    if core::mem::take(&mut self.devolvi) { self.r.le(ESTADO); }
+                    return None;
+                }
                 fence(SeqCst);
                 let bom = estado & INTEIRO != 0 && !com_erro;
                 let tam = (tam as usize).min(RESERVADO).min(para.len());
@@ -190,6 +195,7 @@ impl Motor for Intel {
                 d.write_volatile(Recebido { endereco: onde, tam: 0, soma: 0, estado: 0, erros: 0, extra: 0 });
                 fence(SeqCst);
                 self.r.poe(FILA_R + 0x18, i as u32);
+                self.devolvi = true;
                 self.prox_r = (i + 1) % DE_RECEBER;
                 if bom { return Some(tam); }
             }
