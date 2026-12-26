@@ -462,7 +462,9 @@ CASOS = {
         ('open "1"', "Nao achei"), ('write "1 coisa.txt" comeco', "Guardado"), ("list", r"\n +1 +\d+  0.txt\r"), ("write 1 coisa.txt fim", "Guardado em /caixa/1 coisa.txt"),
         ('open "1 coisa.txt"', r"\ncomeco\r\nfim\r\npyxel"), ("open 0.txt", r"\noutro\r\nnumero\r\npyxel")], SAIU),
     # Um clique em uma opcao responde: a 1 do comeco, e a 0, que volta
-    "mouse nas opcoes": ("std", [(None, "pyxel> $"), (Mouse((100, 72 + 16 * 10 + 8, "clique")), r"MEUS ARQUIVOS(.*\n)*.*numero> $"), (Mouse((100, 72 + 16 * 9 + 8, "clique")), r"^0\r\n(.*\n)*.*O que voce quer(.*\n)*pyxel> $")], SAIU),
+    "mouse nas opcoes": ("std", [(None, "pyxel> $"), (Mouse((100, 72 + 16 * 10 + 8, "clique")), r"MEUS ARQUIVOS(.*\n)*.*numero> $"), (Mouse((100, 72 + 16 * 9 + 8, "clique")), r"^0\r\n(.*\n)*.*O que voce quer(.*\n)*pyxel> $"),
+        # A seta sai de cima do texto antes da foto
+        (Mouse((1200, 300, "")), "")], SAIU),
     # Tudo por numeros, como uma pessoa que nao sabe nenhum comando
     "casa passo a passo": ("std", [(None, r"O que voce quer fazer(.*\n)*.* 7  Desligar(.*\n)*pyxel> $"), ("1", r"MEUS ARQUIVOS(.*\n)*.* 0  Voltar(.*\n)*.*numero> $"),
         ("2", r"PRIMEIRA VEZ(.*\n)*.*numero> $"), ("1", r"Pronto!(.*\n)*.*continuar> $"), ("\r", "Nome> $"), ("a/b", "nao serve(.*\n)*.*Nome> $"), ("compras", r"Em qual pasta guardo compras.txt(.*\n)*.*numero> $"),
