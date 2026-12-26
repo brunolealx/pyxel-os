@@ -108,7 +108,7 @@ pub unsafe fn liga(p: &Placa) -> Option<Box<dyn Motor>> {
     if mac == [0; 6] || mac == [0xFF; 6] { return None; }
 
     let base = memoria_baixa(4096 + DE_RECEBER * RESERVADO)?;
-    let mut x = Pro100 { r, base, prox: 0, mac };
+    let x = Pro100 { r, base, prox: 0, mac };
     for i in 0..DE_RECEBER { x.solta(i, i == DE_RECEBER - 1); }
     fence(SeqCst);
     // Os enderecos sao contados do zero

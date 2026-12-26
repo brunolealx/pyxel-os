@@ -25,6 +25,7 @@ Sistema operacional do Bruno, feito do zero em Rust (no_std, direto na UEFI).
 - v1.23 - o USB 1 dos Intel e VIA (UHCI) completo, com pendrives, hubs e aparelhos que entram e saem
 - v1.24 - se nenhuma tecla chegar em 20 segundos, mostra sozinho o computador e as peças, para uma foto
 - v1.25 - rede com cabo nas placas que os computadores de verdade têm: Intel de 2006 para cá, Realtek de 1 Gb/s e Intel PRO/100
+- v1.26 - a rede aguenta redes movimentadas e pacotes estragados: prazos pelo relógio, soma de verificação no DHCP, e a Realtek 8139 não fica mais muda quando a fila enche
 
 Nasceu em 25/12/2026. Arquitetura: interface, serviços, kernel e drivers em Rust; Assembly só no baixo nível.
 

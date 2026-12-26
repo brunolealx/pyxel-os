@@ -1,7 +1,7 @@
 // TCP proprio do Pyxel OS: uma conexao por vez, em cima da placa de rede.
 use core::ptr::addr_of_mut;
 
-use crate::{envia, espera, recebe, soma16, Placa, Sistema};
+use crate::{agora, envia, espera, recebe, soma16, soma_com_enderecos, Placa, Sistema};
 
 #[derive(Clone, Copy)]
 pub struct Rede { pub placa: Placa, pub mac: [u8; 6], pub ip: [u8; 4], pub mascara: [u8; 4], pub gateway: [u8; 4] }
@@ -64,27 +64,18 @@ fn acha_mac(st: &Sistema, rede: &Rede, ip: &[u8; 4]) -> Option<[u8; 6]> {
     let mut buf = [0u8; 1514];
     for _ in 0..4 {
         manda_arp(st, rede, false, &[0; 6], ip);
-        let mut ms = 0;
-        while ms < 1000 {
+        let fim = agora(st) + 1000;
+        while agora(st) < fim {
             match recebe(rede.placa, &mut buf) {
                 Some(n) => if let Some((mac, de)) = trata_arp(st, rede, &buf[..n]) { if de == *ip { return Some(mac); } },
-                None => { espera(st, 1); ms += 1; }
+                None => espera(st, 1),
             }
         }
     }
     None
 }
 
-// Soma de verificacao do TCP; da zero quando o pacote recebido esta certo
-fn soma_tcp(de: &[u8], para: &[u8], seg: &[u8]) -> u16 {
-    let mut p = [0u8; 12];
-    p[..4].copy_from_slice(de);
-    p[4..8].copy_from_slice(para);
-    p[9] = 6;
-    p[10..12].copy_from_slice(&(seg.len() as u16).to_be_bytes());
-    let s = !soma16(&p) as u32 + !soma16(seg) as u32;
-    !((s & 0xFFFF) + (s >> 16)) as u16
-}
+fn soma_tcp(de: &[u8], para: &[u8], seg: &[u8]) -> u16 { soma_com_enderecos(6, de, para, seg) }
 
 impl Conexao {
     pub fn abre(st: &Sistema, rede: &Rede, ip: [u8; 4], porta: u16) -> Result<Conexao, Falha> {
@@ -106,9 +97,9 @@ impl Conexao {
             c.seq = seq;
             c.segmento(st, SYN, &[]);
             c.seq = seq.wrapping_add(1);
-            let mut ms = 0;
-            while ms < 1500 {
-                if !c.escuta(st) { espera(st, 1); ms += 1; }
+            let fim = agora(st) + 1500;
+            while agora(st) < fim {
+                if !c.escuta(st) { espera(st, 1); }
                 match c.estado {
                     Estado::Abrindo => {}
                     Estado::Caiu => return Err(Falha::Recusou),
@@ -223,11 +214,11 @@ impl Conexao {
                 self.seq = inicio;
                 self.segmento(st, ACK | PSH, pedaco);
                 self.seq = fim;
-                let mut ms = 0;
-                while ms < 500 << tentativa.min(3) {
+                let limite = agora(st) + (500 << tentativa.min(3));
+                while agora(st) < limite {
                     if self.confirmado == fim { foi = true; break; }
                     if self.estado == Estado::Caiu { return false; }
-                    if !self.escuta(st) { espera(st, 1); ms += 1; }
+                    if !self.escuta(st) { espera(st, 1); }
                 }
                 if foi { break; }
             }

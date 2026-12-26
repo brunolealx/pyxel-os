@@ -1,13 +1,13 @@
 // Comando `claude`: manda a pergunta para a ponte (programa que roda num PC com
 // o Claude Code) e mostra a resposta conforme ela chega. Protocolo em ponte/README.md.
 use crate::tcp::{Conexao, Estado, Falha, Rede};
-use crate::{cor, espera, igual, le_arquivo, le_linha, le_tecla, print, print_num, print_str, sha, tamanho};
+use crate::{agora, cor, espera, igual, le_arquivo, le_linha, le_tecla, print, print_num, print_str, sha, tamanho};
 use crate::{Sistema, AMARELO, BRANCO, CIANO, ESC, LINHA_MAX, VERDE};
 
 const ARQUIVO: &str = "\\EFI\\BOOT\\PONTE.TXT";
 const FIM: u8 = 0x04;
 const ERRO: u8 = 0x15;
-const ESPERA_MAX: usize = 5 * 60 * 1000;
+const ESPERA_MAX: u64 = 5 * 60 * 1000;
 const RECUO: usize = 2;
 
 struct Ponte { ip: [u8; 4], porta: u16, senha: [u8; 64] }
@@ -119,15 +119,13 @@ fn apaga_linha(st: &Sistema) {
 
 // Proximo byte da ponte; None se cancelou, caiu ou demorou demais
 fn proximo(st: &Sistema, con: &mut Conexao, cancelou: &mut bool) -> Option<u8> {
-    let mut ms = 0;
+    let fim = agora(st) + ESPERA_MAX;
     loop {
         if let Some(b) = con.le(st) { return Some(b); }
-        if con.estado != Estado::Aberta || ms > ESPERA_MAX { return None; }
-        if !con.escuta(st) {
-            if le_tecla(st) == Some(ESC) { *cancelou = true; return None; }
-            espera(st, 2);
-            ms += 2;
-        }
+        if con.estado != Estado::Aberta || agora(st) > fim { return None; }
+        let chegou = con.escuta(st);
+        if le_tecla(st) == Some(ESC) { *cancelou = true; return None; }
+        if !chegou { espera(st, 2); }
     }
 }
 

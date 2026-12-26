@@ -358,6 +358,10 @@ CASOS = {
     "sem placa conhecida": ("std", [(None, "")], []),
     **{f"rede em {k}": ("std", [(None, "pyxel> ")] + ([("prova realtek", "driver das Realtek de 1 Gb"), ("prova memoria", "memoria certa")] if "1 Gb" in k else []) + [("rede", "Estamos na rede"), ("claude oi", r"Pronto\.\r"), ("claude", "voce> "), ("tudo bem?", r"Pronto\.\r"), ("sair", "pyxel> "), ("rede", "Estamos na rede")], SAIU)
        for k in PLACAS if "sem placa" not in k},
+    **{f"rede movimentada em {k}": ("std", [(None, "pyxel> "), ("rede", "Estamos na rede"), ("claude oi", r"Pronto\.\r"), ("claude", "voce> "), ("tudo bem?", r"Pronto\.\r"), ("novo", "Conversa nova(.*\n)*.*voce> "), ("demora", "pensando"), ("\x1b", "Cancelado"), ("sair", "pyxel> ")], SAIU)
+       for k in ("virtio", *PLACAS) if "sem placa" not in k and "Realtek de" not in k},
+    **{f"pacotes estragados em {k}": ("std", [(None, "pyxel> ")] + [(c, r"pyxel> $", (0, 60)) for c in ("rede", "claude oi") * 5] + [("CALA", ""), ("rede", "Estamos na rede"), ("claude oi", r"Pronto\.\r"), ("prova memoria", "memoria certa")], SAIU)
+       for k in ("virtio", *PLACAS) if "sem placa" not in k and "Realtek de" not in k},
     "comandos antigos": ("none", [("sobre", "Nasceu em"), ("eco abc", "  abc"), ("kernel xyz", "pilha ou panico"), ("sair", "desligando")], []),
 }
 # Os mesmos passos, em um computador que so tem USB 2
@@ -441,7 +445,7 @@ def confere_tela(foto, momento, serial, limpou):
     return faltou
 
 
-def ponte(pasta, problemas):
+def ponte(pasta, problemas, nome):
     """Faz o papel do Ponte.exe, com o protocolo de ponte/README.md."""
     senha = os.urandom(32).hex()
     porta = socket.create_server(("127.0.0.1", 0))
@@ -449,13 +453,31 @@ def ponte(pasta, problemas):
     # Como cada pergunta tem que chegar: C continua a conversa, N comeca outra
     certos = [("N", b"oi"), ("C", b"tudo bem?"), ("N", b"demora"), ("C", b"erro")]
 
+    def responde_sempre(c):
+        # Com a rede estragada, o que importa e nao travar
+        try:
+            with c, c.makefile("rb") as f:
+                c.sendall(f"PYXEL1 {'0' * 32}\n".encode())
+                f.read(int(f.read(72).split()[1]))
+                for i in range(0, len(RESPOSTA), 40):
+                    c.sendall(RESPOSTA[i:i + 40].encode())
+                    time.sleep(0.02)
+                c.sendall(b"\x04")
+                f.read()
+        except (OSError, ValueError, IndexError):
+            pass
+
     def atende():
+        while "pacotes" in nome:
+            threading.Thread(target=responde_sempre, args=(porta.accept()[0],), daemon=True).start()
         for modo, texto in certos:
             c, _ = porta.accept()
             with c, c.makefile("rb") as f:
                 sorteado = os.urandom(16).hex()
                 c.sendall(f"PYXEL1 {sorteado}\n".encode())
                 cabeca = f.read(72).decode().split()
+                if len(cabeca) < 3:
+                    continue  # desistiu com Esc antes de perguntar
                 pergunta = f.read(int(cabeca[1]))
                 prova = hmac.new(senha.encode(), (sorteado + cabeca[0]).encode() + pergunta, hashlib.sha256).hexdigest()
                 if (cabeca[0], pergunta, cabeca[2]) != (modo, texto, prova):
@@ -476,6 +498,100 @@ def ponte(pasta, problemas):
                     f.read()
 
     threading.Thread(target=atende, daemon=True).start()
+
+
+class Cabo:
+    """Fica no meio do cabo, entre a rede e a placa: passa tudo adiante, e poe junto o que uma rede de verdade tem (ou lixo)."""
+
+    def __init__(self, t, nome):
+        self.t, self.lixo, self.anda = t, "estragados" in nome, True
+        self.sorte = random.Random(nome + os.environ.get('SORTE', ''))
+        self.mac = bytes(6)
+        self.vistos = []
+        self.lados = {}
+        for lado in ("rede", "placa"):
+            self.lados[lado] = s = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+            s.bind(f"{t}/{lado}.nosso")
+        threading.Thread(target=self.passa, daemon=True).start()
+        threading.Thread(target=self.enche, daemon=True).start()
+
+    def opcoes(self):
+        uma = lambda id, lado: f"dgram,id={id},local.type=unix,local.path={self.t}/{lado}.dele,remote.type=unix,remote.path={self.t}/{lado}.nosso"
+        return ["-netdev", "user,id=fora", "-netdev", uma("meio", "rede"), "-netdev", uma("rede", "placa"),
+                "-netdev", "hubport,id=p1,hubid=1,netdev=fora", "-netdev", "hubport,id=p2,hubid=1,netdev=meio"]
+
+    def manda(self, lado, b):
+        try:
+            self.lados[lado].sendto(b, socket.MSG_DONTWAIT, f"{self.t}/{lado}.dele")
+        except OSError:
+            pass  # a fila encheu, como na vida real
+
+    def passa(self):
+        while True:
+            for s in select.select(list(self.lados.values()), [], [])[0]:
+                b = s.recv(65536)
+                if s is self.lados["placa"]:
+                    self.mac = b[6:12]
+                    self.manda("rede", b)
+                    continue
+                if self.lixo and self.anda:
+                    self.vistos = [*self.vistos[-20:], b]
+                    for _ in range(3):
+                        self.manda("placa", self.estraga(b))
+                if not self.lixo and b[23:24] == b"\x11" and b[34:36] == b"\0\x43":
+                    # Quem da os enderecos costuma demorar, porque antes confere se alguem ja usa aquele
+                    threading.Timer(1.6, self.manda, ("placa", b)).start()
+                    continue
+                self.manda("placa", b)
+
+    def estraga(self, b):
+        s, b = self.sorte, bytearray(b)
+        for _ in range(s.choice([1, 1, 2, 5, 40])):
+            # Mais nos cabecalhos do que nos dados
+            onde = s.choice([s.randrange(12, min(60, len(b))), s.randrange(len(b)), min(282 + s.randrange(40), len(b) - 1)])
+            b[onde] = s.choice([0, 1, 4, 0x10, 0x45, 0x4F, 0x7F, 0x80, 0xF0, 0xFF, s.randrange(256)])
+        if s.random() < 0.3:
+            b = b[:s.randrange(1, len(b) + 1)]
+        if s.random() < 0.6 and len(b) > 54 and b[14] >> 4 == 4 and b[12:14] == b"\x08\0" and b[23] == 6:
+            # Com a soma certa, para passar da porta e chegar la dentro
+            t = 14 + (b[14] & 15) * 4
+            fim = min(14 + int.from_bytes(b[16:18], "big"), len(b))
+            if fim >= t + 20:
+                b[t + 16:t + 18] = b"\0\0"
+                d = bytes(b[26:34]) + b"\0\6" + (fim - t).to_bytes(2, "big") + bytes(b[t:fim])
+                n = sum(struct.unpack(f">{len(d + d[:0]) // 2}H", d[:len(d) // 2 * 2])) + (d[-1] << 8 if len(d) % 2 else 0)
+                while n >> 16:
+                    n = (n & 0xFFFF) + (n >> 16)
+                b[t + 16:t + 18] = (n ^ 0xFFFF).to_bytes(2, "big")
+        return bytes(b)
+
+    def alheio(self):
+        """O que passa em uma rede cheia, e nao e com o Pyxel."""
+        s = self.sorte
+        outro, ip = bytes([2, *s.randbytes(5)]), bytes([10, 0, 2, s.randrange(20, 250)])
+        def udp(de, para, dados, mac=b"\xff" * 6):
+            u = struct.pack(">4H", de, para, 8 + len(dados), 0) + dados
+            return mac + outro + b"\x08\0" + struct.pack(">BBHHHBBH", 0x45, 0, 20 + len(u), 0, 0, 64, 17, 0) + ip + b"\xff" * 4 + u
+        return s.choice([
+            lambda: b"\xff" * 6 + outro + b"\x08\6\0\1\x08\0\6\4\0\1" + outro + ip + bytes(6) + bytes([10, 0, 2, s.randrange(20, 250)]) + bytes(18),
+            lambda: udp(137, 137, s.randbytes(50)),
+            lambda: udp(67, 68, bytes([2, 1, 6, 0]) + s.randbytes(4) + bytes(20) + outro + bytes(202) + b"\x63\x82\x53\x63\x35\1\2\xff"),  # DHCP de outro computador
+            lambda: udp(1900, 1900, s.randbytes(400)),
+            lambda: self.mac + outro + b"\x86\xdd" + s.randbytes(80),
+        ])()
+
+    def enche(self):
+        s = self.sorte
+        while True:
+            time.sleep(0.002)
+            for _ in range((4 if self.lixo else 12) if self.anda and any(self.mac) else 0):
+                if not self.lixo:
+                    b = self.alheio()
+                elif self.vistos and s.random() < 0.7:
+                    b = self.estraga(s.choice(self.vistos))
+                else:
+                    b = s.choice([self.mac, b"\xff" * 6]) + s.randbytes(s.choice([0, 1, 7, 8, 20, 46, 60, 500, 1508, 1600, 4000]))
+                self.manda("placa", b)
 
 
 def disco_gpt(pasta, imagem):
@@ -675,8 +791,8 @@ def roda(nome):
         # Como o disco principal esta ligado
         tipo = "virtio" if "antiga" in nome else next((k for k in ("IDE", "SATA", "NVMe") if k in nome and not any(p in nome for p in ("SSD", "Windows", "exFAT"))), "virtio")
         ligado = {"IDE": ["ide-hd,drive=disco"], "SATA": ["ich9-ahci,id=sata", "-device", "ide-hd,bus=sata.0,drive=disco"], "NVMe": ["nvme,serial=1,drive=disco"], "virtio": ["virtio-blk-pci,drive=disco"]}[tipo]
-        if nome == "claude" or "rede em" in nome:
-            ponte(boot, faltou)
+        if nome == "claude" or "rede em" in nome or "movimentada" in nome or "pacotes" in nome:
+            ponte(boot, faltou, nome)
         disco = disco_gpt(f"{t}/disco", f"{t}/disco.img") if "GPT" in nome else f"format=raw,file=fat:rw:{t}/disco"
         if aparelhos:
             pendrive = disco_gpt(f"{t}/disco", f"{t}/pendrive.img")
@@ -706,6 +822,7 @@ def roda(nome):
         if nome.startswith("por e tirar"):
             extras += [a for n in range(TROCAS + 1) for a in ("-drive", f"if=none,id=pen{n},readonly=on,{pendrive}")]
         shutil.copy(OVMF / "OVMF_VARS_4M.fd", f"{t}/vars.fd")
+        cabo = Cabo(t, nome) if "movimentada" in nome or "pacotes" in nome else None
         ligou, abriu = time.monotonic(), 0
         q = subprocess.Popen(
             ["qemu-system-x86_64", "-accel", "kvm", "-accel", "tcg", "-m", "5G" if "4 GB" in nome else "512", *(["-vga", video] if "x" not in video else ["-vga", "none", "-device", "VGA,edid=on,xres={},yres={}".format(*video.split("x"))]), "-display", "none",
@@ -713,7 +830,7 @@ def roda(nome):
              "-drive", f"if=pflash,format=raw,readonly=on,file={OVMF}/OVMF_CODE_4M.fd",
              "-drive", f"if=pflash,format=raw,file={t}/vars.fd",
              *(["-drive", "if=none,id=disco," + disco, "-device", *ligado] if ligado else []), *extras, *([] if tipo == "IDE" else ["-cpu", "max"]),
-             "-netdev", "user,id=rede", "-device", next((v for k, v in PLACAS.items() if k in nome), "virtio-net-pci") + ",netdev=rede"],
+             *(cabo.opcoes() if cabo else ["-netdev", "user,id=rede"]), "-device", next((v for k, v in PLACAS.items() if k in nome), "virtio-net-pci") + ",netdev=rede"],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         saida = b""
 
@@ -815,6 +932,9 @@ def roda(nome):
                         q.stdin.write(b"\x03")
                         q.stdin.flush()
                         espera(r"(?!)", 0, 1)
+                    elif comando == "CALA":
+                        cabo.anda = False
+                        time.sleep(1)
                     elif comando == "SEGURA":
                         # O kernel repete sozinho uma tecla segura no USB
                         with socket.socket(socket.AF_UNIX) as m:
@@ -827,6 +947,10 @@ def roda(nome):
                             q.stdin.flush()
                             time.sleep(0.03)
                     inicio = time.monotonic()
+                    # O fim da resposta pode ter sido estragado: a pessoa desiste com Esc, e tem que funcionar
+                    if "pacotes" in nome and comando == "claude oi" and not espera(resposta, desde, 25):
+                        q.stdin.write(b"\x1b")
+                        q.stdin.flush()
                     if not espera(resposta, desde, max(20, prazo[0][1] if prazo else 0)):
                         faltou.append(f"'{comando}' sem resposta: {resposta}")
                         break
