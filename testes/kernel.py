@@ -92,6 +92,8 @@ APARELHOS = {
     # Com processador AMD: o USB 1 e de outro tipo (OHCI), sozinho ou ao lado do USB 2
     "computador AMD de 2003 com pendrive": SEM_PS2 + OHCI + PENDRIVE + ["-device", "usb-hub,bus=x.0,port=1,id=h1", "-device", "usb-kbd,bus=x.0,port=1.1", "-device", "usb-mouse,bus=x.0,port=1.2", "-device", "usb-storage,bus=x.0,port=2,drive=pen"],
     "computador AMD de 2009 com pendrive": SEM_PS2 + AMD_2009 + PENDRIVE + ["-device", "usb-storage,bus=x.0,port=1,drive=pen", "-device", "usb-kbd,bus=x.0,port=2,usb_version=1", "-device", "usb-mouse,bus=x.0,port=4,usb_version=1"],
+    # O teclado parou quando o kernel assumiu: a tela para a foto tem que aparecer sozinha
+    "nenhuma tecla, sem placa conhecida": SEM_PS2 + USB2 + ["-smbios", "type=1,manufacturer=LENOVO,product=4236B91,version=ThinkPad T420"],
     "computador de 1999 com pendrive": SEM_PS2 + UHCI + PENDRIVE + ["-device", "usb-hub,bus=x.0,port=1,id=h1", "-device", "usb-kbd,bus=x.0,port=1.1", "-device", "usb-mouse,bus=x.0,port=1.2", "-device", "usb-storage,bus=x.0,port=2,drive=pen"],
     "por e tirar no USB 1 da Intel": SEM_PS2 + UHCI,
     "por e tirar no computador de 2008": SEM_PS2 + DE_2008,
@@ -365,6 +367,7 @@ for antigo in ("2008", "2011"):
     CASOS[f"computador de {antigo} com pendrive"] = ("std", [(None, "pyxel> "), ("placas", r"USB[^\n]*\[driver do Pyxel: USB 2\](.*\n)*.*no USB: pendrive .*USB 2(.*\n)*  pendrive de 80 MB")] + LER_PENDRIVE + [(TECLADO, r"\n  Oi_7&/\?;\\5Ab\r"), ("prova memoria", "memoria certa|Pyxel parado")], SAIU + ["memoria certa"])
 
 
+CASOS["nenhuma tecla, sem placa conhecida"] = ("std", [("kernel", r"Este computador: LENOVO 4236B91 ThinkPad T420, \S[^\n]*\n(.*\n)*.*driver do Pyxel: USB 2\](.*\n)*  Nenhuma tecla em 20 segundos.*\n.*\n(\r|.)*pyxel> $", (18, 45)), ("hardware", "ponte"), ("eco fim", r"\n  fim\r")], SAIU)
 for antigo, pen in (("de 1999", "USB 1"), ("AMD de 2003", "USB 1"), ("AMD de 2009", "USB 2")):
     CASOS[f"computador {antigo} com pendrive"] = ("std", [(None, "pyxel> "), ("placas", rf"USB[^\n]*\[driver do Pyxel: USB 1\](.*\n)*.*no USB: pendrive .*{pen}(.*\n)*  pendrive de 80 MB")] + LER_PENDRIVE + [(TECLADO, r"\n  Oi_7&/\?;\\5Ab\r"), ("prova memoria", "memoria certa|Pyxel parado")], SAIU + ["memoria certa"])
 
@@ -735,7 +738,9 @@ def roda(nome):
             if not espera("pyxel> " if video == "none" else "BdsDxe: loading", 0, 40):
                 faltou.append("nao ligou")
             else:
-                if video != "none" and not sozinho:
+                if video != "none" and not sozinho and "sem placa" in nome:
+                    time.sleep(6)
+                elif video != "none" and not sozinho:
                     q.stdin.write(b"uuu")
                     q.stdin.flush()
                     time.sleep(3)
@@ -822,7 +827,7 @@ def roda(nome):
                             q.stdin.flush()
                             time.sleep(0.03)
                     inicio = time.monotonic()
-                    if not espera(resposta, desde, 20):
+                    if not espera(resposta, desde, max(20, prazo[0][1] if prazo else 0)):
                         faltou.append(f"'{comando}' sem resposta: {resposta}")
                         break
                     levou = time.monotonic() - inicio

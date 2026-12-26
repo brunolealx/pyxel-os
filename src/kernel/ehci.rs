@@ -1,9 +1,10 @@
 // Controlador USB 2 (EHCI), o dos computadores de 2002 a 2012. Os aparelhos USB 1 passam por ele atras de um hub;
-// direto na porta, ele os entrega ao controlador USB 1 ao lado. Tem duas filas: a comum, com um pedido por vez, e a dos avisos, que ele percorre a cada milissegundo.
+// direto na porta, ele os entrega ao controlador USB 1 ao lado. Tem duas filas: a comum, com um
+// pedido por vez, e a dos avisos, com uma entrada para cada milissegundo.
 use alloc::boxed::Box;
 use core::sync::atomic::{fence, Ordering::SeqCst};
 
-use super::filas::{baixos, le32, poe32, Motor, Pedaco, Quem, Saude, Tipo, DADOS};
+use super::filas::{baixos, le32, poe32, Motor, Pedaco, Quem, Saude, Tipo, AVISOS, DADOS};
 use super::interrupcoes::ate;
 use super::pci::Placa;
 use super::xhci::{dorme, Erro, LENTA, LIGADO, RAPIDA, TROCOU};
@@ -137,6 +138,11 @@ unsafe fn reinicia_porta(r: &Registros, p: u8) -> bool {
 struct Ehci { r: Registros, portas: u8, lista: u64, obra: u64 }
 
 impl Ehci {
+    fn entradas(&self, v: u8) -> impl Iterator<Item = u64> {
+        let lista = self.lista;
+        (0..1024).filter(move |i| i % AVISOS == v as u64 % AVISOS).map(move |i| lista + i * 4)
+    }
+
     fn quebrou(&self) -> bool { matches!(unsafe { self.r.le(ESTADO) }, v if v == u32::MAX || v & QUEBROU != 0) }
 }
 
@@ -248,24 +254,23 @@ impl Motor for Ehci {
         Some((ficha & TRAVOU == 0).then(|| (tam.saturating_sub(ficha >> 16 & 0x7FFF) as usize, le32(q + 24) & VEZ)))
     }
 
-    // A lista tem uma entrada para cada milissegundo, e todas levam ao mesmo lugar
-    unsafe fn poe_aviso(&self, _v: u8, q: u64) {
-        poe32(q, le32(self.lista));
-        fence(SeqCst);
-        for i in 0..1024 { poe32(self.lista + i * 4, q as u32 | E_FILA); }
+    // Uma a cada `AVISOS` entradas da lista. Todos no mesmo milissegundo seria demais para o hub que traduz
+    // os USB 1, como o que ha dentro dos computadores Intel de 2010 a 2012.
+    unsafe fn poe_aviso(&self, v: u8, q: u64) {
+        for (i, e) in self.entradas(v).enumerate() {
+            if i == 0 { poe32(q, le32(e)); fence(SeqCst); }
+            poe32(e, q as u32 | E_FILA);
+        }
     }
 
-    unsafe fn tira_aviso(&self, _v: u8, q: u64) {
+    unsafe fn tira_aviso(&self, v: u8, q: u64) {
         let (eu, depois) = (q as u32 | E_FILA, le32(q));
-        if le32(self.lista) == eu {
-            for i in 0..1024 { poe32(self.lista + i * 4, depois); }
-            return;
-        }
-        let mut aqui = le32(self.lista);
-        while aqui & FIM == 0 {
-            let a = (aqui & !31) as u64;
-            aqui = le32(a);
-            if aqui == eu { poe32(a, depois); return; }
+        for e in self.entradas(v) {
+            let mut aqui = e;
+            while le32(aqui) & FIM == 0 {
+                if le32(aqui) == eu { poe32(aqui, depois); break; }
+                aqui = (le32(aqui) & !31) as u64;
+            }
         }
     }
 }

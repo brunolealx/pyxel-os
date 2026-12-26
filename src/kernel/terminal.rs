@@ -1,12 +1,13 @@
 // O `pyxel>` de dentro do kernel, na janela e na serial ao mesmo tempo. Entende portugues e ingles, aceita
 // frases simples, e quando nao entende sugere o que a pessoa quis dizer. O editor da linha fica em `linha`.
 use alloc::{format, string::String, vec, vec::Vec};
+use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 use super::formatos::{self, Driver, Tipo};
 use super::memoria::{self, Mapa};
 use super::provas::{self, Prova};
 use super::tarefas::{self, Fim};
-use super::{disco, energia, interrupcoes, janela, mb, pci, programa, rede, relogio, usb};
+use super::{disco, energia, interrupcoes, janela, mb, modelo, pci, programa, rede, relogio, usb};
 use crate::claude::Conversa;
 use crate::{diz, escreve, Sistema};
 
@@ -590,7 +591,7 @@ impl Terminal {
             Acha => self.acha(resto),
             Detalhes => self.detalhes(resto),
             Discos => self.discos(),
-            Placas => placas(),
+            Placas => placas(false),
             Drivers => self.drivers(resto),
             Memoria => diz!("  {} MB livres", mb(memoria::livres())),
             Tempo => {
@@ -669,8 +670,10 @@ fn nome_do_disco(tipo: &str) -> String {
 
 fn maiuscula(s: &str) -> String { s[..1].to_ascii_uppercase() + &s[1..] }
 
-fn placas() {
-    for p in pci::placas() {
+/// Se for so para a foto, sem o que nunca precisa de driver, para caber na tela
+fn placas(so_o_que_importa: bool) {
+    if !modelo::nome().is_empty() { diz!("  Este computador: {}", modelo::nome()); }
+    for p in pci::placas().filter(|p| !so_o_que_importa || !matches!(p.classe, 5..=8 | 0x11..)) {
         let quem = match p.fabricante() { "" => String::new(), f => format!(", {f}") };
         let driver = driver_do_pyxel(&p).map_or(String::new(), |d| format!("  [driver do Pyxel: {d}]"));
         diz!("  {:04x}:{:04x}  {}{quem}{driver}", p.marca, p.modelo, p.nome());
@@ -708,6 +711,11 @@ fn explica(d: &Driver) {
     }
     diz!("  O Pyxel reconhece este driver, mas nao roda: ele so funciona dentro do sistema dele.");
 }
+
+static SEM_TECLA: AtomicBool = AtomicBool::new(false);
+/// Em um computador de verdade o teclado pode parar quando o kernel assume. Se for assim, mostra sozinho o que
+/// falta saber para resolver.
+pub fn sem_tecla(vigia: bool) { SEM_TECLA.store(vigia, Relaxed); }
 
 pub fn abre(mapa: &Mapa) -> ! {
     unsafe { MAPA = mapa; }

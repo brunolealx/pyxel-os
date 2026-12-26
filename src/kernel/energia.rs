@@ -13,18 +13,20 @@ const DORME: u16 = 1 << 13;
 
 /// Guarda onde estao as tabelas. So a UEFI sabe, entao antes de sair dela.
 pub fn anota(st: &SystemTable) {
-    #[repr(C)]
-    struct Tabela { guid: Guid, onde: u64 }
     // ACPI 2.0 em diante, e depois a 1.0
-    for (a, b, c, d) in [
+    let achou = [
         (0x8868E871, 0xE4F1, 0x11D3, [0xBC, 0x22, 0x00, 0x80, 0xC7, 0x3C, 0x88, 0x81]),
         (0xEB9D2D30, 0x2D88, 0x11D3, [0x9A, 0x16, 0x00, 0x90, 0x27, 0x3F, 0xC1, 0x4D]),
-    ] {
-        for i in 0..st.number_of_table_entries {
-            let t = unsafe { &*(st.configuration_table as *const Tabela).add(i) };
-            if (t.guid.a, t.guid.b, t.guid.c, t.guid.d) == (a, b, c, d) { RAIZ.store(t.onde, Relaxed); return; }
-        }
-    }
+    ].into_iter().find_map(|nome| da_uefi(st, nome));
+    if let Some(onde) = achou { RAIZ.store(onde, Relaxed); }
+}
+
+/// Onde a UEFI deixou uma das tabelas da placa-mae
+pub fn da_uefi(st: &SystemTable, nome: (u32, u16, u16, [u8; 8])) -> Option<u64> {
+    #[repr(C)]
+    struct Tabela { guid: Guid, onde: u64 }
+    (0..st.number_of_table_entries).map(|i| unsafe { &*(st.configuration_table as *const Tabela).add(i) })
+        .find(|t| (t.guid.a, t.guid.b, t.guid.c, t.guid.d) == nome).map(|t| t.onde)
 }
 
 unsafe fn le<T>(onde: u64) -> T { (onde as *const T).read_unaligned() }
