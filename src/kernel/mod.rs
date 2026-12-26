@@ -16,6 +16,7 @@ mod monte;
 mod paginas;
 mod pci;
 mod portas;
+mod programa;
 mod provas;
 mod relogio;
 pub mod serial;

@@ -5,13 +5,14 @@ Compile antes: cargo build --release --target x86_64-unknown-uefi
 O caso do disco GPT precisa do gdisk, do dosfstools e do mtools.
 Com FOTOS=pasta, guarda la as fotos das telas. Com -v, mostra tudo. Outras palavras escolhem os casos.
 """
-import hashlib, hmac, os, re, select, shutil, socket, subprocess, sys, tempfile, threading, time
+import hashlib, hmac, os, random, re, select, shutil, socket, subprocess, sys, tempfile, threading, time
 from datetime import datetime, timezone
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 RAIZ = Path(__file__).resolve().parent.parent
 EFI = Path(os.environ.get("CARGO_TARGET_DIR", RAIZ / "target")) / "x86_64-unknown-uefi/release/meu-so.efi"
+TESTA = RAIZ / "programas/target/x86_64-unknown-none/release/testa"
 OVMF = Path("/usr/share/OVMF")
 SAIU = ["fora da UEFI", "GDT, TSS e IDT proprias", "pilha propria", "tabelas de pagina proprias",
         r"[1-9]\d* MB livres, [1-9]\d* MB deles recuperados", "ponto de parada capturado", "timer e teclado proprios", "Pyxel no comando"]
@@ -25,6 +26,14 @@ RESPOSTA = "Oi, Bruno! " + "Uma resposta comprida, para quebrar linhas. " * 9 + 
 LER = [("arquivos", r"pasta  EFI\r+\n(.*\n)* +\d+  Um livro comprido.txt"), ("arquivos efi/boot", r"\d{5}  BOOTX64.EFI"), ("arquivos nada", "Nao achei essa pasta"),
        ("mostra curto.txt", r"\nso isto\r"), ("mostra um livro comprido.txt", r"linha 2999 do livro\r\nfim do livr\?\r"), ("mostra efi", "Nao achei esse arquivo"),
        ("mostra efi\\boot\\bootx64.efi", "nao e de texto")]
+
+# O programa `testa` erra de proposito: o que ele tenta, e o que o kernel diz
+ERROS = {"kernel": "falha de pagina: mexeu em 0x100000,", "nulo": "falha de pagina: mexeu em 0x0,", "longe": r"(protecao geral|mexeu em 0x8000000000000000)",  # sem KVM, o QEMU da a segunda
+         "codigo": "0x4000[0-9a-f]+ e dele, mas",
+         "executa": "0x40[0-9a-f]+ e dele, mas", "porta": "protecao geral", "cli": "protecao geral", "syscall": "instrucao invalida", "passo": r"vetor 1\)",
+         "falsa": "protecao geral", "divide": "divisao por zero", "pilha": "a pilha dele estourou"}
+RODA = lambda qual, resposta: (f"rodar testa {qual}", resposta + r"(.*\n)*pyxel> ")
+LIXOS = 24
 
 # nome: (video, [(comando ou lista de teclas, resposta[, (minimo, maximo) de segundos])], tudo que precisa aparecer)
 CASOS = {
@@ -58,6 +67,15 @@ CASOS = {
     "sem ponte": ("none", [("kernel", "pyxel> "), ("claude oi", "A ponte com o Claude nao esta aberta")], SAIU),
     "arquivos": ("none", [("kernel", "pyxel> ")] + LER, SAIU),
     "arquivos em GPT e FAT32": ("none", [("kernel", "pyxel> ")] + LER, SAIU),
+    "programas": ("std", [(None, "pyxel> "), ("programas", r"testa  \(do disco\)"), ("rodar ola", "Ola, Bruno!(.*\\n)*pyxel> "), ("rodar ola Fulano de Tal", "Ola, Fulano de Tal!"),
+                          ("rodar", "Diga qual"), ("rodar nada", "Nao achei esse programa"), ("rodar adivinha", "numero> "), ("abc", "nao e um numero(.*\\n)*.*numero> "), ("0", "E maior que 0"),
+                          ("101", "E menor que 101"), ("\x03", r"adivinha parado\](.*\n)*pyxel> "), ("eco fim", r"\n  fim")], SAIU),
+    "programa certo": ("none", [("kernel", "pyxel> ")] + [RODA("certo", "acentua\u00c3\u00a7\u00c3\u00a3o\\[2J\r+\n  tudo certo")] * 3 + [("prova memoria", "memoria certa|Pyxel parado")], SAIU + ["memoria certa", "tudo certo"]),
+    "programa errado": ("none", [("kernel", "pyxel> ")] + [RODA(q, e) for q, e in ERROS.items()] + [RODA("panico", "de proposito(.*\\n)*.*codigo 101"), RODA("codigo7", "codigo 7"), RODA("certo", "tudo certo")], SAIU),
+    "programa que nao para": ("none", [("kernel", "pyxel> "), ("rodar testa laco", "rodando"), ("\x03", r"testa parado\]"), ("rodar testa dorme", "dormindo"), ("\x03", r"testa parado\]"),
+                                       ("rodar testa letra", "esperando"), ("k", "veio k"), ("\x03", r"testa parado\]"), ("rodar testa laco", "rodando"), (["ctrl-c"], r"testa parado\]"), ("eco fim", r"\n  fim")], SAIU),
+    "programa estragado": ("none", [("kernel", "pyxel> "), ("rodar curto.txt", "nao e um programa")] + [(f"rodar lixo{n}", r"\n(.*\n)*pyxel> ") for n in range(LIXOS)]
+                           + [RODA("certo", "tudo certo"), ("prova memoria", "memoria certa|Pyxel parado")], SAIU + ["memoria certa"]),
     "placas": ("none", [("kernel", "pyxel> "), ("placas", r"disco IDE de \d+ MB")], SAIU + ["1af4:1000  rede"]),
     "desligar": ("std", [(None, "pyxel> "), ("sair", "desligando")], SAIU),
     "sem placa virtio": ("std", [(None, "")], []),
@@ -195,6 +213,18 @@ def roda(nome):
         boot.mkdir(parents=True)
         shutil.copy(EFI, boot / "BOOTX64.EFI")
         faltou = []
+        if "programa" in nome:
+            pasta = Path(t, "disco/programas")
+            pasta.mkdir()
+            shutil.copy(TESTA, pasta / "testa")
+            Path(t, "disco/curto.txt").write_text("so isto\n")
+            # Sempre os mesmos estragos, quase todos nos cabecalhos, onde o kernel mais confia
+            sorte, bom = random.Random(1), TESTA.read_bytes()
+            for n in range(LIXOS if "estragado" in nome else 0):
+                ruim = bytearray(bom[:sorte.randrange(len(bom))] if n % 4 == 0 else bom)
+                for _ in range(4):
+                    ruim[sorte.randrange(16, min(0x400, len(ruim)))] = sorte.choice([0, 1, 0x7F, 0x80, 0xFF, sorte.randrange(256)])
+                (pasta / f"lixo{n}").write_bytes(ruim)
         if "arquivos" in nome:
             Path(t, "disco/Um livro comprido.txt").write_text(LIVRO, "latin-1")
             Path(t, "disco/curto.txt").write_text("so isto\n")
@@ -246,7 +276,7 @@ def roda(nome):
                                 m.sendall(f"sendkey {tecla} 40\n".encode())
                                 time.sleep(0.12)
                     elif comando:
-                        for letra in comando + "\r" * (comando != "\x1b"):
+                        for letra in comando + "\r" * (len(comando) > 1 or comando.isdigit()):
                             q.stdin.write(letra.encode())
                             q.stdin.flush()
                             time.sleep(0.03)
@@ -294,6 +324,8 @@ def roda(nome):
 def main():
     if not EFI.exists():
         sys.exit(__doc__)
+    ambiente = {k: v for k, v in os.environ.items() if k != "CARGO_TARGET_DIR"}
+    subprocess.run(["cargo", "build", "-q", "--release", "--locked", "--target", "x86_64-unknown-none"], cwd=RAIZ / "programas", env=ambiente, check=True)
     falhou = False
     casos = [c for c in CASOS if any(a in c for a in sys.argv[1:] if a != "-v")] or list(CASOS)
     with ThreadPoolExecutor(min(8, (os.cpu_count() or 2) // 2)) as p:

@@ -3,7 +3,7 @@ use alloc::string::String;
 
 use super::memoria::{self, Mapa};
 use super::provas::{self, Prova};
-use super::{disco, energia, interrupcoes, janela, mb, pci};
+use super::{disco, energia, interrupcoes, janela, mb, pci, programa};
 use crate::claude::Conversa;
 use crate::{diz, escreve, Sistema};
 
@@ -29,6 +29,8 @@ fn ajuda() {
     diz!("  claude       conversa com o Claude");
     diz!("  pyxel X      fala com o Pyxel");
     diz!("  rede         testa a rede");
+    diz!("  programas    mostra os programas que ha para rodar");
+    diz!("  rodar X Y    roda o programa X com o texto Y (Ctrl+C para)");
     diz!("  arquivos X   mostra o que ha na pasta X do disco");
     diz!("  mostra X     mostra o texto do arquivo X");
     diz!("  placas       o que ha dentro do computador");
@@ -67,6 +69,11 @@ fn mostra(caminho: &str) {
     if tam > texto.len() { diz!("  (parei em {MOSTRA_MAX} dos {tam} bytes)"); }
 }
 
+fn programas() {
+    for (nome, _) in programa::DE_DENTRO { diz!("  {nome}"); }
+    for a in disco::lista("programas").unwrap_or_default() { if !a.pasta { diz!("  {}  (do disco)", a.nome); } }
+}
+
 fn placas() {
     for p in pci::placas() { diz!("  {:04x}:{:04x}  {}", p.marca, p.modelo, p.nome()); }
     for setores in disco::tamanhos() { diz!("  disco IDE de {} MB", setores >> 11); }
@@ -93,6 +100,11 @@ pub fn abre(mapa: &Mapa) -> ! {
             "memoria" => diz!("  {} MB livres", mb(memoria::livres())),
             "arquivos" => arquivos(resto),
             "mostra" => mostra(resto),
+            "programas" => programas(),
+            "rodar" => match resto.split_once(' ').unwrap_or((resto, "")) {
+                ("", _) => diz!("  Diga qual. Veja a lista com: programas"),
+                (nome, texto) => programa::roda(nome, texto.trim()),
+            },
             "placas" => placas(),
             "kernel" => diz!("  Voce ja esta no kernel."),
             "prova" => match Prova::le(resto.as_bytes()) {

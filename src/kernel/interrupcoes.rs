@@ -5,7 +5,7 @@ use core::arch::x86_64::_rdtsc;
 use core::sync::atomic::{AtomicU64, AtomicU8, AtomicUsize, Ordering::{Acquire, Relaxed, Release}};
 
 use super::portas::{manda, pega};
-use super::{janela, serial, teclado};
+use super::{janela, programa, serial, teclado};
 
 // Primeiro vetor depois das excecoes do processador
 pub const VETOR: u64 = 32;
@@ -17,6 +17,8 @@ const FIM: u8 = 0x20;
 const TIMER: u8 = 0;
 const TECLADO: u8 = 1;
 const SERIAL: u8 = 4;
+
+const CTRL_C: u8 = 3;
 
 // Tambem e o tempo mais curto que o kernel dorme: a rede espera de milissegundo em milissegundo
 const POR_SEGUNDO: u64 = 1000;
@@ -55,6 +57,7 @@ static TIRADAS: AtomicUsize = AtomicUsize::new(0);
 
 // Com a fila cheia, a letra se perde
 fn poe(letra: u8) {
+    if letra == CTRL_C && programa::aberto() { return programa::pede_para_parar(); }
     let p = POSTAS.load(Relaxed);
     if p.wrapping_sub(TIRADAS.load(Acquire)) == FILA_TAM { return; }
     FILA[p % FILA_TAM].store(letra, Relaxed);

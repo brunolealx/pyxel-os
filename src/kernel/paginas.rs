@@ -9,6 +9,7 @@ use crate::tela;
 
 const EXISTE: u64 = 1;
 const ESCREVE: u64 = 2;
+const DE_USUARIO: u64 = 4;
 // Bit de cache: `instala` faz ele querer dizer "junta as escritas", bom para video
 const VIDEO: u64 = 0x08;
 // Bit que desliga o cache, para falar com as placas
@@ -18,10 +19,20 @@ const NAO_EXECUTA: u64 = 1 << 63;
 const ENDERECO: u64 = 0x000F_FFFF_FFFF_F000;
 const DOIS_MB: u64 = 0x20_0000;
 
+/// Faixa dos programas: 512 GB, uma entrada inteira da tabela de cima, longe de toda memoria de verdade
+pub const USUARIO: u64 = 0x4000_0000_0000;
+const USUARIO_ENTRADA: usize = (USUARIO >> 39) as usize;
+// Para `da_ao_usuario`
+pub const CODIGO: u64 = 0;
+pub const DADOS: u64 = NAO_EXECUTA;
+pub const ESCRITA: u64 = ESCREVE;
+
 extern "C" { static __ImageBase: u8; }
 
 // A tabela de cima (de 4 niveis) e o que ja vai em toda pagina de dados
 static mut EM_USO: (u64, u64) = (0, 0);
+// Quadros que estao com um programa, contando as tabelas dele
+static mut DO_USUARIO: usize = 0;
 
 fn nova() -> u64 {
     let t = memoria::pega(1).expect("sem memoria para as tabelas de pagina");
@@ -105,6 +116,64 @@ pub unsafe fn garante(inicio: u64, tam: u64) {
     }
 }
 
+// A entrada da pagina de um programa, se existir
+fn entrada_do_usuario(a: u64) -> Option<u64> {
+    if a >> 39 != USUARIO >> 39 { return None; }
+    unsafe {
+        let mut t = EM_USO.0;
+        for nivel in (0..4).rev() {
+            let e = *(t as *const u64).add((a >> (12 + 9 * nivel) & 511) as usize);
+            if e & EXISTE == 0 { return None; }
+            if nivel == 0 { return Some(e); }
+            t = e & ENDERECO;
+        }
+    }
+    None
+}
+
+/// Onde o endereco `a` do programa fica na memoria de verdade
+pub fn do_usuario(a: u64) -> Option<u64> { entrada_do_usuario(a).map(|e| e & ENDERECO | a % QUADRO) }
+
+pub fn jeito_do_usuario(a: u64) -> Option<u64> { entrada_do_usuario(a).map(|e| e & (ESCREVE | NAO_EXECUTA)) }
+
+/// # Safety
+/// `a` na faixa dos programas e ainda sem nada; `quadro` passa a ser do programa.
+pub unsafe fn da_ao_usuario(a: u64, quadro: u64, jeito: u64) {
+    let (mut t, dados) = EM_USO;
+    for nivel in (1..4).rev() {
+        let e = (t as *mut u64).add((a >> (12 + 9 * nivel) & 511) as usize);
+        if *e & EXISTE == 0 { *e = nova() | EXISTE | ESCREVE | DE_USUARIO; DO_USUARIO += 1; }
+        t = *e & ENDERECO;
+    }
+    // Sem suporte no processador, o bit de nao executar seria invalido
+    let jeito = jeito & (ESCREVE | dados & NAO_EXECUTA);
+    *(t as *mut u64).add((a >> 12 & 511) as usize) = quadro | EXISTE | DE_USUARIO | jeito;
+    DO_USUARIO += 1;
+}
+
+/// Devolve tudo que era do programa.
+///
+/// # Safety
+/// Com o programa ja terminado.
+pub unsafe fn limpa_usuario() {
+    unsafe fn solta(quadro: u64, nivel: u32) {
+        if nivel > 0 {
+            for i in 0..512 {
+                let e = *(quadro as *const u64).add(i);
+                if e & EXISTE != 0 { solta(e & ENDERECO, nivel - 1); }
+            }
+        }
+        memoria::devolve(quadro, 1);
+        DO_USUARIO -= 1;
+    }
+    let e = (EM_USO.0 as *mut u64).add(USUARIO_ENTRADA);
+    let antiga = core::mem::replace(&mut *e, 0);
+    // O processador guarda traducoes: carregar as tabelas de novo faz ele esquecer
+    asm!("mov {t}, cr3", "mov cr3, {t}", t = out(reg) _, options(nostack));
+    if antiga & EXISTE != 0 { solta(antiga & ENDERECO, 3); }
+    assert!(DO_USUARIO == 0, "o programa ficou com memoria");
+}
+
 /// Monta as tabelas e passa a usa-las.
 ///
 /// # Safety
@@ -119,10 +188,11 @@ pub unsafe fn instala(mapa: &Mapa, quadro: Option<&tela::Quadro>, guarda: u64) {
     mapeia(raiz, 0, QUADRO, 0);
     mapeia(raiz, guarda, guarda + QUADRO, 0);
 
-    if nx != 0 {
-        // EFER.NXE: sem ele, o bit de nao executar seria invalido
-        asm!("rdmsr", "or eax, 0x800", "wrmsr", in("ecx") 0xC000_0080u32, out("eax") _, out("edx") _, options(nostack));
-    }
+    // EFER.NXE: sem ele, o bit de nao executar seria invalido. E sem EFER.SCE e SYSENTER_CS os
+    // programas nao tem `syscall` nem `sysenter`, que entrariam no kernel por onde a UEFI deixou.
+    asm!("rdmsr", "and eax, 0xFFFFFFFE", "or eax, {nxe:e}", "wrmsr", nxe = in(reg) if nx != 0 { 0x800 } else { 0 },
+        in("ecx") 0xC000_0080u32, out("eax") _, out("edx") _, options(nostack));
+    asm!("wrmsr", in("ecx") 0x174u32, in("eax") 0, in("edx") 0, options(nostack));
     // CR0.WP: o kernel tambem respeita o que e so leitura
     asm!("mov {t}, cr0", "or {t}, 0x10000", "mov cr0, {t}", t = out(reg) _, options(nostack));
     let cr4: u64;
@@ -131,7 +201,7 @@ pub unsafe fn instala(mapa: &Mapa, quadro: Option<&tela::Quadro>, guarda: u64) {
     let mut topo = raiz;
     if cr4 & 1 << 12 != 0 {
         topo = nova();
-        *(topo as *mut u64) = raiz | EXISTE | ESCREVE;
+        *(topo as *mut u64) = raiz | EXISTE | ESCREVE | DE_USUARIO; // quem protege o kernel sao os niveis de baixo
     }
     // PAT: o tipo 1, escolhido pelo bit VIDEO, passa a ser write-combining
     asm!("rdmsr", "and eax, 0xFFFF00FF", "or eax, 0x100", "wrmsr", in("ecx") 0x277u32, out("eax") _, out("edx") _, options(nostack));
