@@ -1,0 +1,29 @@
+//! Quanto do kernel proprio esta pronto. O planeta do fundo se junta conforme estes numeros.
+//!
+//! Quem terminar um passo do kernel muda aqui o quanto aquela etapa esta pronta.
+
+/// Nome, peso no total e quanto ja esta pronto, os dois em porcentagem.
+pub const ETAPAS: [(&str, u32, u32); 12] = [
+    ("ligar", 1, 100),
+    ("memoria", 2, 100),
+    ("relogio", 1, 100),
+    ("teclado", 1, 100),
+    ("tela", 2, 100),
+    ("rodar programas", 5, 40),
+    ("varios programas ao mesmo tempo", 10, 0),
+    ("disco e arquivos", 12, 0),
+    ("USB", 13, 0),
+    ("rede", 13, 0),
+    ("internet segura", 10, 0),
+    ("imitar o Linux para o Claude Code abrir", 30, 0),
+];
+
+/// De 0 a 100, arredondado para baixo: so chega a 100 com tudo pronto.
+pub const fn kernel_pronto() -> u32 {
+    let (mut soma, mut i) = (0, 0);
+    while i < ETAPAS.len() {
+        soma += ETAPAS[i].1 * ETAPAS[i].2;
+        i += 1;
+    }
+    soma / 100
+}

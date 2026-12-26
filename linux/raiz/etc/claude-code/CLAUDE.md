@@ -32,6 +32,7 @@ Programas comuns do Ubuntu (`sudo apt-get install`) já valem na hora. Mudanças
 
 - `modulo instalar kernel-pyxel` instala Rust e QEMU e clona o repositório em `~/projetos/pyxel-os`.
 - `modulo abrir kernel-pyxel` compila e abre no QEMU, em texto. Teste sempre no QEMU, nunca direto no computador.
+- O planeta do fundo da tela se junta conforme o kernel próprio fica pronto. Ao terminar um passo do kernel, atualize a porcentagem da etapa em `linux/programas/nucleo/src/progresso.rs`, sem exagerar: só conta o que foi testado.
 - Para enviar mudanças ao GitHub, o Bruno entra na conta com `modulo instalar github`. Trabalhe em um branch e abra um pull request.
 
 ## Proteja o computador
