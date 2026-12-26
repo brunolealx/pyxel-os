@@ -5,7 +5,7 @@ use super::{Motor, MENOR};
 use crate::kernel::ate;
 use crate::kernel::interrupcoes::espera;
 use crate::kernel::pci::Placa;
-use crate::kernel::portas::{manda, manda16, pega, pega16};
+use crate::kernel::portas::{manda, manda_varios16, pega, pega_varios16};
 
 // Registradores da pagina 0
 const ORDEM: u16 = 0;
@@ -35,6 +35,8 @@ const ENCHEU: u8 = 0x10;
 const DE_ENVIAR: u8 = 0x40;
 const PRIMEIRA: u8 = 0x46;
 const ULTIMA: u8 = 0x80;
+// Quantos pares de bytes vao de uma vez
+const PARES: usize = 256;
 
 struct Ne { p: u16, mac: [u8; 6] }
 
@@ -80,7 +82,12 @@ impl Ne {
     // Na volta dos recebidos, a placa mesma pula do fim para o comeco
     unsafe fn busca(&self, onde: u16, para: &mut [u8]) {
         self.prepara(onde, para.len().next_multiple_of(2), 0x0A);
-        for par in para.chunks_mut(2) { let v = pega16(self.p + DADOS).to_le_bytes(); par.copy_from_slice(&v[..par.len()]); }
+        let mut pares = [0u16; PARES];
+        for parte in para.chunks_mut(PARES * 2) {
+            let v = &mut pares[..parte.len().div_ceil(2)];
+            pega_varios16(self.p + DADOS, v);
+            for (par, v) in parte.chunks_mut(2).zip(v) { par.copy_from_slice(&v.to_le_bytes()[..par.len()]); }
+        }
         ate(10, || pega(self.p + AVISOS) & COPIOU != 0);
     }
 }
@@ -94,7 +101,12 @@ impl Motor for Ne {
             if !ate(100, || pega(self.p + ORDEM) & 4 == 0) { return false; }
             self.prepara((DE_ENVIAR as u16) << 8, tam.next_multiple_of(2), 0x12);
             let byte = |i: usize| pacote.get(i).copied().unwrap_or(0);
-            for i in (0..tam).step_by(2) { manda16(self.p + DADOS, u16::from_le_bytes([byte(i), byte(i + 1)])); }
+            let mut pares = [0u16; PARES];
+            for i in (0..tam).step_by(PARES * 2) {
+                let v = &mut pares[..(tam - i).div_ceil(2).min(PARES)];
+                for (n, v) in v.iter_mut().enumerate() { *v = u16::from_le_bytes([byte(i + n * 2), byte(i + n * 2 + 1)]); }
+                manda_varios16(self.p + DADOS, v);
+            }
             if !ate(100, || pega(self.p + AVISOS) & COPIOU != 0) { return false; }
             for (r, v) in [(ENVIA, DE_ENVIAR), (ENVIA_TAM, tam as u8), (ENVIA_TAM + 1, (tam >> 8) as u8), (ORDEM, 0x26)] { manda(self.p + r, v); }
         }
