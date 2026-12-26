@@ -1,3 +1,5 @@
 /target
+/iniciador/target
+/iniciador/Cargo.lock
 /programas/target
 __pycache__/

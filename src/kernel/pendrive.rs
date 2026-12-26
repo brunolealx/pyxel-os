@@ -1,5 +1,5 @@
-// Pendrives e leitores de cartao: ordens SCSI, embrulhadas do jeito que o USB pede. So as ordens
-// que perguntam e leem: nenhuma escreve.
+// Pendrives e leitores de cartao: ordens SCSI, embrulhadas do jeito que o USB pede. A que escreve
+// so sai de `disco::grava`.
 use super::disco::SETOR;
 use super::interrupcoes::agora;
 use super::usb::{self, Guardador};
@@ -12,6 +12,9 @@ const TAMANHO: u8 = 0x25;
 const LE: u8 = 0x28;
 const LE_16: u8 = 0x88;
 const TAMANHO_16: u8 = 0x9E;
+const GRAVA: u8 = 0x2A;
+const GRAVA_16: u8 = 0x8A;
+const TERMINA: u8 = 0x35; // tira da memoria do pendrive e poe no disco dele
 
 const PEDIDO: [u8; 4] = *b"USBC";
 const RESPOSTA: [u8; 4] = *b"USBS";
@@ -73,7 +76,10 @@ impl Pendrive {
     }
 
     /// Manda a ordem, recebe os dados e confere a resposta. Devolve quantos bytes vieram.
-    fn ordem(&self, ordem: &[u8], para: &mut [u8]) -> Result<usize, Erro> {
+    fn ordem(&self, ordem: &[u8], para: &mut [u8]) -> Result<usize, Erro> { self.ordem_com(ordem, &[], para) }
+
+    // O mesmo, mas `de` vai junto. So um dos dois tem dados.
+    fn ordem_com(&self, ordem: &[u8], de: &[u8], para: &mut [u8]) -> Result<usize, Erro> {
         let Guardador { controle: c, vaga: v, dentro, fora, .. } = self.de;
         // O aparelho pode ter saido, e outro ter ficado com a vaga
         if !usb::ainda_esta(&self.de) { return Err(Erro::Sumiu); }
@@ -81,12 +87,19 @@ impl Pendrive {
         let mut m = [0; 31];
         m[..4].copy_from_slice(&PEDIDO);
         m[4..8].copy_from_slice(&numero.to_le_bytes());
-        m[8..12].copy_from_slice(&(para.len() as u32).to_le_bytes());
-        (m[12], m[13], m[14]) = (0x80, self.parte, ordem.len() as u8);
+        m[8..12].copy_from_slice(&((para.len() + de.len()) as u32).to_le_bytes());
+        (m[12], m[13], m[14]) = (if de.is_empty() { 0x80 } else { 0 }, self.parte, ordem.len() as u8);
         m[15..15 + ordem.len()].copy_from_slice(ordem);
         let r = (|| {
             xhci::manda(c, v, fora, &m)?;
             let mut veio = 0;
+            if !de.is_empty() {
+                match xhci::manda_muito(c, v, fora, de, PRAZO) {
+                    Ok(n) => veio = n,
+                    Err(Erro::Recusou) => xhci::destrava(c, v, fora)?,
+                    Err(e) => return Err(e),
+                }
+            }
             if !para.is_empty() {
                 match xhci::recebe(c, v, dentro, para, PRAZO) {
                     Ok(n) => veio = n,
@@ -118,20 +131,48 @@ impl Pendrive {
         for (i, parte) in para.chunks_mut(GRANDE).enumerate() {
             let s = setor + (i * (GRANDE / SETOR)) as u64;
             let n = (parte.len() / SETOR) as u32;
-            let (s8, n4) = (s.to_be_bytes(), n.to_be_bytes());
-            let veio = if s >> 32 == 0 {
-                self.tenta(&[LE, 0, s8[4], s8[5], s8[6], s8[7], 0, n4[2], n4[3], 0], parte)?
-            } else {
-                let mut o = [0; 16];
-                o[0] = LE_16;
-                o[2..10].copy_from_slice(&s8);
-                o[10..14].copy_from_slice(&n4);
-                self.tenta(&o, parte)?
-            };
-            if veio != parte.len() { return None; }
+            let (o, tam) = pedido(LE, LE_16, s, n);
+            if self.tenta(&o[..tam], parte)? != parte.len() { return None; }
         }
         Some(())
     }
+
+    pub fn escreve(&self, setor: u64, de: &[u8]) -> Option<()> {
+        for (i, parte) in de.chunks(GRANDE).enumerate() {
+            let (o, tam) = pedido(GRAVA, GRAVA_16, setor + (i * (GRANDE / SETOR)) as u64, (parte.len() / SETOR) as u32);
+            let mut foi = false;
+            for _ in 0..3 {
+                match self.ordem_com(&o[..tam], parte, &mut []) {
+                    Ok(n) if n == parte.len() => { foi = true; break; }
+                    Err(Erro::Sumiu) => return None,
+                    _ => {
+                        // 7 = protegido contra gravacao: insistir nao adianta
+                        let mut v = [0; 18];
+                        if self.ordem(&[O_QUE_HOUVE, 0, 0, 0, 18, 0], &mut v).is_ok() && v[2] & 15 == 7 { return None; }
+                    }
+                }
+            }
+            if !foi { return None; }
+        }
+        // Alguns nao conhecem esta ordem, e gravam na hora
+        let _ = self.tenta(&[TERMINA, 0, 0, 0, 0, 0, 0, 0, 0, 0], &mut []);
+        Some(())
+    }
+}
+
+/// Uma ordem de ler ou gravar; a de 16 bytes e para os lugares depois de 2 TB
+fn pedido(curta: u8, longa: u8, setor: u64, n: u32) -> ([u8; 16], usize) {
+    let (mut o, s, n) = ([0; 16], setor.to_be_bytes(), n.to_be_bytes());
+    if setor >> 32 == 0 {
+        o[0] = curta;
+        o[2..6].copy_from_slice(&s[4..]);
+        o[7..9].copy_from_slice(&n[2..]);
+        return (o, 10);
+    }
+    o[0] = longa;
+    o[2..10].copy_from_slice(&s);
+    o[10..14].copy_from_slice(&n);
+    (o, 16)
 }
 
 /// Os que tem um disco dentro agora

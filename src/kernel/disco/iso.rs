@@ -55,7 +55,7 @@ impl Iso {
                 };
                 // `NOME.TXT;1`: o fim e a versao
                 let nome = String::from(nome.split(';').next().unwrap_or("").trim_end_matches('.'));
-                lista.push(Arquivo { curto: nome.clone(), nome, pasta: e[25] & 2 != 0, tam: n32(e, 10) as usize, inicio: n32(e, 2) });
+                lista.push(Arquivo { curto: nome.clone(), nome, pasta: e[25] & 2 != 0, tam: n32(e, 10) as usize, inicio: n32(e, 2), lugar: (0, 0), protegido: true });
             }
         }
         Some(lista)

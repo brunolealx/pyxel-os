@@ -1,6 +1,7 @@
 //! Iniciador do Pyxel OS: atualiza o sistema pelo GitHub e abre no QEMU.
 #![windows_subsystem = "windows"]
 
+mod arquivos;
 mod janela;
 
 use std::os::windows::process::CommandExt;
@@ -175,12 +176,19 @@ fn abrir_qemu() -> Result<(), String> {
         .ok_or("O QEMU não está instalado.\n\nInstale por qemu.org/download e abra o Pyxel de novo.")?;
     let firmware = qemu.join(r"share\edk2-x86_64-code.fd");
 
+    // Sem esse disco o Pyxel abre do mesmo jeito, so nao guarda arquivos.
+    let arquivos: &[&str] = match arquivos::prepara(Path::new("arquivos.img")) {
+        Ok(()) => &["-drive", "if=none,id=arquivos,format=raw,file=arquivos.img", "-device", "virtio-blk-pci,drive=arquivos"],
+        Err(_) => &[],
+    };
+
     let mut processo = Command::new(programa)
         .args(["-name", "Pyxel OS", "-m", "512", "-drive"])
         .arg(format!("if=pflash,format=raw,readonly=on,file={}", firmware.display()))
         // Com um disco IDE, o firmware demora quase 3 segundos a mais para abrir.
         .args(["-drive", &format!("if=none,id=disco,format=raw,file=fat:rw:{PENDRIVE}")])
-        .args(["-device", "virtio-blk-pci,drive=disco", "-cpu", "max"])
+        .args(["-device", "virtio-blk-pci,drive=disco,bootindex=0", "-cpu", "max"])
+        .args(arquivos)
         .args(["-netdev", "user,id=net0", "-device", "virtio-net-pci,netdev=net0"])
         // Sem isto o QEMU entrega a hora em UTC, e nao a do PC.
         .args(["-rtc", "base=localtime"])
