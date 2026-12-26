@@ -383,7 +383,7 @@ def confere_linux(nome, texto):
     if re.search(r"\[Linux\] chamada (2|40|257|326) ", texto):
         erros.append("aviso de chamada de arquivos")
     # Estes saem com um codigo de proposito
-    if "terminou com o codigo" in texto and not re.search("fios|sinais", nome) or "Pyxel parado" in texto:
+    if "terminou com o codigo" in texto and not re.search("fios|sinais|processos", nome) or "Pyxel parado" in texto:
         erros.append("erro ao executar o programa")
     return erros
 
@@ -590,6 +590,12 @@ CASOS = {
         ("start sinais-linux teimoso", "nao saio"), ("\x03", "nem assim"), ("\x03", r"sinais-linux parado\]\r\npyxel> $"),
         ("start sinais-linux estoura", r"has overflowed its stack(.*\n)*.*codigo 134\](.*\n)*pyxel> $"), ("start sinais-linux termina", r"codigo 143\](.*\n)*pyxel> $"),
         ("start sinais-linux lixo", r"sinais-linux (parado; o kernel continua|terminou com o codigo 139)\]\r\npyxel> $"), ("start ola", "Ola, Bruno!"), QUADROS], SAIU),
+    "programa Linux processos": ("none", [("kernel", "pyxel> "), ("programas", r"processos-linux  \(Linux\)(.*\n)*pyxel> "), QUADROS,
+        ("start processos-linux", r"outros programas certos\r\nrecusas e roteiro certos\r\nconversa certa\r\ncopia certa\r\ncrescer certo\r\nesperas certas\r\nprocessos do Linux certos\r\npyxel> $"),
+        ("start processos-linux espera", "esperando o filho"), ("\x03", r"processos-linux parado\]\r\npyxel> $"), ("abertos", "Nenhum programa"),
+        ("start processos-linux larga", r"saio antes do filho\r\npyxel> $"), ("abertos", "Nenhum programa"),
+        ("start processos-linux cru", "letra por letra"), (Depressa("a\x03\x1bq"), r"vieram \[97, 3, 27, 113\]\r\npyxel> $"),
+        ("start ola", "Ola, Bruno!"), QUADROS, ("prova memoria", "memoria certa")], SAIU),
     "programa Linux Ctrl+C": ("none", [("kernel", "pyxel> "), ("programas", r"ola-linux  \(Linux\)(.*\n)*pyxel> "), QUADROS,
         ("start testa-linux laco", "no laco"), ("\x03", r"testa-linux parado\]\r\npyxel> "),
         ("start testa-linux teclado", "teclado> "), ("\x03", r"testa-linux parado\]\r\npyxel> "),
@@ -1178,7 +1184,7 @@ def roda(nome):
             shutil.copy(f"{t}/p1.img", f"{t}/p2.img")
             for n in (1, 2):
                 extras += ["-drive", f"if=none,id=pen{n},format=raw,file={t}/p{n}.img", "-device", f"usb-storage,bus=x.0,port={n},drive=pen{n},id=p{n}"]
-        if nome in ("casa e programas", "casa passo a passo", "programa Linux arquivos", "programa Linux guarda ao sair", "programa Linux duas aberturas", "numero entre aspas", "falha ao sincronizar o pendrive"):
+        if nome in ("casa e programas", "casa passo a passo", "programa Linux arquivos", "programa Linux guarda ao sair", "programa Linux duas aberturas", "programa Linux processos", "numero entre aspas", "falha ao sincronizar o pendrive"):
             iniciador(t, f"{t}/fixo.img")
             extras += ["-drive", f"if=none,id=fixo,format=raw,file={t}/fixo.img", "-device", "virtio-blk-pci,drive=fixo"]
         if nome == "falha ao sincronizar o pendrive":

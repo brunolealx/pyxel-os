@@ -308,6 +308,34 @@ fn munmap(de: u64, tam: u64) -> Resultado {
     Ok(0)
 }
 
+// So a memoria comum, que e a que a libc aumenta: um mapa de arquivo teria de saber de onde veio
+fn mremap(de: u64, antes: u64, tam: u64, marcas: u64) -> Resultado {
+    if marcas & !1 != 0 || antes == 0 || tam == 0 { return Err(EINVAL); }
+    let fim = faixa(de, antes)?;
+    let jeito = paginas::jeito_do_usuario(de).ok_or(EFAULT)?;
+    if jeito & ANONIMA == 0 || jeito & SEM_ACESSO != 0 { return Err(EINVAL); }
+    if paginas(de, fim).any(|p| paginas::jeito_do_usuario(p) != Some(jeito)) { return Err(EFAULT); }
+    if tam > LIMITE { return Err(ENOMEM); }
+    let tam = tam.next_multiple_of(QUADRO);
+    if de + tam <= fim {
+        for a in paginas(de + tam, fim) { paginas::retira(a); }
+        return Ok(de);
+    }
+    if faixa(de, tam).is_ok_and(|novo| paginas(fim, novo).all(|p| paginas::jeito_do_usuario(p).is_none())) {
+        mapeia(fim, de + tam, jeito, false)?;
+        return Ok(de);
+    }
+    if marcas & 1 == 0 { return Err(ENOMEM); }
+    let para = livre(tam)?;
+    mapeia(para, para + tam, jeito, false)?;
+    for a in paginas(de, fim) {
+        let (Some(x), Some(y)) = (paginas::do_usuario(a), paginas::do_usuario(para + (a - de))) else { return Err(EFAULT) };
+        unsafe { core::ptr::copy_nonoverlapping(x as *const u8, y as *mut u8, QUADRO as usize); }
+        paginas::retira(a);
+    }
+    Ok(para)
+}
+
 fn mprotect(de: u64, tam: u64, prot: u64) -> Resultado {
     let fim = faixa(de, tam)?;
     let jeito = protecao(prot)?;
@@ -484,7 +512,7 @@ fn uname(p: u64) -> Resultado {
 
 fn falta(n: u64) -> Resultado {
     let nome = match n {
-        25 => " mremap", 41 => " socket", 158 => " arch_prctl", _ => "",
+        41 => " socket", 158 => " arch_prctl", _ => "",
     };
     // Limita o registro de numeros inventados para nao esgotar o monte.
     let v = &mut estado().avisos;
@@ -539,6 +567,7 @@ fn executa(q: &Quadro) -> Resultado {
         13 => acao(a, b, c, d),
         14 => mascara(a, b, c, d),
         16 => ioctl(a, b, c),
+        25 => so_um(|| mremap(a, b, c, d)),
         24 => { tarefas::cede(Espera::Nada); Ok(0) }
         28 => so_um(|| madvise(a, b, c)),
         35 => dorme(1, 0, a, b),
