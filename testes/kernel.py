@@ -16,6 +16,7 @@ RAIZ = Path(__file__).resolve().parent.parent
 EFI = Path(os.environ.get("CARGO_TARGET_DIR", RAIZ / "target")) / "x86_64-unknown-uefi/release/meu-so.efi"
 TESTA = RAIZ / "programas/target/x86_64-unknown-none/release/testa"
 LINUX = EFI.parents[2] / "testes-linux"
+BUSYBOX = next((p for p in (Path("/usr/bin/busybox"), Path("/bin/busybox")) if p.exists()), None)  # o do pacote busybox-static
 OVMF = Path("/usr/share/OVMF")
 SAIU = ["fora da UEFI", "GDT, TSS e IDT proprias", "pilha propria", "tabelas de pagina proprias",
         r"[1-9]\d* MB livres, [1-9]\d* MB deles recuperados", "ponto de parada capturado", "timer e teclado proprios", "Pyxel no comando"]
@@ -503,6 +504,7 @@ CASOS = {
         ("3", r"conta parado(.*\n)*.*continuar> $"), ("\r", r"abertos \(0\)(.*\n)*.*numero> $"), ("\x03", r"O que voce quer(.*\n)*pyxel> $"),
         # Desistir no meio de uma nota nao guarda nada, e um comando direto continua valendo
         ("1", "numero> $"), ("2", "Nome> $"), ("outra", "numero> $"), ("1", r"  \| $"), ("rascunho", r"  \| $"), ("\x03", r"Nada foi guardado(.*\n)*pyxel> $"), ("open eu/outra.txt", "Nao achei"), ("eco 5", r"\n  5\r"), ("5", "Nao conheco"), ("\r", r"O que voce quer(.*\n)*pyxel> $"),
+        ("3", r"FALAR COM O CLAUDE(.*\n)*.* 2  Instalar o Claude Code\r(.*\n)*.*numero> $"), ("2", r"uns 160 MB(.*\n)*.*pelo menos 2 GB(.*\n)*.*continuar> $"), ("\r", r"FALAR COM O CLAUDE(.*\n)*.*numero> $"), ("1", "Voce> $"), ("0", "numero> $"), ("0", r"O que voce quer(.*\n)*pyxel> $"),
         ("7", "numero> $"), ("0", r"O que voce quer(.*\n)*pyxel> $")], SAIU),
     "casa e programas": ("none", [("kernel", "pyxel> "), ("casa", r"eu +o que e seu.*falta\)(.*\n)*.*sim ou nao\? $"), ("nao", "Nao criei"), ("casa", r"sim ou nao\? $"), ("sim", "Casa pronta"),
         ("casa", r"\n +1  eu  (.*\n) +2  programas (.*\n) +3  dados (.*\n) +4  pyxel .*\r\npyxel> $"), ("delete eu", "fica onde esta"), ("rename dados to outra", "fica onde esta"), ("delete pyxel", "fica onde esta"),
@@ -609,6 +611,15 @@ CASOS = {
         ("start processos-linux larga", r"saio antes do filho\r\npyxel> $"), ("abertos", "Nenhum programa"),
         ("start processos-linux cru", "letra por letra"), (Depressa("a\x03\x1bq"), r"vieram \[97, 3, 27, 113\]\r\npyxel> $"),
         ("start ola", "Ola, Bruno!"), QUADROS, ("prova memoria", "memoria certa")], SAIU),
+    # Um shell de verdade, com os comandos dele. `ls` e os outros sao o mesmo arquivo, com outro nome.
+    "programa Linux shell": ("none", [("kernel", "pyxel> "), ("start busybox sh -c 'for i in 3 1 2; do echo n$i; done | sort | tr n x'", r"\nx1\r\nx2\r\nx3\r\npyxel> $"), QUADROS,
+        ("start busybox sh -c 'echo oi > /tmp/a; cat /tmp/a; wc -c < /tmp/a; rm /tmp/a; ls /tmp; echo fim $?'", r"\noi\r\n3\r\nfim 0\r\npyxel> $"),
+        ("start busybox sh -c 'f=$(mktemp); seq 40 > $f; tail -n 1 $f; grep -c 1 $f; rm $f; id -un; nada; echo $?'", r"\n40\r\n13\r\npessoa\r\n.*nada: not found\r\n127\r\npyxel> $"),
+        ("start busybox sh -c 'seq 3 > /tmp/a; seq 4 | diff /tmp/a /dev/stdin; echo certo > /dev/stderr; cat /dev/fd/0 < /tmp/a'", r"\n\+4\r\ncerto\r\n1\r\n2\r\n3\r\npyxel> $"),
+        ("start busybox sh", r"\$ .*$"), ("cd /tmp", r"/tmp \$ .*$"), ("echo vai && sleep 60", r"\nvai\r"), ("\x03", r"/tmp \$ .*$"), ("exit 0", r"pyxel> $"),
+        ("start ola", "Ola, Bruno!"), QUADROS, ("prova memoria", "memoria certa")], SAIU),
+    "prova do pacote e do QR": ("none", [("kernel", "pyxel> "), QUADROS, ("test pacote", "pacote certo, com 1968 estragos"), ("test qr", "QR code certo"), QUADROS,
+        ("instalar", "so sei instalar o Claude Code"), ("install claude", "pelo menos 2 GB"), QUADROS], SAIU),
     "programa Linux rede": ("none", [("kernel", "pyxel> "), ("start rede-linux", r"rede do Linux certa\r\npyxel> $"), QUADROS,
         ("start rede-linux", r"^start rede-linux\r\nquatro conversas certas\r\nprazos e avisos certos\r\ncartas e vizinhos certos\r\nrede do Linux certa\r\npyxel> $"), QUADROS,
         (Depressa("start rede-linux &\rstart rede-linux\r"), r"(rede do Linux certa[\s\S]*){2}"), ("eco os dois", r"\n  os dois\r"), ("abertos", "Nenhum programa"), ("start ola", "Ola, Bruno!"), ("prova memoria", "memoria certa")], SAIU),
@@ -1196,6 +1207,12 @@ def roda(nome):
                     (pasta / f.name).mkdir()
                     shutil.copy(f, pasta / f.name / "programa")
                     (pasta / f.name / "ficha.txt").write_text("para = linux\n")
+                if "shell" in nome:
+                    if not BUSYBOX: sys.exit("Falta o pacote busybox-static")
+                    (pasta / "busybox/bin").mkdir(parents=True)
+                    shutil.copy(BUSYBOX, pasta / "busybox/programa")
+                    shutil.copy(BUSYBOX, pasta / "busybox/bin/busybox")
+                    (pasta / "busybox/ficha.txt").write_text("para = linux\n")
                 (pasta / "ola-pecas/lib").mkdir()
                 shutil.copy(LINUX / "peca-linux", pasta / "ola-pecas/lib/peca.so")
             Path(t, "disco/curto.txt").write_text("so isto\n")
@@ -1240,7 +1257,7 @@ def roda(nome):
             shutil.copy(f"{t}/p1.img", f"{t}/p2.img")
             for n in (1, 2):
                 extras += ["-drive", f"if=none,id=pen{n},format=raw,file={t}/p{n}.img", "-device", f"usb-storage,bus=x.0,port={n},drive=pen{n},id=p{n}"]
-        if nome in ("casa e programas", "casa passo a passo", "programa Linux arquivos", "programa Linux guarda ao sair", "programa Linux duas aberturas", "programa Linux processos", "numero entre aspas", "falha ao sincronizar o pendrive"):
+        if nome in ("casa e programas", "casa passo a passo", "programa Linux arquivos", "programa Linux guarda ao sair", "programa Linux duas aberturas", "programa Linux processos", "programa Linux shell", "numero entre aspas", "falha ao sincronizar o pendrive"):
             iniciador(t, f"{t}/fixo.img")
             extras += ["-drive", f"if=none,id=fixo,format=raw,file={t}/fixo.img", "-device", "virtio-blk-pci,drive=fixo"]
         if nome == "falha ao sincronizar o pendrive":

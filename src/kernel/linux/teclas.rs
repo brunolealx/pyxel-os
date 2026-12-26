@@ -74,6 +74,7 @@ fn tecla(c: u8) {
 }
 
 fn crua(c: u8) {
+    if matches!(c, b'\r' | 3 | 27) { janela::larga_qr(); }
     let t = tela();
     if t.fim + SOBRA > t.linha.len() { return; }
     if (128..=139).contains(&c) {

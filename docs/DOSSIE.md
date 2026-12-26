@@ -2,7 +2,7 @@
 
 A história, o estado e o rumo do projeto, para o Bruno e para qualquer Claude que comece sem ter visto as conversas. As regras de trabalho estão no [`CLAUDE.md`](../CLAUDE.md), e o que cada comando faz, no [`README.md`](../README.md).
 
-Retrato de 26/12/2026, com o Pyxel OS na v1.39 e o Pyxel Linux na 0.1.9. Se o `git log` mostrar versões mais novas, ele vale mais que este texto.
+Retrato de 26/12/2026, com o Pyxel OS na v1.40 e o Pyxel Linux na 0.1.9. Se o `git log` mostrar versões mais novas, ele vale mais que este texto.
 
 ## Em resumo
 
@@ -35,6 +35,7 @@ Tudo começou em 25/12/2026. As horas são as de Brasília.
 | 26/12, 15h | v1.37: programas de Linux que abrem outros programas, e rede com várias conexões |
 | 26/12, 15h | v1.38: programas de Linux na internet |
 | 26/12, 18h | v1.39: o Claude Code abre no kernel próprio, até a tela de login |
+| 26/12, 20h | v1.40: o Pyxel instala o Claude Code sozinho, e mostra o login em QR code |
 | 26/12, 12h30 | v1.35: o atendimento passo a passo, por opções numeradas, como o Bruno pediu |
 | 26/12, 12h | v1.34: a casa do Pyxel, com quatro pastas e o arquivo primeiro (`docs/CASA.md`) |
 | 26/12, 11h30 | v1.33: o primeiro programa de Linux roda no kernel próprio |
@@ -48,15 +49,17 @@ A lista de versões está no `README.md`, e o que cada uma mudou e testou, nos [
 
 ### Kernel próprio (`src/kernel/`)
 
-**Estado:** funciona no QEMU. Na v1.39, os 190 casos do `testes/kernel.py` e as 8.067 conferências do `testes/cripto.py` passaram.
+**Estado:** funciona no QEMU. Na v1.40, os 192 casos do `testes/kernel.py` e as 8.067 conferências do `testes/cripto.py` passaram.
 
 **Já faz:** memória, timer, teclado, mouse, janela, até 15 programas isolados, quatro tipos de USB, rede com cabo, download por HTTPS, leitura dos discos mais comuns, gravação em pendrive e disco virtio com FAT, e arquivos para os programas. A lista completa está no `README.md`.
 
 **Limites conhecidos:**
 
+- `instalar claude` (`src/kernel/instala.rs`) busca a versão mais nova no registro do npm e confere o SHA-512 que ele informa. Do Alpine vêm o `musl`, o `busybox`, o `bash` e as bibliotecas dele; desses, só o HTTPS garante a origem, porque a assinatura do Alpine não é conferida. A instalação inteira foi testada à mão no QEMU, e não roda no GitHub, que só testa as peças.
+- Conversar com o Claude Code depois do login ainda não foi testado: o login é do Bruno.
 - Usa um núcleo só do processador, e só os programas de Linux abrem outros.
 - Não tem Wi-Fi.
-- O HTTPS é só TLS 1.3, sem AES-256 e sem conteúdo comprimido, com até 128 MB por arquivo. Não verifica se um certificado foi cancelado, e a validade tem 14 horas de folga, porque o relógio pode estar em qualquer fuso.
+- O HTTPS é só TLS 1.3, sem AES-256 e sem conteúdo comprimido, com até 512 MB por arquivo. Não verifica se um certificado foi cancelado, e a validade tem 14 horas de folga, porque o relógio pode estar em qualquer fuso.
 - A criptografia foi escrita aqui e ninguém de fora a revisou. Pense nisso antes de passar um login por ela.
 - Falta uma conexão direta com um site só com as autoridades embutidas. No ambiente de testes, um intermediário troca os certificados. As correntes reais da Amazon e do Let's Encrypt foram conferidas fora da rede.
 - Não abre partições ext4 ou APFS, nem BitLocker. Não lê SSD atrás de Intel RST/VMD. SATA com setor de 4096 bytes foi escrito na v1.30 sem teste, porque o QEMU não imita.

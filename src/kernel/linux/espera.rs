@@ -21,7 +21,7 @@ pub const DESLIGOU: u16 = 16;
 
 /// Uma coisa da lista. A serie nunca se repete: quem dormiu percebe se a vaga ja e de outra.
 #[derive(Clone, Copy, PartialEq)]
-pub struct Ponta { i: usize, serie: u64 }
+pub struct Ponta { i: usize, pub serie: u64 }
 impl Ponta { pub const NENHUMA: Self = Self { i: usize::MAX, serie: 0 }; }
 
 struct Vigiado { fd: u64, serie: u64, indice: usize, eventos: u32, dado: u64, visto: (u64, u64), calado: bool }

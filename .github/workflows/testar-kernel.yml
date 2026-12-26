@@ -36,7 +36,7 @@ jobs:
       - name: Ferramentas
         run: |
           sudo apt-get update -q
-          sudo apt-get install -yq qemu-system-x86 ovmf gdisk fdisk dosfstools mtools e2fsprogs ntfs-3g exfatprogs exfat-fuse xorriso openssl
+          sudo apt-get install -yq qemu-system-x86 ovmf gdisk fdisk dosfstools mtools e2fsprogs ntfs-3g exfatprogs exfat-fuse xorriso openssl busybox-static
           rustup target add x86_64-unknown-uefi x86_64-unknown-none x86_64-unknown-linux-musl
           ls -l /dev/kvm
       - name: Compilar

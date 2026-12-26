@@ -319,6 +319,16 @@ const DISPOSITIVOS: [(&str, Tipo); 5] = [
     ("urandom", Tipo::Sorte), ("random", Tipo::Sorte),
 ];
 
+/// `/dev/fd/3` e o proprio descritor 3, e o bash usa isso em <(comando)
+fn descritor(c: &str) -> Option<u64> {
+    match c {
+        "/dev/stdin" => return Some(0), "/dev/stdout" => return Some(1), "/dev/stderr" => return Some(2),
+        _ => {}
+    }
+    let n = c.strip_prefix("/dev/fd/").or_else(|| c.strip_prefix("/proc/self/fd/"))?;
+    if n.bytes().all(|b| b.is_ascii_digit()) { n.parse().ok() } else { None }
+}
+
 fn dispositivo(c: &str) -> Resultado<Option<Tipo>> {
     let Some(n) = c.strip_prefix("/dev/") else { return Ok(None) };
     DISPOSITIVOS.iter().find(|p| p.0 == n).map(|p| Some(p.1)).ok_or(ENOENT)
@@ -428,7 +438,9 @@ fn abre(dir: u64, p: u64, m: u64) -> Resultado {
     if m & !(3 | CRIA | EXCL | 0o400 | TRUNCA | FIM | NAO_ESPERA | 0o100000 | PASTA | NAO_SEGUE | CLOEXEC) != 0
         || m & 3 == 3 || m & (PASTA | CRIA) == (PASTA | CRIA) { return Err(EINVAL); }
     let n = vaga(0)?;
-    let tipo = adquire(caminho(dir, p)?, m)?;
+    let c = caminho(dir, p)?;
+    if let Some(d) = descritor(&c) { return dup(d, n as u64, m & CLOEXEC, false).map_err(|e| if e == EBADF { ENOENT } else { e }); }
+    let tipo = adquire(c, m)?;
     let marcas = m & (3 | FIM | NAO_ESPERA | PASTA | NAO_SEGUE | 0o100000);
     match inclui(tipo, marcas, m & CLOEXEC != 0) {
         Ok(d) => tabela().fds[n] = Some(d),
@@ -628,7 +640,9 @@ fn do_tipo(t: Tipo) -> Resultado<Item> {
     }
     if let Tipo::Junto(p) = t { let n = espera::imagem(p).map_or(6, |i| if i.caminho.is_empty() { Rc::as_ptr(&i) as u64 } else { numero(&i.caminho) }); return Ok(item(false, espera::tamanho(p) as usize, n)); }
     if let Some(modo) = match t { Tipo::Cano(Some(_), Some(_)) | Tipo::Rede(..) => Some(0o140777), Tipo::Texto(_) => Some(0o100444), Tipo::Cano(..) => Some(0o10600), Tipo::Conta(_) | Tipo::Relogio(_) | Tipo::Lista(_) => Some(0o600), _ => None } {
-        return Ok(Item { modo, tam: 0, numero: 5, aparelho: 0, links: 1 });
+        // Dois canos diferentes tem numeros diferentes, senao o diff acha que sao o mesmo arquivo
+        let numero = match t { Tipo::Cano(Some(p), _) | Tipo::Cano(_, Some(p)) | Tipo::Conta(p) | Tipo::Relogio(p) | Tipo::Lista(p) => p.serie, Tipo::Rede(s, _) => s, _ => 0 };
+        return Ok(Item { modo, tam: 0, numero: numero.wrapping_add(1 << 32), aparelho: 0, links: 1 });
     }
     let (numero, aparelho) = match t {
         Tipo::Terminal => (1, 0x500), Tipo::Nulo => (2, 0x103),
@@ -643,6 +657,7 @@ fn ve(dir: u64, p: u64, marcas: u64, escrita: bool) -> Resultado<Item> {
         return Ok(item(true, 0, numero(base(dir)?)));
     }
     let c = caminho(dir, p)?;
+    if let Some(d) = descritor(&c) { return do_tipo(aberto(d).map_err(|_| ENOENT)?.tipo); }
     if let Some(t) = dispositivo(&c)? { return do_tipo(t); }
     let mut ino = numero(&c);
     if textos::existe(&c) { return if escrita { Err(EROFS) } else { do_tipo(Tipo::Texto(Ponta::NENHUMA)) }; }

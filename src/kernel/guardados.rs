@@ -162,9 +162,13 @@ fn do_linux(pasta: &str, disco: Option<disco::Dados>, c: &str, o: Ordem) -> Resu
     let muda = !matches!(o, Ver(false) | Listar | Abrir { escrita: false, cria: false, .. });
     d.confere(muda)?;
     if c == "/" && !matches!(o, Ver(_) | Listar | Abrir { .. }) { return Err(16); }
+    // Todo programa conta com um /tmp. Enquanto ninguem guarda nada nele, ele so parece existir.
+    let tmp = c == "/tmp";
+    if c.starts_with("/tmp/") && matches!(o, Abrir { cria: true, .. } | Criar) || matches!(&o, Mudar(p, _) if p.starts_with("/tmp/")) { d.prepara(&caminho(pasta, "/tmp")?)?; }
     match o {
         Ver(escrita) => {
             if c == "/" { return Ok(Resposta::Item(true, 0)); }
+            if tmp && matches!(d.ve(&nome, false), Err(ENOENT)) { return Ok(Resposta::Item(true, 0)); }
             let a = d.ve(&nome, escrita)?;
             Ok(Resposta::Item(a.pasta, a.tam))
         }
@@ -180,6 +184,7 @@ fn do_linux(pasta: &str, disco: Option<disco::Dados>, c: &str, o: Ordem) -> Resu
                     d.cria(&nome, false)?;
                     Ok(Resposta::Aberto(false, Vec::new()))
                 }
+                Err(ENOENT) if tmp => Ok(Resposta::Aberto(true, Vec::new())),
                 Err(e) => Err(e),
                 Ok(_) if exclusivo => Err(EEXIST),
                 Ok(a) if !a.pasta && so_pasta => Err(ENOTDIR),
@@ -192,7 +197,7 @@ fn do_linux(pasta: &str, disco: Option<disco::Dados>, c: &str, o: Ordem) -> Resu
         }
         Listar => {
             let mut v = match d.lista(&nome) {
-                Err(ENOENT) if c == "/" => Vec::new(),
+                Err(ENOENT) if c == "/" || tmp => Vec::new(),
                 r => r?,
             };
             v.retain(|a| parte(&a.nome) && (c != "/" || !disco::comeca_no_disco(&a.nome) && !a.nome.eq_ignore_ascii_case("dev")));
