@@ -83,14 +83,15 @@ impl Ne {
 
     // Na volta dos recebidos, a placa mesma pula do fim para o comeco
     unsafe fn busca(&self, onde: u16, para: &mut [u8]) {
-        self.prepara(onde, para.len().next_multiple_of(2), 0x0A);
+        // Cada porta custa caro em uma maquina virtual: aqui so vao as que fazem falta
+        let (p, tam) = (self.p, para.len().next_multiple_of(2));
+        for (r, v) in [(ORDEM, ANDANDO), (QUANTOS, tam as u8), (QUANTOS + 1, (tam >> 8) as u8), (ENDERECO, onde as u8), (ENDERECO + 1, (onde >> 8) as u8), (ORDEM, 0x0A)] { manda(p + r, v); }
         let mut pares = [0u16; PARES];
         for parte in para.chunks_mut(PARES * 2) {
             let v = &mut pares[..parte.len().div_ceil(2)];
             pega_varios16(self.p + DADOS, v);
             for (par, v) in parte.chunks_mut(2).zip(v) { par.copy_from_slice(&v.to_le_bytes()[..par.len()]); }
         }
-        ate(10, || pega(self.p + AVISOS) & COPIOU != 0);
     }
 }
 
@@ -130,12 +131,15 @@ impl Motor for Ne {
                 if aqui == self.chegou { return None; }
             }
             // Antes de cada pacote: estado, pagina do proximo e tamanho, que conta estes 4 bytes
-            let mut c = [0; 4];
+            // O comeco vem junto, e um pacote pequeno cabe todo nele
+            let mut c = [0; 4 + MENOR];
             self.busca((aqui as u16) << 8, &mut c);
             let tam = u16::from_le_bytes([c[2], c[3]]) as usize;
             if !(PRIMEIRA..ULTIMA).contains(&c[1]) || !(4..=1526).contains(&tam) { self.comeca()?; return None; }
             let util = (tam - 4).min(para.len());
-            self.busca(((aqui as u16) << 8) + 4, &mut para[..util]);
+            let ja = util.min(MENOR);
+            para[..ja].copy_from_slice(&c[4..4 + ja]);
+            if util > ja { self.busca(((aqui as u16) << 8) + 4 + ja as u16, &mut para[ja..util]); }
             manda(p + LI_ATE, if c[1] == PRIMEIRA { ULTIMA - 1 } else { c[1] - 1 });
             self.proxima = c[1];
             Some(util)
