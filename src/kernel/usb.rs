@@ -6,7 +6,7 @@ use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 use super::controlador::{self, Canal, Erro, Hub, Lugar, LENTA, MUDOU, RAPIDA, SUPER};
 use super::{janela, mouse, pci::Placa, teclado, uhci};
-use super::ehci;
+use super::{ehci, ohci};
 
 const NIVEIS: u8 = 5; // hubs em fila, o limite do USB
 const TENTATIVAS: usize = 3;
@@ -87,7 +87,7 @@ pub fn mudou() -> bool { MUDOU.load(Relaxed) }
 
 /// Se ha um driver para esse controlador
 pub fn driver(p: &Placa) -> Option<&'static str> {
-    if p.e_xhci() { Some("USB 3") } else if p.e_usb(ehci::JEITO) { Some("USB 2") } else if p.e_usb(uhci::JEITO) { Some("USB 1, so teclados e mouses") } else { None }
+    if p.e_xhci() { Some("USB 3") } else if p.e_usb(ehci::JEITO) { Some("USB 2") } else if p.e_usb(ohci::JEITO) { Some("USB 1") } else if p.e_usb(uhci::JEITO) { Some("USB 1, so teclados e mouses") } else { None }
 }
 
 /// Liga os controladores e o que ja estiver neles
@@ -165,7 +165,15 @@ fn confere(lugar: Lugar, ligado: bool, trocou: bool) {
         if !ligado { aviso(&format!("  [usb: saiu {nome}]")); }
     }
     if !ligado { return; }
-    let novo = chegou(lugar).unwrap_or_else(|| sem_resposta(lugar));
+    let novo = match chegou(lugar) {
+        Some(novo) => novo,
+        // O USB 2 passou a porta para o USB 1 ao lado, que vai achar o aparelho. Ou ele saiu.
+        None if lugar.hub == 0 && controlador::ve_porta(lugar.controle, lugar.raiz) & controlador::LIGADO == 0 => {
+            if uhci::ha() { aviso("  [usb: um aparelho USB 1. Neste computador ele so funciona se estiver ligado antes de abrir o Pyxel]"); }
+            return;
+        }
+        None => sem_resposta(lugar),
+    };
     aviso(&format!("  [usb: {}]", novo.nome));
     aparelhos().push(novo);
 }

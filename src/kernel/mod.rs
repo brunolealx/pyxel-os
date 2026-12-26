@@ -11,6 +11,7 @@ mod apic;
 mod controlador;
 mod disco;
 mod ehci;
+mod ohci;
 mod energia;
 mod falhas;
 mod formatos;
