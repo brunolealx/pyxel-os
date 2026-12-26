@@ -38,7 +38,8 @@ const ULTIMA: u8 = 0x80;
 // Quantos pares de bytes vao de uma vez
 const PARES: usize = 256;
 
-struct Ne { p: u16, mac: [u8; 6] }
+// `proxima`: a pagina do proximo pacote. `chegou`: ate onde a placa disse que ja encheu.
+struct Ne { p: u16, mac: [u8; 6], proxima: u8, chegou: u8 }
 
 pub fn serve(p: &Placa) -> bool {
     matches!((p.marca, p.modelo), (0x10EC, 0x8029) | (0x1050, 0x0940 | 0x5A5A) | (0x8E2E, 0x3000) | (0x4A14, 0x5000) | (0x1106, 0x0926) | (0x10BD, 0x0E34))
@@ -46,7 +47,7 @@ pub fn serve(p: &Placa) -> bool {
 
 pub unsafe fn liga(placa: &Placa) -> Option<Box<dyn Motor>> {
     placa.acorda();
-    let mut n = Ne { p: placa.portas(0)?, mac: [0; 6] };
+    let mut n = Ne { p: placa.portas(0)?, mac: [0; 6], proxima: 0, chegou: 0 };
     n.comeca()?;
     if n.mac == [0; 6] || n.mac == [0xFF; 6] { return None; }
     Some(Box::new(n))
@@ -69,6 +70,7 @@ impl Ne {
         for i in 0..6 { manda(p + 1 + i, self.mac[i as usize]); }
         for i in 8..16 { manda(p + i, 0); }
         manda(p + CHEGOU_ATE, PRIMEIRA + 1);
+        (self.proxima, self.chegou) = (PRIMEIRA + 1, PRIMEIRA + 1);
         for (r, v) in [(ORDEM, PARADA), (AVISOS, 0xFF), (ORDEM, ANDANDO), (JEITO_E, 0), (JEITO_R, 4)] { manda(p + r, v); }
         Some(())
     }
@@ -94,6 +96,8 @@ impl Ne {
 
 impl Motor for Ne {
     fn mac(&self) -> [u8; 6] { self.mac }
+    // A memoria dela guarda uns 14 KB
+    fn cabem(&self) -> usize { 8192 }
 
     fn manda(&mut self, pacote: &[u8]) -> bool {
         let tam = pacote.len().max(MENOR);
@@ -117,11 +121,14 @@ impl Motor for Ne {
         unsafe {
             let p = self.p;
             if pega(p + AVISOS) & ENCHEU != 0 { self.comeca()?; return None; }
-            manda(p + ORDEM, 0x62);
-            let ate_onde = pega(p + CHEGOU_ATE);
-            manda(p + ORDEM, ANDANDO);
-            let aqui = match pega(p + LI_ATE) + 1 { a if a >= ULTIMA => PRIMEIRA, a => a };
-            if aqui == ate_onde { return None; }
+            let aqui = self.proxima;
+            // So pergunta quando acabam os que ja se sabia
+            if aqui == self.chegou {
+                manda(p + ORDEM, 0x62);
+                self.chegou = pega(p + CHEGOU_ATE);
+                manda(p + ORDEM, ANDANDO);
+                if aqui == self.chegou { return None; }
+            }
             // Antes de cada pacote: estado, pagina do proximo e tamanho, que conta estes 4 bytes
             let mut c = [0; 4];
             self.busca((aqui as u16) << 8, &mut c);
@@ -130,6 +137,7 @@ impl Motor for Ne {
             let util = (tam - 4).min(para.len());
             self.busca(((aqui as u16) << 8) + 4, &mut para[..util]);
             manda(p + LI_ATE, if c[1] == PRIMEIRA { ULTIMA - 1 } else { c[1] - 1 });
+            self.proxima = c[1];
             Some(util)
         }
     }

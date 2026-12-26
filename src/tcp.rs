@@ -115,7 +115,7 @@ impl Conexao {
     }
 
     // Quanto o outro lado pode mandar sem esperar. A UEFI guarda poucos pacotes por vez.
-    fn janela(&self) -> u16 { (GUARDA - self.guardados).min(if let Placa::Kernel = self.rede.placa { 32768 } else { 8192 }) as u16 }
+    fn janela(&self) -> u16 { (GUARDA - self.guardados).min(if let Placa::Kernel = self.rede.placa { crate::kernel::rede::cabem() } else { 8192 }) as u16 }
 
     fn segmento(&self, st: &Sistema, marcas: u8, dados: &[u8]) {
         let mut p = [0u8; CABECALHOS + 4 + PEDACO];

@@ -1,7 +1,9 @@
 // A rede: escolhe o driver certo para a placa do computador. Cada driver fica em `rede/`.
 use alloc::{boxed::Box, vec::Vec};
 use core::ptr::addr_of_mut;
+use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
+use super::interrupcoes::{agora, espera};
 use super::pci::{self, Placa};
 use super::{memoria, virtio};
 
@@ -19,6 +21,8 @@ pub trait Motor {
     fn recebe(&mut self, para: &mut [u8]) -> Option<usize>;
     /// Se ha um cabo ligado nela. As que nao sabem dizer respondem que sim.
     fn tem_cabo(&self) -> bool { true }
+    /// Quantos bytes o outro lado pode mandar de uma vez, sem esperar resposta
+    fn cabem(&self) -> usize { 32768 }
 }
 
 pub const PACOTE: usize = 1514;
@@ -70,7 +74,19 @@ pub fn acorda() -> Option<[u8; 6]> {
 }
 
 pub fn manda(pacote: &[u8]) -> bool { pacote.len() <= PACOTE && placa().is_some_and(|p| p.manda(pacote)) }
-pub fn recebe(para: &mut [u8]) -> Option<usize> { placa()?.recebe(para) }
+pub fn cabem() -> usize { placa().map_or(8192, |p| p.cabem()) }
+
+/// O proximo pacote, se houver. Quem chama so espera quando nao ha nenhum, e em uma rede cheia sempre ha: de vez em
+/// quando a vez passa aqui mesmo, para o relogio e os programas nao pararem.
+pub fn recebe(para: &mut [u8]) -> Option<usize> {
+    static DESDE: AtomicU64 = AtomicU64::new(0);
+    let n = placa()?.recebe(para);
+    if n.is_none() { DESDE.store(agora(), Relaxed); } else if agora() > DESDE.load(Relaxed) + 50 {
+        espera(1);
+        DESDE.store(agora(), Relaxed);
+    }
+    n
+}
 
 /// Memoria seguida e zerada que uma placa antiga, de 32 bits, alcanca
 unsafe fn memoria_baixa(bytes: usize) -> Option<u32> {
