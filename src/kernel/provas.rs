@@ -8,7 +8,7 @@ use super::memoria::{Mapa, QUADRO};
 use crate::diz;
 
 #[derive(Clone, Copy, PartialEq)]
-pub enum Prova { Nenhuma, Memoria, Tempo, Pagina, Nulo, Escrita, Executa, Pilha, Panico, Realtek }
+pub enum Prova { Nenhuma, Memoria, Tempo, Pagina, Nulo, Escrita, Executa, Pilha, Panico, Realtek, Uefi }
 
 pub const NOMES: &str = "memoria, tempo, pagina, nulo,\r\n  escrita, executa, pilha ou panico";
 
@@ -28,6 +28,7 @@ impl Prova {
             b"pilha" => Self::Pilha,
             b"panico" => Self::Panico,
             b"realtek" => Self::Realtek,
+            b"uefi" => Self::Uefi,
             _ => return None,
         })
     }
@@ -39,6 +40,7 @@ impl Prova {
                 percorre(mapa);
                 quadros();
                 reaproveita();
+                sobrepostos();
                 diz!("[prova] memoria certa");
             }
             Self::Tempo => {
@@ -55,6 +57,7 @@ impl Prova {
             }
             Self::Pilha => { black_box(afunda(0)); }
             Self::Panico => panic!("panico de teste"),
+            Self::Uefi => { super::energia::SO_UEFI.store(true, core::sync::atomic::Ordering::Relaxed); diz!("[prova] desligar e reiniciar so pela UEFI"); }
             Self::Realtek => { super::rede::testa_realtek(); diz!("[prova] a 8139 vai usar o driver das Realtek de 1 Gb/s"); }
         }
     }
@@ -67,6 +70,30 @@ fn afunda(n: u64) -> u64 {
     black_box(&mut peso);
     if n == u64::MAX { return 0; }
     afunda(n + 1) + peso[0] as u64
+}
+
+// Mapas sorteados, com trechos repetidos e um por cima do outro: cada quadro so pode sair uma vez, e so se ninguem
+// mais cuidadoso o quiser
+fn sobrepostos() {
+    use memoria::{Trecho, Uso::*};
+    let mut sorte = 0x9E37_79B9_7F4A_7C15u64;
+    let mut sorteia = |n: u64| { sorte ^= sorte << 13; sorte ^= sorte >> 7; sorte ^= sorte << 17; sorte % n };
+    for volta in 0..2000 {
+        let mapa: Vec<Trecho> = (0..1 + sorteia(9)).map(|_| {
+            let inicio = sorteia(60);
+            Trecho { inicio, fim: inicio + sorteia(20), uso: [Livre, Livre, DaUefi, Outra, Reservada][sorteia(5) as usize] }
+        }).collect();
+        for uso in [Livre, DaUefi] {
+            let mut saiu = [0u8; 80];
+            memoria::reparte(|| mapa.iter().copied(), uso, |i, f| for a in i..f { saiu[a as usize] += 1; });
+            for (a, &n) in saiu.iter().enumerate() {
+                let tem = |u| mapa.iter().any(|t| t.uso == u && (t.inicio..t.fim).contains(&(a as u64)));
+                let certo = tem(uso) && !tem(Outra) && !tem(Reservada) && !(uso == DaUefi && tem(Livre));
+                assert!(n == certo as u8, "mapa sobreposto {volta}, quadro {a}");
+            }
+        }
+    }
+    diz!("[prova] 2000 mapas de memoria estranhos repartidos");
 }
 
 // Encosta em cada 2 MB de memoria, sem mudar nada: pega um pedaco que faltou nas tabelas

@@ -347,7 +347,7 @@ impl Terminal {
             vistas += 1;
             // O limite e para um disco estragado, com uma pasta dentro dela mesma
             if vistas > 2000 || self.lista.len() >= ACHADOS_MAX { diz!("  Parei por aqui: ha mais do que cabe."); break; }
-            if interrupcoes::letra_em(0) == Some(3) { diz!("  Parei."); break; }
+            if interrupcoes::pediu_para_parar() { diz!("  Parei."); break; }
             for a in disco::lista(&p).unwrap_or_default() {
                 let c = if p.is_empty() { a.nome.clone() } else { format!("{p}/{}", a.nome) };
                 if a.nome.to_lowercase().contains(&procurado) && self.lista.len() < ACHADOS_MAX { self.mostra_item(Alvo::Caminho(c.clone()), format_args!("{}", mostravel(&c))); }
@@ -611,12 +611,12 @@ impl Terminal {
             },
             Desliga => {
                 diz!("\n  Tchau, Bruno! Pyxel OS desligando...");
-                energia::desliga();
+                energia::desliga(mapa());
                 diz!("  O computador nao aceitou. Desligue no botao.");
             }
             Reinicia => {
                 diz!("  Reiniciando...");
-                energia::reinicia();
+                energia::reinicia(mapa());
             }
             Eco => diz!("  {resto}"),
             // O que e igual com ou sem a UEFI

@@ -1,18 +1,25 @@
 // Desligar e reiniciar. Para desligar, as tabelas ACPI dizem em que porta escrever e o que.
 use core::arch::asm;
-use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 
 use super::portas::{manda, manda16, pega, pega16};
+use super::memoria::Mapa;
 use super::{interrupcoes, nvme, paginas, teclado};
 use crate::{Guid, SystemTable};
 
 static RAIZ: AtomicU64 = AtomicU64::new(0);
+// Os servicos da UEFI que continuam depois dela
+static SERVICOS: AtomicU64 = AtomicU64::new(0);
+const REINICIA: u64 = 104;
+/// Para os testes: so pela UEFI
+pub static SO_UEFI: AtomicBool = AtomicBool::new(false);
 const CABECALHO: u64 = 36;
 const LIGADA: u16 = 1; // a placa-mae esta em modo ACPI
 const DORME: u16 = 1 << 13;
 
 /// Guarda onde estao as tabelas. So a UEFI sabe, entao antes de sair dela.
 pub fn anota(st: &SystemTable) {
+    SERVICOS.store(st.runtime_services as u64, Relaxed);
     // ACPI 2.0 em diante, e depois a 1.0
     let achou = [
         (0x8868E871, 0xE4F1, 0x11D3, [0xBC, 0x22, 0x00, 0x80, 0xC7, 0x3C, 0x88, 0x81]),
@@ -33,7 +40,8 @@ unsafe fn le<T>(onde: u64) -> T { (onde as *const T).read_unaligned() }
 
 /// Uma tabela inteira, ja no mapa de memoria
 unsafe fn tabela(onde: u64, nome: Option<&[u8; 4]>) -> Option<&'static [u8]> {
-    if onde == 0 { return None; }
+    // Zero, ou um endereco que nenhum computador tem
+    if onde == 0 || onde >= 1 << 46 { return None; }
     paginas::garante(onde, CABECALHO);
     if nome.is_some_and(|n| le::<[u8; 4]>(onde) != *n) { return None; }
     let tam = le::<u32>(onde + 4) as u64;
@@ -71,12 +79,14 @@ unsafe fn desliga_por_acpi() -> Option<()> {
         tabela(u64::from_le_bytes(b), Some(b"FACP"))
     })?;
     let n32 = |i: usize| fadt.get(i..i + 4).map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+    // Os notebooks e tablets mais novos nao tem estas portas
+    if n32(112) & 1 << 20 != 0 { return None; }
     let dsdt = match n32(140) as u64 | (n32(144) as u64) << 32 { 0 => n32(40) as u64, x => x };
     let [a, b] = valores_s5(tabela(dsdt, Some(b"DSDT"))?)?;
     let (porta_a, porta_b) = (n32(64) as u16, n32(68) as u16);
     if porta_a == 0 { return None; }
     if pega16(porta_a) & LIGADA == 0 && n32(48) != 0 {
-        manda(n32(48) as u16, fadt[52]);
+        manda(n32(48) as u16, *fadt.get(52)?);
         let fim = interrupcoes::agora() + 3000;
         while pega16(porta_a) & LIGADA == 0 && interrupcoes::agora() < fim {}
     }
@@ -86,16 +96,31 @@ unsafe fn desliga_por_acpi() -> Option<()> {
     Some(())
 }
 
+/// Pede a UEFI, que conhece o computador. Fica por ultimo porque e codigo do fabricante, e pode nao voltar.
+unsafe fn pela_uefi(mapa: &Mapa, desliga: bool) {
+    let servicos = SERVICOS.load(Relaxed);
+    if servicos == 0 { return; }
+    paginas::como_a_uefi(mapa, || {
+        let pede: extern "efiapi" fn(u32, usize, usize, usize) = core::mem::transmute(le::<u64>(servicos + REINICIA));
+        pede(if desliga { 2 } else { 0 }, 0, 0, 0);
+    });
+}
+
 /// Volta se o computador nao obedecer
-pub fn desliga() {
+pub fn desliga(mapa: &Mapa) {
     nvme::despede();
-    unsafe { desliga_por_acpi(); }
+    if !SO_UEFI.load(Relaxed) {
+        unsafe { desliga_por_acpi(); }
+        interrupcoes::espera(1000);
+    }
+    unsafe { pela_uefi(mapa, true); }
     interrupcoes::espera(1000);
 }
 
-/// Tres jeitos, do mais comum ao que nenhum processador recusa
-pub fn reinicia() -> ! {
+/// Quatro jeitos, do mais comum ao que nenhum processador recusa
+pub fn reinicia(mapa: &Mapa) -> ! {
     nvme::despede();
+    if SO_UEFI.load(Relaxed) { unsafe { pela_uefi(mapa, false); } super::para(); }
     teclado::reinicia();
     interrupcoes::espera(500);
     unsafe {
@@ -103,6 +128,7 @@ pub fn reinicia() -> ! {
         manda(0xCF9, v | 2);
         manda(0xCF9, v | 6);
         interrupcoes::espera(500);
+        pela_uefi(mapa, false);
         // Sem tabela de interrupcoes, qualquer erro reinicia o processador
         asm!("lidt [{}]", "int3", in(reg) &[0u8; 10], options(noreturn));
     }

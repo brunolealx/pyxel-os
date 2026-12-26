@@ -169,6 +169,14 @@ pub fn tem_letra() -> bool { TIRADAS.load(Relaxed) != POSTAS.load(Acquire) }
 /// A proxima letra, se ja chegou alguma
 pub fn letra_pronta() -> Option<u8> { tira() }
 
+/// Se ha um Ctrl+C na fila. Ele sai dela, com o que veio antes; sem ele, o que a pessoa ja digitou continua la.
+pub fn pediu_para_parar() -> bool {
+    let (t, p) = (TIRADAS.load(Relaxed), POSTAS.load(Acquire));
+    let Some(i) = (0..p.wrapping_sub(t)).find(|i| FILA[t.wrapping_add(*i) % FILA_TAM].load(Relaxed) == CTRL_C) else { return false };
+    TIRADAS.store(t.wrapping_add(i + 1), Release);
+    true
+}
+
 /// Uma letra que ja deve estar chegando, como o resto do codigo de uma seta
 pub fn letra_em(ms: u64) -> Option<u8> {
     let fim = agora() + ms;

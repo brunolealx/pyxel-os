@@ -46,6 +46,10 @@ class Monitor(str):
     """Um passo que e uma ordem para o QEMU, como ligar e desligar um aparelho."""
 
 
+class Depressa(str):
+    """Um passo digitado de uma vez, enquanto o comando anterior ainda trabalha."""
+
+
 class Mouse(tuple):
     """Um passo do mouse: o que fazer ao chegar no ponto (x, y) da tela. `tela` leva direto, sem empurrar aos poucos."""
 
@@ -298,7 +302,7 @@ CASOS = {
         + [("list 1:", "pasta  EFI"), ("prova memoria", "memoria certa|Pyxel parado")], SAIU + ["memoria certa"]),
     **{f"disco do Windows em {k}": ("none", [("kernel", "pyxel> "), ("disks", r"NTFS, do Windows"), ("open pequeno.txt", r"\ncabe no registro\r"), ("open Users/Bruno/um documento comprido.txt", r"linha 2999 do livro\r\nfim do livr\?\r"),
         ("list muitos", r"\n +266 .*arquivo numero"), ("open muitos/arquivo numero 398.txt", r"\nsou o 398\r"), ("open muitos/arquivo numero 399.txt", "Nao achei"), ("info partido.txt", r"2457600 bytes(.*\n)*.*com 600 linhas"), ("info buracos.txt", "3145749 bytes"), ("disks", r"\n +(\d)  FAT16"), ("copy partido.txt to @:partido.txt", "Copiado"), ("copy buracos.txt to @:buracos.txt", "Copiado"), ("copy Users to @:Users", "Copiado"), ("move muitos to @:mudou", "so leio"), ("copy muitos to @:muitos", "Copiado"),
-        ("open apertada/comprimido.txt", "Nao consegui"), ("delete pequeno.txt", "so leio"), ("find documento", "Um Documento"), ("prova memoria", "memoria certa|Pyxel parado")], SAIU + ["memoria certa"]) for k in ("NVMe", "SATA")},
+        ("open apertada/comprimido.txt", "Nao consegui"), ("delete pequeno.txt", "so leio"), *[(Depressa("find documento\reco letra por letra"), r"\n  letra por letra\r")] * 4, ("find documento", r"Um Documento(.*\n)*.*pyxel> $"), ("prova memoria", "memoria certa|Pyxel parado")], SAIU + ["memoria certa"]) for k in ("NVMe", "SATA")},
     "discos do Windows estragados": ("none", [("kernel", "pyxel> "), ("disks", r"(.*\n)*pyxel> $")] + [(c.format(n), r"\n(.*\n)*pyxel> $") for n in range(2, ESTRAGADOS + 2) for c in ("list {}:", "list {}:/muitos", "info {}:/partido.txt", "info {}:/Users/Bruno/um documento comprido.txt")]
         + [("list 1:", "pasta  EFI"), ("prova memoria", "memoria certa|Pyxel parado")], SAIU + ["memoria certa"]),
     "terminal simples": ("std", [(None, "pyxel> "),
@@ -355,6 +359,8 @@ CASOS = {
                            + [RODA("certo", "tudo certo"), ("prova memoria", "memoria certa|Pyxel parado")], SAIU + ["memoria certa"]),
     "placas": ("none", [("kernel", "pyxel> "), ("placas", r"disco virtio de \d+ MB")], SAIU + ["1af4:1000  rede", "1af4:1001  disco"]),
     "desligar": ("std", [(None, "pyxel> "), ("sair", "desligando")], SAIU),
+    "desligar pela UEFI": ("std", [(None, "pyxel> "), ("prova uefi", "so pela UEFI"), ("sair", "desligando")], SAIU),
+    "reiniciar pela UEFI": ("std", [(None, "pyxel> "), ("prova uefi", "so pela UEFI"), ("reiniciar", "Reiniciando")], SAIU),
     "sem placa conhecida": ("std", [(None, "")], []),
     **{f"rede em {k}": ("std", [(None, "pyxel> ")] + ([("prova realtek", "driver das Realtek de 1 Gb"), ("prova memoria", "memoria certa")] if "1 Gb" in k else []) + [("rede", "Estamos na rede"), ("claude oi", r"Pronto\.\r"), ("claude", "voce> "), ("tudo bem?", r"Pronto\.\r"), ("sair", "pyxel> "), ("rede", "Estamos na rede")], SAIU)
        for k in PLACAS if "sem placa" not in k},
@@ -688,7 +694,7 @@ def drivers_falsos(pasta):
             (pasta / f"ruim{n}.{fim}").write_bytes(ruim)
 
 
-DESLIGA = {"reiniciar", "desligar", "abre pelo SSD, sem mais nada"}
+DESLIGA = {"desligar pela UEFI", "reiniciar pela UEFI", "reiniciar", "desligar", "abre pelo SSD, sem mais nada"}
 COM_ARQUIVOS = ("gravar", "SSD", "arquivos", "pendrive", "hubs", "tirar", "controladores")
 
 
@@ -932,6 +938,9 @@ def roda(nome):
                         q.stdin.write(b"\x03")
                         q.stdin.flush()
                         espera(r"(?!)", 0, 1)
+                    elif isinstance(comando, Depressa):
+                        q.stdin.write(f"{comando}\r".encode())
+                        q.stdin.flush()
                     elif comando == "CALA":
                         cabo.anda = False
                         time.sleep(1)

@@ -17,8 +17,9 @@ pub fn guarda() -> *mut u8 { addr_of_mut!(GUARDA) as *mut u8 }
 struct Descritor { tipo: u32, sobra: u32, inicio: u64, virtual_: u64, paginas: u64, atributos: u64 }
 
 #[derive(Clone, Copy, PartialEq)]
-pub enum Uso { Livre, DaUefi, Outra }
+pub enum Uso { Livre, DaUefi, Outra, Reservada }
 
+#[derive(Clone, Copy)]
 pub struct Trecho { pub inicio: u64, pub fim: u64, pub uso: Uso }
 
 pub struct Mapa { pub tam: usize, pub passo: usize }
@@ -26,18 +27,50 @@ pub struct Mapa { pub tam: usize, pub passo: usize }
 impl Mapa {
     // So o que e memoria de verdade: reservado, defeituoso e enderecos de placas ficam de fora.
     // A UEFI pode usar um passo maior que a nossa estrutura: anda sempre pelo passo dela.
-    pub fn trechos(&self) -> impl Iterator<Item = Trecho> + '_ {
+    pub fn trechos(&self) -> impl Iterator<Item = Trecho> + '_ { self.todos().filter(|t| t.uso != Uso::Reservada) }
+
+    /// O que a UEFI ainda usa quando o kernel pede algo a ela, e se e uma placa em vez de memoria
+    pub fn da_uefi_viva(&self) -> impl Iterator<Item = (Trecho, bool)> + '_ {
+        self.descritores().filter(|d| d.atributos >> 63 != 0).map(|d| (d.trecho(), matches!(d.tipo, 11 | 12)))
+    }
+
+    fn todos(&self) -> impl Iterator<Item = Trecho> + '_ { self.descritores().map(|d| d.trecho()) }
+
+    fn descritores(&self) -> impl Iterator<Item = Descritor> + '_ {
         assert!(self.passo >= core::mem::size_of::<Descritor>(), "mapa de memoria estranho");
-        (0..self.tam / self.passo).filter_map(|i| {
-            let d = unsafe { (guarda().add(i * self.passo) as *const Descritor).read_unaligned() };
-            let uso = match d.tipo {
-                7 => Uso::Livre,
-                3 | 4 => Uso::DaUefi,
-                1 | 2 | 5 | 6 | 9 | 10 => Uso::Outra,
-                _ => return None,
-            };
-            Some(Trecho { inicio: d.inicio, fim: d.inicio + d.paginas * QUADRO, uso })
-        })
+        (0..self.tam / self.passo).map(|i| unsafe { (guarda().add(i * self.passo) as *const Descritor).read_unaligned() })
+    }
+}
+
+impl Descritor {
+    fn trecho(&self) -> Trecho {
+        let uso = match self.tipo {
+            7 => Uso::Livre,
+            3 | 4 => Uso::DaUefi,
+            1 | 2 | 5 | 6 | 9 | 10 => Uso::Outra,
+            _ => Uso::Reservada,
+        };
+        Trecho { inicio: self.inicio, fim: self.inicio.saturating_add(self.paginas.saturating_mul(QUADRO)), uso }
+    }
+}
+
+/// Os pedacos que so servem para `uso`, uma vez cada. Alguns fabricantes entregam trechos repetidos ou um por cima
+/// do outro: ai vale o mais cuidadoso, e o que ja estava livre nao se devolve de novo com o que era da UEFI.
+pub fn reparte<I: Iterator<Item = Trecho>>(todos: impl Fn() -> I, uso: Uso, mut faz: impl FnMut(u64, u64)) {
+    for (k, t) in todos().enumerate().filter(|(_, t)| t.uso == uso) {
+        let de_outro = || todos().enumerate().filter(move |(i, o)| match o.uso {
+            _ if o.inicio >= o.fim => false,
+            u if u == uso => *i < k,
+            Uso::DaUefi => false,
+            Uso::Livre | Uso::Outra | Uso::Reservada => true,
+        }).map(|(_, o)| o);
+        let mut a = t.inicio;
+        while a < t.fim {
+            if let Some(o) = de_outro().find(|o| o.inicio <= a && a < o.fim) { a = o.fim; continue; }
+            let fim = de_outro().map(|o| o.inicio).filter(|&i| i > a).fold(t.fim, u64::min);
+            faz(a, fim);
+            a = fim;
+        }
     }
 }
 
@@ -70,11 +103,12 @@ pub unsafe fn instala(mapa: &Mapa) {
     let total = (fim / QUADRO) as usize;
     let palavras = total.div_ceil(64);
     let tam = (palavras as u64 * 8).next_multiple_of(QUADRO);
-    let lugar = mapa.trechos()
-        .filter(|t| t.uso == Uso::Livre)
-        .map(|t| (t.inicio.max(PRIMEIRO), t.fim))
-        .find(|(i, f)| i + tam <= *f)
-        .expect("sem memoria para o controle dos quadros").0;
+    let mut lugar = None;
+    reparte(|| mapa.todos(), Uso::Livre, |i, f| {
+        let i = i.max(PRIMEIRO);
+        if lugar.is_none() && i.saturating_add(tam) <= f { lugar = Some(i); }
+    });
+    let lugar = lugar.expect("sem memoria para o controle dos quadros");
     let q = quadros();
     *q = Quadros { bits: lugar as *mut u64, total, livres: 0 };
     core::slice::from_raw_parts_mut(q.bits, palavras).fill(u64::MAX);
@@ -89,10 +123,10 @@ pub unsafe fn instala(mapa: &Mapa) {
 pub unsafe fn recupera(mapa: &Mapa) { solta(mapa, Uso::DaUefi); }
 
 fn solta(mapa: &Mapa, uso: Uso) {
-    for t in mapa.trechos().filter(|t| t.uso == uso) {
-        let i = t.inicio.max(PRIMEIRO);
-        if i < t.fim { devolve(i, ((t.fim - i) / QUADRO) as usize); }
-    }
+    reparte(|| mapa.todos(), uso, |i, f| {
+        let i = i.max(PRIMEIRO);
+        if i < f { devolve(i, ((f - i) / QUADRO) as usize); }
+    });
 }
 
 // `n` quadros seguidos, com o conteudo que estiver la
