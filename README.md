@@ -23,6 +23,7 @@ Sistema operacional do Bruno, feito do zero em Rust (no_std, direto na UEFI).
 - v1.21 - USB 2 (EHCI), o dos computadores de 2002 a 2012, com pendrives
 - v1.22 - o outro USB 1 (OHCI), o dos computadores AMD antigos, com pendrives
 - v1.23 - o USB 1 dos Intel e VIA (UHCI) completo, com pendrives, hubs e aparelhos que entram e saem
+- v1.24 - se nenhuma tecla chegar em 20 segundos, mostra sozinho o computador e as peças, para uma foto
 
 Nasceu em 25/12/2026. Arquitetura: interface, serviços, kernel e drivers em Rust; Assembly só no baixo nível.
 

@@ -1,13 +1,15 @@
 // O editor da linha: setas, Home, End, Delete, historia, e Tab para completar. A linha so tem letras ASCII.
 use alloc::{format, string::String, vec::Vec};
+use core::sync::atomic::Ordering::Relaxed;
 
-use super::{disco, entre_aspas, interrupcoes, janela, programa, Terminal, COMANDOS, DE_COMANDO, NA_AJUDA};
+use super::{disco, entre_aspas, interrupcoes, janela, placas, programa, Terminal, SEM_TECLA, COMANDOS, DE_COMANDO, NA_AJUDA};
 use crate::kernel::teclado::{APAGA, BAIXO, CIMA, COMECO, CLIQUE, DIREITA, ESQUERDA, FIM, PAGINA_BAIXO, PAGINA_CIMA, RODA_BAIXO, RODA_CIMA};
 use crate::kernel::mouse;
 use crate::{diz, escreve};
 
 const LINHA_MAX: usize = 512;
 const ESC: u8 = 27;
+const ESPERA_TECLA: u64 = 20_000;
 
 /// Pela serial, as setas chegam como um Esc e mais umas letras. Um Esc sozinho continua Esc, e a letra que
 /// vier logo depois dele fica em `sobra` para a proxima vez.
@@ -62,6 +64,14 @@ impl Terminal {
 
     pub(super) fn le_linha(&mut self) -> String {
         self.mostra_pergunta();
+        if SEM_TECLA.swap(false, Relaxed) && !interrupcoes::vem_letra(ESPERA_TECLA) {
+            diz!("");
+            placas(true);
+            janela::cor(janela::AMARELO);
+            diz!("  Nenhuma tecla em {} segundos. Se o teclado parou de funcionar, tire uma foto desta tela:", ESPERA_TECLA / 1000);
+            diz!("  ela diz o que falta para ele funcionar neste computador. Para sair, segure o botao de ligar.");
+            self.mostra_pergunta();
+        }
         let mut l = Linha::default();
         l.tudo(&core::mem::take(&mut self.sugestao));
         // Onde se esta na historia, e o que estava escrito antes de ir para la

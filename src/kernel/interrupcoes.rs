@@ -179,6 +179,13 @@ pub fn letra_em(ms: u64) -> Option<u8> {
     }
 }
 
+/// Se chega alguma letra nesse tempo. Ela continua na fila. Sem o timer, nao ha como contar.
+pub fn vem_letra(ms: u64) -> bool {
+    let fim = agora() + ms;
+    while !tem_letra() && agora() > 0 && agora() < fim { espera(1); }
+    tem_letra() || agora() < fim
+}
+
 /// Dorme ate chegar uma letra, do teclado ou da serial. So o terminal chama.
 pub fn letra() -> u8 {
     loop {

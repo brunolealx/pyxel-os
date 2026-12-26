@@ -12,6 +12,7 @@ mod controlador;
 mod disco;
 mod ehci;
 mod filas;
+mod modelo;
 mod ohci;
 mod energia;
 mod falhas;
@@ -179,6 +180,8 @@ pub fn comando(sis: &Sistema, resto: &[u8]) {
     print_str(sis, "  Saindo da UEFI. Para voltar, reinicie.\r\n");
     let quadro = tela::quadro();
     energia::anota(st);
+    modelo::anota(st);
+    terminal::sem_tecla(resto.is_empty() && !da_conta());
     interrupcoes::mede_ciclos(unsafe { &*st.boot_services });
     if quadro.is_none() { print_str(sis, "  Sem memoria de video: daqui em diante o\r\n  Pyxel escreve so na porta serial.\r\n"); }
     cor(sis, BRANCO);

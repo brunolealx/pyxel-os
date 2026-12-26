@@ -14,7 +14,7 @@ use super::{ehci, ohci, uhci};
 
 /// A velocidade dos USB 1 que nao sao lentos, como o `xhci` a conta
 pub const CHEIA: u8 = 1;
-/// Um controlador percorre a lista de avisos inteira a cada milissegundo, ou pergunta a um aparelho a cada tantos
+/// De quantos em quantos milissegundos pergunta a um aparelho se ha algo novo
 pub const AVISOS: u64 = 8;
 
 /// Com quem falar
