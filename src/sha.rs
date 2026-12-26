@@ -1,5 +1,5 @@
 // SHA-256 (FIPS 180-4) e HMAC (RFC 2104): provam para a ponte que o pedido
-// saiu deste Pyxel OS, sem mandar a senha pela rede.
+// saiu deste Pyxel OS, sem mandar a senha pela rede. O HTTPS do kernel usa os mesmos.
 
 const K: [u32; 64] = [
     0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
@@ -12,17 +12,18 @@ const K: [u32; 64] = [
     0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
 ];
 
-struct Sha { h: [u32; 8], bloco: [u8; 64], n: usize, total: u64 }
+#[derive(Clone)]
+pub struct Sha { h: [u32; 8], bloco: [u8; 64], n: usize, total: u64 }
 
 impl Sha {
-    fn novo() -> Sha {
+    pub fn novo() -> Sha {
         Sha {
             h: [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19],
             bloco: [0; 64], n: 0, total: 0,
         }
     }
 
-    fn poe(&mut self, dados: &[u8]) {
+    pub fn poe(&mut self, dados: &[u8]) {
         for &b in dados {
             self.bloco[self.n] = b;
             self.n += 1;
@@ -52,7 +53,7 @@ impl Sha {
         for i in 0..8 { self.h[i] = self.h[i].wrapping_add(v[i]); }
     }
 
-    fn fim(mut self) -> [u8; 32] {
+    pub fn fim(mut self) -> [u8; 32] {
         let bits = self.total * 8;
         self.poe(&[0x80]);
         while self.n != 56 { self.poe(&[0]); }

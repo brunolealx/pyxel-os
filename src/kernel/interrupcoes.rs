@@ -6,7 +6,7 @@ use core::sync::atomic::{AtomicU64, AtomicU8, AtomicUsize, Ordering::{Acquire, R
 
 use super::portas::{manda, pega};
 use super::tarefas::{self, Espera};
-use super::{apic, serial, teclado, usb};
+use super::{apic, guardados, serial, teclado, usb};
 use crate::BootServices;
 
 // Primeiro vetor depois das excecoes do processador
@@ -148,7 +148,7 @@ pub fn sem_interrupcoes<R>(f: impl FnOnce() -> R) -> R {
 
 /// Dorme, e deixa os programas rodarem enquanto isso
 pub fn espera(ms: u64) {
-    if tarefas::no_terminal() { usb::cuida(); }
+    if tarefas::no_terminal() { usb::cuida(); guardados::atende(); }
     tarefas::cede(Espera::Ate(agora().saturating_add(ms)));
 }
 
@@ -198,6 +198,7 @@ pub fn vem_letra(ms: u64) -> bool {
 pub fn letra() -> u8 {
     loop {
         usb::cuida();
+        guardados::atende();
         if let Some(l) = tira() { return l; }
         tarefas::cede(Espera::Letra);
     }
