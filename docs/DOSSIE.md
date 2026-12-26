@@ -59,10 +59,9 @@ A lista de versões está no `README.md`, e o que cada uma mudou e testou, nos [
 - O QEMU não imita as Realtek de 1 Gb/s, as Intel de dentro dos computadores, hubs USB 2 e 3, nem controladores xHCI com contextos de 64 bytes. Essas partes seguem só a especificação.
 - Falta testar o x2APIC.
 - Trocar o cartão de um leitor USB que continua ligado pode passar despercebido, se os dois cartões forem iguais na estrutura.
-- O relógio da tela às vezes para uns 3 segundos enquanto o terminal lê um pendrive em USB 2 (caso `computador de 2011 com pendrive`). A v1.34 melhorou, e não resolveu de todo: falhou uma vez e passou duas sozinho.
 - NE2000: a v1.33 deixou o driver dela bem mais rápido, mas com o cabo de 10 Mb/s cheio até o limite, em uma máquina virtual lenta, a ponte ainda não abria (2 falhas em 12 rodadas). O teste `rede movimentada em NE2000` passou a usar um terço desse volume.
 
-**Testes no GitHub (`testar-kernel`):** usam KVM, e mostram defeitos que o QEMU sem ele esconde. No KVM, as escritas nos registradores da Intel 82540 ficam paradas até alguém ler algo da placa. Um caso que falha roda de novo sozinho e precisa passar duas vezes seguidas. O sistema testado fica guardado como `sistema`: use esse arquivo para o `BOOTX64.EFI.b64`.
+**Testes no GitHub (`testar-kernel`):** usam KVM, e mostram defeitos que o QEMU sem ele esconde. No KVM, as escritas nos registradores da Intel 82540 ficam paradas até alguém ler algo da placa. O relógio da máquina virtual já nasce de 1 a 2 segundos atrás do computador de fora, então o teste compara a tela com ele, e não com a hora de fora: os "relógio errado" de 3,0 a 3,3 s até a v1.35 eram isso, e não a tela parada. Um caso que falha roda de novo sozinho e precisa passar duas vezes seguidas. O sistema testado fica guardado como `sistema`: use esse arquivo para o `BOOTX64.EFI.b64`.
 
 **Falta ver em um computador de verdade:** abrir o Pyxel OS, digitar `kernel` e depois `placas`. A tela mostra a placa de rede e o que foi reconhecido. A tecla `u` na abertura deixa o sistema na UEFI.
 
