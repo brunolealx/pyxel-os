@@ -145,6 +145,7 @@ pub unsafe fn liga(p: &Placa) -> Option<Box<dyn Motor>> {
 }
 
 impl Motor for Intel {
+    fn tem_cabo(&self) -> bool { unsafe { self.r.le(ESTADO) & TEM_CABO != 0 } }
     fn mac(&self) -> [u8; 6] { self.mac }
 
     fn manda(&mut self, pacote: &[u8]) -> bool {

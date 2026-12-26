@@ -1,5 +1,5 @@
 // A rede: escolhe o driver certo para a placa do computador. Cada driver fica em `rede/`.
-use alloc::boxed::Box;
+use alloc::{boxed::Box, vec::Vec};
 use core::ptr::addr_of_mut;
 
 use super::pci::{self, Placa};
@@ -17,6 +17,8 @@ pub trait Motor {
     fn mac(&self) -> [u8; 6];
     fn manda(&mut self, pacote: &[u8]) -> bool;
     fn recebe(&mut self, para: &mut [u8]) -> Option<usize>;
+    /// Se ha um cabo ligado nela. As que nao sabem dizer respondem que sim.
+    fn tem_cabo(&self) -> bool { true }
 }
 
 pub const PACOTE: usize = 1514;
@@ -36,8 +38,12 @@ const DRIVERS: [Driver; 7] = [
     Driver { nome: "AMD PCnet", serve: amd::serve, liga: amd::liga },
 ];
 
-static mut PLACA: Option<Box<dyn Motor>> = None;
-fn placa() -> Option<&'static mut Box<dyn Motor>> { unsafe { (*addr_of_mut!(PLACA)).as_mut() } }
+// As placas que ja foram ligadas (None: nao respondeu), na ordem em que o computador as mostra, e qual esta em uso
+static mut PLACAS: (Vec<Option<Box<dyn Motor>>>, usize) = (Vec::new(), 0);
+fn placa() -> Option<&'static mut Box<dyn Motor>> {
+    let (todas, qual) = unsafe { &mut *addr_of_mut!(PLACAS) };
+    todas.get_mut(*qual)?.as_mut()
+}
 
 /// O driver do Pyxel para essa placa, se houver
 pub fn driver(p: &Placa) -> Option<&'static str> { DRIVERS.iter().find(|d| (d.serve)(p)).map(|d| d.nome) }
@@ -45,11 +51,20 @@ pub fn driver(p: &Placa) -> Option<&'static str> { DRIVERS.iter().find(|d| (d.se
 pub fn testa_realtek() { realtek_giga::COM_8139.store(true, core::sync::atomic::Ordering::Relaxed); }
 pub fn existe() -> bool { pci::placas().any(|p| driver(&p).is_some()) }
 
-/// Liga a placa na primeira vez, e devolve o endereco dela
+/// Fica com uma placa que tenha cabo, ligando as outras so se precisar, e devolve o endereco dela. Sem nenhum cabo,
+/// fica com a primeira que funcionar.
 pub fn acorda() -> Option<[u8; 6]> {
-    if placa().is_none() {
-        let achada = pci::placas().find_map(|p| DRIVERS.iter().find(|d| (d.serve)(&p)).and_then(|d| unsafe { (d.liga)(&p) }));
-        unsafe { *addr_of_mut!(PLACA) = achada; }
+    if !placa().is_some_and(|p| p.tem_cabo()) {
+        let (todas, qual) = unsafe { &mut *addr_of_mut!(PLACAS) };
+        let com_driver = pci::placas().filter_map(|p| DRIVERS.iter().find(|d| (d.serve)(&p)).map(|d| (p, d)));
+        let mut com_cabo = todas.iter().position(|p| p.as_ref().is_some_and(|p| p.tem_cabo()));
+        for (p, d) in com_driver.skip(todas.len()) {
+            if com_cabo.is_some() { break; }
+            let nova = unsafe { (d.liga)(&p) };
+            if nova.as_ref().is_some_and(|p| p.tem_cabo()) { com_cabo = Some(todas.len()); }
+            todas.push(nova);
+        }
+        *qual = com_cabo.or_else(|| todas.iter().position(Option::is_some)).unwrap_or(0);
     }
     placa().map(|p| p.mac())
 }

@@ -17,11 +17,17 @@ mod ntfs;
 mod sata;
 mod virtio;
 
+/// O setor que o resto do kernel conhece. O do disco pode ser maior: quem converte e `Disco::le`.
 pub const SETOR: usize = 512;
+pub const SETOR_MAX: usize = 4096;
+/// Os tamanhos de setor que um disco pode ter
+pub fn setor_serve(tam: usize) -> bool { (SETOR..=SETOR_MAX).contains(&tam) && tam.is_power_of_two() }
 
 /// O que todo driver de disco sabe fazer
 trait Leitor {
     fn tipo(&self) -> &'static str;
+    /// O tamanho do setor dele. `setores` e `le` contam nestes, e nos maiores que o do kernel nao se escreve.
+    fn setor(&self) -> usize { SETOR }
     fn setores(&self) -> u64;
     /// So setores inteiros, e que existam: quem confere e `Disco::le`
     fn le(&mut self, setor: u64, para: &mut [u8]) -> Option<()>;
@@ -51,14 +57,16 @@ fn todos() -> &'static mut Vec<Box<dyn Leitor>> {
 
 impl Leitor for Pendrive {
     fn tipo(&self) -> &'static str { PENDRIVE }
+    fn setor(&self) -> usize { self.setor }
     fn setores(&self) -> u64 { self.setores }
     fn le(&mut self, setor: u64, para: &mut [u8]) -> Option<()> { Pendrive::le(self, setor, para) }
-    fn grava(&self) -> bool { true }
+    fn grava(&self) -> bool { self.setor == SETOR }
     fn escreve(&mut self, setor: u64, de: &[u8]) -> Option<()> { Pendrive::escreve(self, setor, de) }
 }
 
 impl Leitor for Nvme {
     fn tipo(&self) -> &'static str { SSD }
+    fn setor(&self) -> usize { self.setor }
     fn setores(&self) -> u64 { self.setores }
     fn le(&mut self, setor: u64, para: &mut [u8]) -> Option<()> { Nvme::le(self, setor, para) }
 }
@@ -106,14 +114,33 @@ impl Tamanho {
 #[derive(Clone, Copy)]
 struct Disco(usize);
 impl Disco {
-    fn setores(&self) -> u64 { todos()[self.0].setores() }
+    fn setores(&self) -> u64 { todos()[self.0].setores().saturating_mul(self.vezes()) }
+    /// Quantos setores do kernel cabem em um do disco
+    fn vezes(&self) -> u64 { (todos()[self.0].setor() / SETOR) as u64 }
     fn le(&self, setor: u64, para: &mut [u8]) -> Option<()> {
         if para.len() % SETOR != 0 || setor.checked_add((para.len() / SETOR) as u64)? > self.setores() { return None; }
-        todos()[self.0].le(setor, para)
+        let (d, v) = (&mut todos()[self.0], self.vezes());
+        if v == 1 { return d.le(setor, para); }
+        // As pontas podem ser so um pedaco de um setor dele; o meio vai direto
+        let um = d.setor();
+        let (mut s, mut resto, mut junto) = (setor, para, [0; SETOR_MAX]);
+        while !resto.is_empty() {
+            let dentro = (s % v) as usize * SETOR;
+            let n = if dentro == 0 && resto.len() >= um { resto.len() / um * um } else { resto.len().min(um - dentro) };
+            let (agora, depois) = resto.split_at_mut(n);
+            if dentro == 0 && n >= um { d.le(s / v, agora)?; } else {
+                d.le(s / v, &mut junto[..um])?;
+                agora.copy_from_slice(&junto[dentro..dentro + n]);
+            }
+            s += (n / SETOR) as u64;
+            resto = depois;
+        }
+        Some(())
     }
     fn grava(&self) -> bool { todos()[self.0].grava() }
     fn escreve(&self, setor: u64, de: &[u8]) -> Option<()> {
         if de.len() % SETOR != 0 || setor.checked_add((de.len() / SETOR) as u64)? > self.setores() { return None; }
+        if self.vezes() != 1 { return None; }
         todos()[self.0].escreve(setor, de)
     }
 }
@@ -133,19 +160,23 @@ impl Fat {
     fn abre(d: Disco, inicio: u64) -> Option<Fat> {
         let mut b = [0; SETOR];
         d.le(inicio, &mut b)?;
-        let (por_bloco, tabelas) = (b[13] as usize, b[16] as u32);
-        if n16(&b, 510) != 0xAA55 || n16(&b, 11) != SETOR as u32 || !por_bloco.is_power_of_two() || tabelas == 0 { return None; }
+        // Os numeros dele contam em setores do proprio FAT, que podem ser maiores que os do kernel
+        if n16(&b, 510) != 0xAA55 || !setor_serve(n16(&b, 11) as usize) { return None; }
+        let v = n16(&b, 11) / SETOR as u32;
+        let (por_bloco, tabelas) = (b[13] as usize * v as usize, b[16] as u32);
+        if !por_bloco.is_power_of_two() || tabelas == 0 { return None; }
         let de_32 = n16(&b, 22) == 0;
-        let tabela_tam = if de_32 { n32(&b, 36) } else { n16(&b, 22) };
-        let total = if n16(&b, 19) != 0 { n16(&b, 19) } else { n32(&b, 32) };
-        let raiz_tam = (n16(&b, 17) as usize * 32).div_ceil(SETOR);
-        let raiz = n16(&b, 14) as u64 + tabelas as u64 * tabela_tam as u64;
+        let tabela_tam = if de_32 { n32(&b, 36) } else { n16(&b, 22) }.checked_mul(v)?;
+        let total = if n16(&b, 19) != 0 { n16(&b, 19) } else { n32(&b, 32) } as u64 * v as u64;
+        let raiz_tam = (n16(&b, 17) as usize * 32).div_ceil(SETOR * v as usize) * v as usize;
+        let reservados = (n16(&b, 14) * v) as u64;
+        let raiz = reservados + tabelas as u64 * tabela_tam as u64;
         let dados = raiz + raiz_tam as u64;
-        let blocos = ((total as u64).checked_sub(dados)? / por_bloco as u64) as u32;
+        let blocos = (total.checked_sub(dados)? / por_bloco as u64) as u32;
         let bits = match blocos { _ if de_32 => 32, ..4085 => 12, 4085..65525 => 16, _ => return None };
-        Some(Fat { d, tabela: inicio + n16(&b, 14) as u64, raiz: inicio + raiz, raiz_tam, raiz_bloco: n32(&b, 44), dados: inicio + dados, por_bloco, blocos, bits,
-            inicio, total: total as u64, tabelas, tabela_tam, anota: Some(n16(&b, 48)).filter(|&s| de_32 && (1..n16(&b, 14)).contains(&s)).map(|s| inicio + s as u64),
-            certo: grava::combina(&b, blocos, bits, tabela_tam), do_qemu: b[if de_32 { 71 } else { 43 }..].starts_with(b"QEMU VVFAT") })
+        Some(Fat { d, tabela: inicio + reservados, raiz: inicio + raiz, raiz_tam, raiz_bloco: n32(&b, 44), dados: inicio + dados, por_bloco, blocos, bits,
+            inicio, total, tabelas, tabela_tam, anota: Some(n16(&b, 48)).filter(|&s| de_32 && (1..n16(&b, 14)).contains(&s)).map(|s| inicio + s as u64),
+            certo: v == 1 && grava::combina(&b, blocos, bits, tabela_tam), do_qemu: b[if de_32 { 71 } else { 43 }..].starts_with(b"QEMU VVFAT") })
     }
 
     /// O que a tabela diz de um bloco: o seguinte, o fim, ou zero se estiver livre. `pagina` guarda o setor `qual`.
@@ -264,16 +295,17 @@ impl Volume {
 /// Onde comecam as particoes: do GPT, do MBR, ou o disco inteiro
 fn particoes(d: &Disco) -> Vec<u64> {
     let mut lista = vec![0];
-    let mut b = [0; SETOR];
+    // As listas contam em setores do disco
+    let (mut b, v) = ([0; SETOR], d.vezes());
     if d.le(0, &mut b).is_none() || n16(&b, 510) != 0xAA55 { return lista; }
-    let entradas = |b: &[u8]| -> [(u8, u64); 4] { core::array::from_fn(|i| (b[450 + i * 16], n32(b, 454 + i * 16) as u64)) };
+    let entradas = |b: &[u8]| -> [(u8, u64); 4] { core::array::from_fn(|i| (b[450 + i * 16], n32(b, 454 + i * 16) as u64 * v)) };
     let mbr = entradas(&b);
     if mbr.iter().any(|p| p.0 == 0xEE) {
-        if d.le(1, &mut b).is_none() || &b[..8] != b"EFI PART" { return lista; }
-        let (onde, tam) = (n32(&b, 72) as u64, n32(&b, 84) as usize);
+        if d.le(v, &mut b).is_none() || &b[..8] != b"EFI PART" { return lista; }
+        let (onde, tam) = (n32(&b, 72) as u64 * v, n32(&b, 84) as usize);
         let mut t = vec![0; 32 * SETOR];
         if tam < 128 || d.le(onde, &mut t).is_none() { return lista; }
-        lista.extend(t.chunks_exact(tam).filter(|e| e[..16] != [0; 16]).map(|e| n32(e, 32) as u64 | (n32(e, 36) as u64) << 32));
+        lista.extend(t.chunks_exact(tam).filter(|e| e[..16] != [0; 16]).map(|e| (n32(e, 32) as u64 | (n32(e, 36) as u64) << 32).saturating_mul(v)));
         return lista;
     }
     for (tipo, inicio) in mbr.into_iter().filter(|p| p.0 != 0 && p.1 != 0) {
@@ -356,8 +388,9 @@ fn so_do<'a>(tipo: &str, caminho: &'a str) -> Option<(usize, &'a str)> {
 fn onde(caminho: &str) -> Option<(Vec<Volume>, &str)> {
     for (nome, tipo) in COM_NOME {
         let Some((qual, resto)) = so_do(nome, caminho) else { continue };
-        let d = discos().filter(|d| todos()[d.0].tipo() == tipo).nth(qual)?;
-        return Some((volumes(core::iter::once(d)).collect(), resto));
+        // So contam os que tem algo que o Pyxel leia
+        let v = discos().filter(|d| todos()[d.0].tipo() == tipo).map(|d| volumes(core::iter::once(d)).collect::<Vec<_>>()).filter(|v| !v.is_empty()).nth(qual)?;
+        return Some((v, resto));
     }
     match caminho.trim_start_matches('/').split_once(':') {
         Some((n, resto)) => Some((vec![volumes(discos()).nth(n.parse::<usize>().ok()?.checked_sub(1)?)?], resto)),

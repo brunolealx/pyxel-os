@@ -16,6 +16,7 @@ const AVISOS: u16 = 0x3C;
 const JEITO_E: u16 = 0x40;
 const JEITO_R: u16 = 0x44;
 const ENERGIA: u16 = 0x52;
+const SEM_CABO: u16 = 0x58;
 const VAZIO: u8 = 1;
 const ENCHEU: u16 = 1 << 4 | 1 << 6; // a fila, ou a memoria de dentro da placa
 const LIGADO: u8 = 0x0C;
@@ -65,6 +66,7 @@ impl Realtek {
 }
 
 impl Motor for Realtek {
+    fn tem_cabo(&self) -> bool { unsafe { pega(self.p + SEM_CABO) & 4 == 0 } }
     fn mac(&self) -> [u8; 6] { self.mac }
 
     fn manda(&mut self, pacote: &[u8]) -> bool {

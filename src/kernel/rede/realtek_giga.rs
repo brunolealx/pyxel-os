@@ -134,6 +134,7 @@ impl Giga {
 }
 
 impl Motor for Giga {
+    fn tem_cabo(&self) -> bool { self.e_8139 || unsafe { pega(self.p + ESTADO_DO_CABO) & 2 != 0 } }
     fn mac(&self) -> [u8; 6] { self.mac }
 
     fn manda(&mut self, pacote: &[u8]) -> bool {

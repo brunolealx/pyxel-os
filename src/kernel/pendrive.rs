@@ -1,6 +1,6 @@
 // Pendrives e leitores de cartao: ordens SCSI, embrulhadas do jeito que o USB pede. A que escreve
 // so sai de `disco::grava`.
-use super::disco::SETOR;
+use super::disco::{setor_serve, SETOR};
 use super::interrupcoes::agora;
 use super::usb::{self, Guardador};
 use super::controlador::{self, Erro, GRANDE};
@@ -21,12 +21,12 @@ const RESPOSTA: [u8; 4] = *b"USBS";
 const PRAZO: u64 = 20_000; // um HD externo pode ter que comecar a girar
 
 #[derive(Clone, Copy)]
-pub struct Pendrive { de: Guardador, parte: u8, pub setores: u64 }
+pub struct Pendrive { de: Guardador, parte: u8, pub setor: usize, pub setores: u64 }
 
 impl Pendrive {
     // None se o cartao nao estiver no leitor, ou se nao for um disco
     fn acha(de: Guardador, parte: u8) -> Option<Pendrive> {
-        let mut d = Pendrive { de, parte, setores: 0 };
+        let mut d = Pendrive { de, parte, setor: SETOR, setores: 0 };
         let mut v = [0; 36];
         let n = d.tenta(&[QUEM_E, 0, 0, 0, 36, 0], &mut v)?;
         if n == 0 || v[0] != 0 { return None; }
@@ -42,7 +42,8 @@ impl Pendrive {
             (ultimo, setor) = (n32(&v) << 32 | n32(&v[4..]), n32(&v[8..]));
         }
         d.setores = ultimo.checked_add(1)?;
-        (setor == SETOR as u64).then_some(d)
+        d.setor = setor as usize;
+        setor_serve(d.setor).then_some(d)
     }
 
     fn fica_pronto(&self) -> Option<()> {
@@ -129,8 +130,8 @@ impl Pendrive {
 
     pub fn le(&self, setor: u64, para: &mut [u8]) -> Option<()> {
         for (i, parte) in para.chunks_mut(GRANDE).enumerate() {
-            let s = setor + (i * (GRANDE / SETOR)) as u64;
-            let n = (parte.len() / SETOR) as u32;
+            let s = setor + (i * (GRANDE / self.setor)) as u64;
+            let n = (parte.len() / self.setor) as u32;
             let (o, tam) = pedido(LE, LE_16, s, n);
             if self.tenta(&o[..tam], parte)? != parte.len() { return None; }
         }
