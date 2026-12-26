@@ -508,7 +508,8 @@ fn falta(n: u64) -> Resultado {
     let v = &mut estado().avisos;
     if v.len() < 1024 && !v.contains(&n) && v.try_reserve(1).is_ok() {
         v.push(n);
-        tarefas::escreve(&format!("[Linux] chamada {n}{nome} ainda nao implementada\n"));
+        // So na serial: na tela, estragaria o desenho do programa
+        super::serial::bytes(format!("[Linux] chamada {n}{nome} ainda nao implementada\n").as_bytes());
     }
     Err(ENOSYS)
 }

@@ -790,6 +790,12 @@ fn aplica(q: &Quadro) -> Resultado {
         32 => fcntl(a, 0, 0),
         33 => dup(a, b, 0, true),
         40 => Err(EINVAL), // sendfile
+        // preadv2 e pwritev2. Posicao -1: de onde o arquivo parou
+        295 | 296 => transfere(a, b, c, q.rax == 296, true, Some(d)),
+        327 | 328 if q.r9 & !0x1F == 0 => transfere(a, b, c, q.rax == 328, true, (d != u64::MAX).then_some(d)),
+        327 | 328 => Err(95), // EOPNOTSUPP
+        // inotify: nao ha como avisar de mudancas. Quem pede sabe olhar de tempos em tempos.
+        253 | 294 => Err(EMFILE),
         72 => fcntl(a, b, c),
         73 | 91 => { fd(a)?; Ok(0) } // flock, fchmod
         74 | 75 => match aberto(a)?.tipo {
@@ -848,7 +854,7 @@ pub(super) fn executa(q: &Quadro) -> Resultado {
         if caminho(dir, p)? == textos::NOMES { rede::espera_rede(); }
     }
     // Nunca segure a vez dos arquivos enquanto espera uma letra.
-    if matches!(q.rax, 0 | 1 | 17..=20) && !matches!(aberto(q.rdi)?.tipo, Tipo::Arquivo(_)) {
+    if matches!(q.rax, 0 | 1 | 17..=20 | 295 | 296 | 327 | 328) && !matches!(aberto(q.rdi)?.tipo, Tipo::Arquivo(_)) {
         return aplica(q);
     }
     guardados::entra();
