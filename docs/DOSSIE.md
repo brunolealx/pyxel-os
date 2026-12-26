@@ -2,7 +2,7 @@
 
 A história, o estado e o rumo do projeto, para o Bruno e para qualquer Claude que comece sem ter visto as conversas. As regras de trabalho estão no [`CLAUDE.md`](../CLAUDE.md), e o que cada comando faz, no [`README.md`](../README.md).
 
-Retrato de 26/12/2026, com o Pyxel OS na v1.34 e o Pyxel Linux na 0.1.9. Se o `git log` mostrar versões mais novas, ele vale mais que este texto.
+Retrato de 26/12/2026, com o Pyxel OS na v1.35 e o Pyxel Linux na 0.1.9. Se o `git log` mostrar versões mais novas, ele vale mais que este texto.
 
 ## Em resumo
 
@@ -31,6 +31,7 @@ Tudo começou em 25/12/2026. As horas são as de Brasília.
 | 26/12, 9h | O Bruno abre a v1.28 pelo `Pyxel.exe`: o kernel assume sozinho e `placas` funciona, no QEMU |
 | 26/12, 9h06 a 9h50 | v1.29: internet segura (HTTPS), o comando `baixar` e arquivos para os programas |
 | 26/12, 10h | v1.30: comando comprido não perde letras, e testes de gravação ao acaso, com disco cheio e queda de luz |
+| 26/12, 12h30 | v1.35: o atendimento passo a passo, por opções numeradas, como o Bruno pediu |
 | 26/12, 12h | v1.34: a casa do Pyxel, com quatro pastas e o arquivo primeiro (`docs/CASA.md`) |
 | 26/12, 11h30 | v1.33: o primeiro programa de Linux roda no kernel próprio |
 | 26/12, 11h | v1.32: o Pyxel não apaga nem escreve no pendrive errado, e não diz "Guardado" sem estar |
@@ -43,7 +44,7 @@ A lista de versões está no `README.md`, e o que cada uma mudou e testou, nos [
 
 ### Kernel próprio (`src/kernel/`)
 
-**Estado:** funciona no QEMU. Na v1.34, os 176 casos do `testes/kernel.py` e as 8.067 conferências do `testes/cripto.py` passaram.
+**Estado:** funciona no QEMU. Na v1.35, os 178 casos do `testes/kernel.py` e as 8.067 conferências do `testes/cripto.py` passaram.
 
 **Já faz:** memória, timer, teclado, mouse, janela, até 15 programas isolados, quatro tipos de USB, rede com cabo, download por HTTPS, leitura dos discos mais comuns, gravação em pendrive e disco virtio com FAT, e arquivos para os programas. A lista completa está no `README.md`.
 
@@ -122,6 +123,7 @@ Existe um rascunho não testado, para abrir esse pendrive no QEMU do Windows, no
 |---|---|
 | 25/12 | O objetivo é ligar o computador no Pyxel e usar o Claude ali, sem Windows |
 | 25/12 | Sem chave de API, que é cobrada à parte. O Claude entra pela conta do Claude Code |
+| 26/12 | Tudo o que der para fazer no kernel tem que estar também no passo a passo (`terminal/atendimento.rs`), como um atendimento de WhatsApp: uma pergunta por tela, opções numeradas |
 | 25/12 | Nada de `.bat`. O `Pyxel.exe` fica, porque facilita abrir, mas "não misture as coisas" |
 | 25/12 | O Pyxel precisa ter kernel próprio, construído com o Claude Code, tirando as partes dos outros kernels que não servirem mais |
 | 25/12 | Quer o Pyxel em módulos: Linux, Windows e outros kernels no futuro. O iOS, que ele também pediu, não dá: a Apple só o libera nos aparelhos dela |

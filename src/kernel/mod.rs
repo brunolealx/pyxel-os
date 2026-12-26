@@ -137,6 +137,11 @@ pub fn muda_cor(c: usize) {
     janela::cor(match c { VERDE => janela::VERDE, CIANO => janela::CIANO, AMARELO => janela::AMARELO, _ => janela::NORMAL });
 }
 pub fn limpa() { janela::limpa(); }
+/// Limpa tambem o terminal de quem estiver na serial
+fn limpa_tudo() {
+    let _ = fmt::Write::write_str(&mut serial::Serial, "\x1b[2J\x1b[H");
+    janela::limpa();
+}
 pub fn tamanho() -> (usize, usize) { janela::tamanho() }
 pub fn agora() -> u64 { interrupcoes::agora() }
 pub fn espera(ms: usize) { interrupcoes::espera(ms as u64); }
@@ -265,5 +270,5 @@ unsafe extern "sysv64" fn assume(partida: *const Partida) -> ! {
     usb::instala();
     diz!("Pyxel no comando.");
     prova.roda(&mapa);
-    terminal::abre(&mapa)
+    terminal::abre(&mapa, prova == Prova::Nenhuma)
 }
