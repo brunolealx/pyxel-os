@@ -18,6 +18,7 @@ Sistema operacional do Bruno, feito do zero em Rust (no_std, direto na UEFI).
 - v1.16 - terminal que entende português e inglês, mais hardware, novo e antigo (rede, discos, CD, USB 1), e drivers de Linux, Windows e Mac reconhecidos
 - v1.17 - cria, muda, copia e apaga arquivos, e lê os discos do Windows (NTFS). Para guardar arquivos no QEMU, precisa do `Pyxel.exe` novo
 - v1.18 - mouse, PS/2 e USB
+- v1.19 - lê pendrives e cartões grandes (exFAT)
 
 Nasceu em 25/12/2026. Arquitetura: interface, serviços, kernel e drivers em Rust; Assembly só no baixo nível.
 
@@ -30,7 +31,7 @@ O kernel próprio fica em `src/kernel/` e é 100% Rust: nada de C, nem bibliotec
   - teclados e mouses, PS/2 e USB. A rodinha rola o texto, um clique em um item de uma lista abre ele, e um clique em um comando da ajuda escreve o nome dele
   - USB pelo controlador xHCI (USB 3), com pendrives e hubs, que podem entrar e sair com o Pyxel ligado. Nos computadores de antes de 2010 (UHCI), só teclados que já estavam ligados na abertura, direto no computador.
   - rede virtio, Intel PRO/1000, Realtek 8139, NE2000 e AMD PCnet; ainda não o Wi-Fi
-  - discos virtio, SATA (AHCI), NVMe e IDE, pendrives e leitores de CD, com FAT12, FAT16, FAT32, NTFS (o do Windows) e ISO 9660. exFAT, ext4, APFS e outros ele só reconhece pelo nome.
+  - discos virtio, SATA (AHCI), NVMe e IDE, pendrives e leitores de CD, com FAT12, FAT16, FAT32, NTFS (o do Windows), exFAT (o dos pendrives grandes) e ISO 9660. ext4, APFS e outros ele só reconhece pelo nome.
   - ele só grava em pendrives e em discos virtio, com FAT, e nunca na pasta `EFI`, que liga o computador. Os discos de dentro (SATA, NVMe e IDE) são só para leitura: os drivers deles não têm ordem de escrever. Do NTFS ficam de fora os arquivos comprimidos ou com senha do Windows, e as partições com BitLocker.
 - Reconhece drivers de outros sistemas postos na pasta `drivers` do disco: `.ko` do Linux, `.sys` e `.inf` do Windows, `.kext` do Mac. O comando `drivers` diz de quem é, que placas atende e se alguma está neste computador. Ele não roda esses drivers: cada um só funciona dentro do kernel para o qual foi feito.
 - Roda até 15 programas ao mesmo tempo, dos que vêm com o sistema ou da pasta `programas` do disco. Um programa só mexe na própria memória: se errar, só ele para. Como fazer um está em [`programas/`](programas/).

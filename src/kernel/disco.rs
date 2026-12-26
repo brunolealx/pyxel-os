@@ -9,6 +9,7 @@ use super::nvme::{self, Nvme};
 use super::pendrive::{self, Pendrive};
 
 mod cd;
+mod exfat;
 mod grava;
 mod ide;
 mod iso;
@@ -121,7 +122,7 @@ fn n16(b: &[u8], i: usize) -> u32 { u16::from_le_bytes([b[i], b[i + 1]]) as u32 
 fn n32(b: &[u8], i: usize) -> u32 { n16(b, i) | n16(b, i + 2) << 16 }
 
 #[derive(Clone)]
-pub struct Arquivo { pub nome: String, curto: String, pub pasta: bool, pub tam: usize, inicio: u32, /** Os itens dele na pasta do FAT, do primeiro ao depois do ultimo */ lugar: (usize, usize), protegido: bool }
+pub struct Arquivo { pub nome: String, curto: String, pub pasta: bool, pub tam: usize, inicio: u32, /** No FAT, os itens dele na pasta, do primeiro ao depois do ultimo. No exFAT, se os blocos estao em fila, e quanto foi escrito. */ lugar: (usize, usize), protegido: bool }
 
 /// Uma particao FAT: a dos disquetes (12), dos discos antigos (16) e dos pendrives (32)
 struct Fat { d: Disco, tabela: u64, raiz: u64, raiz_tam: usize, raiz_bloco: u32, dados: u64, por_bloco: usize, blocos: u32, bits: usize,
@@ -224,27 +225,27 @@ impl Fat {
     }
 }
 
-enum Volume { Fat(Fat), Iso(iso::Iso), Ntfs(ntfs::Ntfs) }
+enum Volume { Fat(Fat), Iso(iso::Iso), Ntfs(ntfs::Ntfs), Exfat(exfat::Exfat) }
 
 impl Volume {
     fn abre(d: Disco, inicio: u64) -> Option<Volume> {
-        Fat::abre(d, inicio).map(Volume::Fat).or_else(|| iso::Iso::abre(d, inicio).map(Volume::Iso)).or_else(|| ntfs::Ntfs::abre(d, inicio).map(Volume::Ntfs))
+        Fat::abre(d, inicio).map(Volume::Fat).or_else(|| iso::Iso::abre(d, inicio).map(Volume::Iso)).or_else(|| ntfs::Ntfs::abre(d, inicio).map(Volume::Ntfs)).or_else(|| exfat::Exfat::abre(d, inicio).map(Volume::Exfat))
     }
 
     fn nome(&self) -> &'static str {
-        match self { Volume::Fat(f) => match f.bits { 12 => "FAT12", 16 => "FAT16", _ => "FAT32" }, Volume::Iso(_) => "CD", Volume::Ntfs(_) => "NTFS, do Windows" }
+        match self { Volume::Fat(f) => match f.bits { 12 => "FAT12", 16 => "FAT16", _ => "FAT32" }, Volume::Iso(_) => "CD", Volume::Ntfs(_) => "NTFS, do Windows", Volume::Exfat(_) => "exFAT, so para leitura" }
     }
 
     fn raiz(&self) -> Arquivo {
-        let (inicio, tam) = match self { Volume::Fat(_) => (0, 0), Volume::Iso(i) => i.raiz, Volume::Ntfs(n) => (n.raiz(), 0) };
+        let (inicio, tam) = match self { Volume::Fat(_) => (0, 0), Volume::Iso(i) => i.raiz, Volume::Ntfs(n) => (n.raiz(), 0), Volume::Exfat(e) => (e.raiz(), 0) };
         Arquivo { nome: String::new(), curto: String::new(), pasta: true, tam, inicio, lugar: (0, 0), protegido: true }
     }
 
-    fn pasta(&self, a: &Arquivo) -> Option<Vec<Arquivo>> { match self { Volume::Fat(f) => f.pasta(a.inicio), Volume::Iso(i) => i.pasta(a.inicio, a.tam), Volume::Ntfs(n) => n.pasta(a.inicio) } }
+    fn pasta(&self, a: &Arquivo) -> Option<Vec<Arquivo>> { match self { Volume::Fat(f) => f.pasta(a.inicio), Volume::Iso(i) => i.pasta(a.inicio, a.tam), Volume::Ntfs(n) => n.pasta(a.inicio), Volume::Exfat(e) => e.pasta(a) } }
 
     fn conteudo(&self, a: &Arquivo, max: usize) -> Option<Vec<u8>> {
         let tam = a.tam.min(max);
-        match self { Volume::Fat(f) => f.corrente(a.inicio, tam), Volume::Iso(i) => i.le(a.inicio, tam), Volume::Ntfs(n) => n.le(a.inicio, max) }
+        match self { Volume::Fat(f) => f.corrente(a.inicio, tam), Volume::Iso(i) => i.le(a.inicio, tam), Volume::Ntfs(n) => n.le(a.inicio, max), Volume::Exfat(e) => e.le(a, max) }
     }
 
     /// None se o caminho nao existir. A pasta de cima e o caminho vazio.

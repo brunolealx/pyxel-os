@@ -2,7 +2,7 @@
 """Testa o kernel no QEMU: abre uma maquina por caso, digita e le a serial. So usa discos temporarios.
 
 Compile antes: cargo build --release --target x86_64-unknown-uefi
-Os casos de disco precisam do gdisk, do fdisk, do dosfstools, do mtools, do e2fsprogs, do ntfs-3g e do xorriso.
+Os casos de disco precisam do gdisk, do fdisk, do dosfstools, do mtools, do e2fsprogs, do ntfs-3g, do exfatprogs, do exfat-fuse e do xorriso.
 Com FOTOS=pasta, guarda la as fotos das telas. Com -v, mostra tudo. Outras palavras escolhem os casos.
 """
 import hashlib, hmac, json, os, random, re, select, shutil, socket, struct, subprocess, sys, tempfile, threading, time
@@ -129,6 +129,50 @@ def confere_gravado(imagem):
     return erros
 
 
+def disco_exfat(t):
+    """Um exFAT com o mesmo que o do Windows: pastas grandes, um arquivo em muitos pedacos e um com pedaco nunca escrito."""
+    imagem, pasta = f"{t}/exfat.img", Path(t, "exfat")
+    pasta.mkdir()
+    with open(imagem, "wb") as f:
+        f.truncate(96 << 20)
+    faz("mkfs.exfat", "-c", "4K", imagem)
+    # Este programa so aceita um disco, e nao um arquivo
+    disco = subprocess.run(["losetup", "-f", "--show", imagem], check=True, capture_output=True, text=True).stdout.strip()
+    try:
+        faz("mount.exfat-fuse", disco, str(pasta))
+        try:
+            enche(pasta)
+        finally:
+            faz("umount", str(pasta))
+    finally:
+        faz("losetup", "-d", disco)
+    faz("fsck.exfat", "-n", imagem)
+    return imagem
+
+
+def enche(pasta):
+    (pasta / "Users/Bruno").mkdir(parents=True)
+    (pasta / "Users/Bruno/Um Documento Comprido.txt").write_text(LIVRO, "latin-1")
+    (pasta / "pequeno.txt").write_text("cabe no registro\n")
+    (pasta / "muitos").mkdir()
+    for n in range(400):
+        (pasta / f"muitos/arquivo numero {n}.txt").write_text(f"sou o {n}\n")
+    for n in range(0, 400, 3):
+        (pasta / f"muitos/arquivo numero {n}.txt").unlink()
+    # Dois que crescem juntos ficam em pedacos alternados
+    with open(pasta / "partido.txt", "ab", 0) as a, open(pasta / "outro.txt", "ab", 0) as b:
+        for n in range(600):
+            a.write(f"pedaco {n} ".encode().ljust(4095, b".") + b"\n")
+            b.write(b"x" * 4096)
+            if n % 20 == 0:
+                os.fsync(a.fileno())
+                os.fsync(b.fileno())
+    with open(pasta / "buracos.txt", "wb") as f:
+        f.write(b"comeco\n")
+        f.seek(3 << 20)
+        f.write(b"fim depois do buraco\n")
+
+
 def disco_do_windows(t):
     """Um NTFS com pastas grandes, um arquivo em muitos pedacos, um com buracos e um comprimido."""
     imagem, pasta = f"{t}/windows.img", Path(t, "windows")
@@ -138,26 +182,7 @@ def disco_do_windows(t):
     faz("mkntfs", "-F", "-Q", "-p", "0", "-L", "Windows", imagem)
     faz("ntfs-3g", "-o", "compression", imagem, str(pasta))
     try:
-        (pasta / "Users/Bruno").mkdir(parents=True)
-        (pasta / "Users/Bruno/Um Documento Comprido.txt").write_text(LIVRO, "latin-1")
-        (pasta / "pequeno.txt").write_text("cabe no registro\n")
-        (pasta / "muitos").mkdir()
-        for n in range(400):
-            (pasta / f"muitos/arquivo numero {n}.txt").write_text(f"sou o {n}\n")
-        for n in range(0, 400, 3):
-            (pasta / f"muitos/arquivo numero {n}.txt").unlink()
-        # Dois que crescem juntos ficam em pedacos alternados
-        with open(pasta / "partido.txt", "ab", 0) as a, open(pasta / "outro.txt", "ab", 0) as b:
-            for n in range(600):
-                a.write(f"pedaco {n} ".encode().ljust(4095, b".") + b"\n")
-                b.write(b"x" * 4096)
-                if n % 20 == 0:
-                    os.fsync(a.fileno())
-                    os.fsync(b.fileno())
-        with open(pasta / "buracos.txt", "wb") as f:
-            f.write(b"comeco\n")
-            f.seek(3 << 20)
-            f.write(b"fim depois do buraco\n")
+        enche(pasta)
         (pasta / "apertada").mkdir()
         os.setxattr(pasta / "apertada", "system.ntfs_attrib_be", struct.pack(">I", 0x810))
         (pasta / "apertada/comprimido.txt").write_text("muito igual " * 20000)
@@ -239,8 +264,12 @@ CASOS = {
     "programa enorme": ("none", [("kernel", "pyxel> "), ("memoria", r"\d+ MB livres")] + [("rodar enorme codigo7", "codigo 7")] * 4 + [("memoria", r"\d+ MB livres"), ("prova memoria", "memoria certa|Pyxel parado")], SAIU + ["memoria certa"]),
     **{f"gravar em {k}": ("none", [("kernel", "pyxel> ")] + gravar("pendrive/" if k == "pendrive" else "") + [("create EFI/x.txt", "Nela eu nao mexo"), ("delete curto.txt", "Escreva sim"), ("sim", "so leio|protegido"), ("prova memoria", "memoria certa|Pyxel parado")], SAIU + ["memoria certa"]) for k in GRAVA},
     "gravar sem lugar": ("none", [("kernel", "pyxel> "), ("create nada.txt", "Nao ha onde gravar"), ("create folder nada", "Nao ha onde gravar"), ("delete EFI", "Escreva sim"), ("sim", "Nela eu nao mexo"), ("write curto.txt mais", "so leio|emprestada")], SAIU),
+    **{f"exFAT em {k}": ("none", [("kernel", "pyxel> "), ("disks", r"\d  exFAT"), ("open pequeno.txt", r"\ncabe no registro\r"), ("open Users/Bruno/um documento comprido.txt", r"linha 2999 do livro\r\nfim do livr\?\r"),
+        ("list muitos", r"\n +266 .*arquivo numero"), ("open muitos/arquivo numero 398.txt", r"\nsou o 398\r"), ("open muitos/arquivo numero 399.txt", "Nao achei"), ("info partido.txt", r"2457600 bytes(.*\n)*.*com 600 linhas"), ("info buracos.txt", "3145749 bytes"), ("disks", r"\n +(\d)  FAT16"), ("copy partido.txt to @:partido.txt", "Copiado"), ("copy buracos.txt to @:buracos.txt", "Copiado"), ("delete pequeno.txt", "Escreva sim"), ("sim", "so leio"), ("prova memoria", "memoria certa|Pyxel parado")], SAIU + ["memoria certa"]) for k in ("pendrive", "NVMe")},
+    "discos exFAT estragados": ("none", [("kernel", "pyxel> "), ("disks", r"(.*\n)*pyxel> $")] + [(c.format(n), r"\n(.*\n)*pyxel> $") for n in range(2, ESTRAGADOS + 2) for c in ("list {}:", "list {}:/muitos", "info {}:/partido.txt", "info {}:/Users/Bruno/um documento comprido.txt")]
+        + [("list 1:", "pasta  EFI"), ("prova memoria", "memoria certa|Pyxel parado")], SAIU + ["memoria certa"]),
     **{f"disco do Windows em {k}": ("none", [("kernel", "pyxel> "), ("disks", r"NTFS, do Windows"), ("open pequeno.txt", r"\ncabe no registro\r"), ("open Users/Bruno/um documento comprido.txt", r"linha 2999 do livro\r\nfim do livr\?\r"),
-        ("list muitos", r"\n +266 .*arquivo numero"), ("open muitos/arquivo numero 398.txt", r"\nsou o 398\r"), ("open muitos/arquivo numero 399.txt", "Nao achei"), ("info partido.txt", r"2457600 bytes(.*\n)*.*com 600 linhas"), ("info buracos.txt", "3145749 bytes"),
+        ("list muitos", r"\n +266 .*arquivo numero"), ("open muitos/arquivo numero 398.txt", r"\nsou o 398\r"), ("open muitos/arquivo numero 399.txt", "Nao achei"), ("info partido.txt", r"2457600 bytes(.*\n)*.*com 600 linhas"), ("info buracos.txt", "3145749 bytes"), ("disks", r"\n +(\d)  FAT16"), ("copy partido.txt to @:partido.txt", "Copiado"), ("copy buracos.txt to @:buracos.txt", "Copiado"),
         ("open apertada/comprimido.txt", "Nao consegui"), ("delete pequeno.txt", "Escreva sim"), ("sim", "so leio"), ("find documento", "Um Documento"), ("prova memoria", "memoria certa|Pyxel parado")], SAIU + ["memoria certa"]) for k in ("NVMe", "SATA")},
     "discos do Windows estragados": ("none", [("kernel", "pyxel> "), ("disks", r"(.*\n)*pyxel> $")] + [(c.format(n), r"\n(.*\n)*pyxel> $") for n in range(2, ESTRAGADOS + 2) for c in ("list {}:", "list {}:/muitos", "info {}:/partido.txt", "info {}:/Users/Bruno/um documento comprido.txt")]
         + [("list 1:", "pasta  EFI"), ("prova memoria", "memoria certa|Pyxel parado")], SAIU + ["memoria certa"]),
@@ -268,6 +297,7 @@ CASOS = {
                           + [(f"{c}", r"\n(.*\n)*pyxel> $") for n in range(2, ESTRAGADOS + 2) for c in (f"write {n}:/novo.txt oi", f"create folder {n}:/velho/pasta", f"write {n}:/velho/antigo.txt mais", f"rename {n}:/novo.txt to {n}:/velho/outro.txt")]
                           + [("list 1:", "pasta  EFI"), ("prova memoria", "memoria certa|Pyxel parado")], SAIU + ["memoria certa"]),
     "teclas ao acaso": ("std", [(None, "pyxel> "), ("ACASO", ""), ("\x1b", ""), ("close all", r"parado|Nenhum"), ("open /", r"pyxel> $"), ("prova memoria", "memoria certa|Pyxel parado"), ("eco fim", r"\n  fim\r")], SAIU + ["memoria certa"]),
+    "teclas e mouse ao acaso": ("std", [(None, "pyxel> "), ("ACASO", ""), ("\x1b", ""), ("close all", r"parado|Nenhum"), ("open /", r"pyxel> $"), (Mouse((1270, 790, "")), "$"), ("prova memoria", "memoria certa|Pyxel parado"), ("eco fim", r"\n  fim\r")], SAIU + ["memoria certa"]),
     "segurar u fica na UEFI": ("std", [(None, "")], []),
     "arquivos": ("none", [("kernel", "pyxel> ")] + LER, SAIU),
     "arquivos em GPT e FAT32": ("none", [("kernel", "pyxel> ")] + LER, SAIU),
@@ -568,6 +598,26 @@ def roda(nome):
             else:
                 iniciador(t, gravado)
             extras += ["-drive", f"if=none,id=gravado,format=raw,file={gravado}", "-device"] + (["qemu-xhci,id=x", "-device", "usb-storage,bus=x.0,drive=gravado"] if "pendrive" in nome else ["virtio-blk-pci,drive=gravado"])
+        copiado = f"{t}/copiado.img" if re.search("(Windows|exFAT) em", nome) else None
+        if copiado:
+            iniciador(t, copiado)
+            extras += ["-drive", f"if=none,id=copiado,format=raw,file={copiado}", "-device", "virtio-blk-pci,drive=copiado"]
+        if "exFAT" in nome:
+            grande = disco_exfat(t)
+            if "estragados" in nome:
+                sorte, bom = random.Random(6), Path(grande).read_bytes()
+                dados = int.from_bytes(bom[88:92], "little") * 512
+                tabela = int.from_bytes(bom[80:84], "little") * 512
+                pastas = [dados + (int.from_bytes(bom[96:100], "little") - 2) * 4096] + sorted({m.start() // 4096 * 4096 for m in re.finditer(b"\x85[\x02-\x12]..[\x10\x20]\0", bom, re.S) if m.start() % 32 == 0})[:12]
+                for n in range(ESTRAGADOS):
+                    ruim = bytearray(bom)
+                    for _ in range(1 + n * 8):
+                        a, b = sorte.choice([(80, 112)] * (n % 4 == 0) + [(tabela, tabela + 4096)] + [(p, p + 1024) for p in pastas])
+                        ruim[sorte.randrange(a, b)] = sorte.choice([0, 1, 0x7F, 0x85, 0xFF, sorte.randrange(256)])
+                    Path(t, f"ex{n}.img").write_bytes(ruim)
+                    extras += ["-drive", f"if=none,id=ex{n},format=raw,file={t}/ex{n}.img", "-device", f"virtio-blk-pci,drive=ex{n}"]
+            else:
+                extras += ["-drive", f"if=none,id=grande,format=raw,file={grande}", "-device"] + (["nvme,serial=3,drive=grande"] if "NVMe" in nome else ["qemu-xhci,id=x", "-device", "usb-storage,bus=x.0,drive=grande"])
         if "do Windows" in nome:
             windows = disco_do_windows(t)
             if "estragados" in nome:
@@ -585,7 +635,7 @@ def roda(nome):
             else:
                 extras += ["-drive", f"if=none,id=windows,format=raw,file={windows}", "-device"] + (["nvme,serial=2,drive=windows"] if "NVMe" in nome else ["ich9-ahci,id=win", "-device", "ide-hd,bus=win.0,drive=windows"])
         # Como o disco principal esta ligado
-        tipo = "virtio" if "antiga" in nome else next((k for k in ("IDE", "SATA", "NVMe") if k in nome and not any(p in nome for p in ("SSD", "Windows"))), "virtio")
+        tipo = "virtio" if "antiga" in nome else next((k for k in ("IDE", "SATA", "NVMe") if k in nome and not any(p in nome for p in ("SSD", "Windows", "exFAT"))), "virtio")
         ligado = {"IDE": ["ide-hd,drive=disco"], "SATA": ["ich9-ahci,id=sata", "-device", "ide-hd,bus=sata.0,drive=disco"], "NVMe": ["nvme,serial=1,drive=disco"], "virtio": ["virtio-blk-pci,drive=disco"]}[tipo]
         if nome == "claude" or "rede em" in nome:
             ponte(boot, faltou)
@@ -662,6 +712,9 @@ def roda(nome):
                             m.sendall(b"sendkey u 10\n")
                             time.sleep(0.03)
                 for comando, resposta, *prazo in passos:
+                    # O numero do disco em que se pode gravar
+                    if isinstance(comando, str) and "@:" in comando:
+                        comando = comando.replace("@", re.findall(r"\n +(\d)  FAT16", texto())[-1])
                     desde = len(texto())
                     if isinstance(comando, Monitor):
                         with socket.socket(socket.AF_UNIX) as m:
@@ -707,10 +760,18 @@ def roda(nome):
                         sorte = random.Random(4)
                         pedacos = [b"open ", b"start ", b"back", b"close ", b"list ", b"find ", b"info ", b"ola", b"adivinha", b"conta 3 &", b"EFI", b"\t", b"\t", b"\r", b"\r", b"\r", b"\x1b[A", b"\x1b[B", b"\x1b[C", b"\x1b[D",
                                    b"\x1b[H", b"\x1b[F", b"\x1b[3~", b"\x1b[5~", b"\x1b[6~", b"\x7f", b"\x1b", b"\x03", b"\x1a", b'"', b"..", b"/", b"1", b"2", b"9999999999999999999999", b"&", b" ", b"help ", b"history", b"drivers", b"running", b"a" * 90, bytes([200]), b"\0"]
+                        com_mouse = None
+                        if "mouse" in nome:
+                            com_mouse = socket.socket(socket.AF_UNIX)
+                            com_mouse.connect(f"{t}/monitor")
                         for _ in range(500):
                             q.stdin.write(sorte.choice(pedacos))
                             q.stdin.flush()
                             espera(r"(?!)", 0, 0.05)
+                            if com_mouse and sorte.random() < 0.4:
+                                com_mouse.sendall(sorte.choice([f"mouse_move {sorte.randint(-300, 300)} {sorte.randint(-200, 200)}", "mouse_button 1", "mouse_button 0", "mouse_move 0 0 1", "mouse_move 0 0 -1"]).encode() + b"\n")
+                        if com_mouse:
+                            com_mouse.close()
                         q.stdin.write(b"\x03")
                         q.stdin.flush()
                         espera(r"(?!)", 0, 1)
@@ -771,6 +832,10 @@ def roda(nome):
         finally:
             q.kill()
             q.wait()
+        if copiado and not faltou:
+            faz("fsck.vfat", "-n", copiado)
+            certo = {"partido.txt": b"".join(f"pedaco {n} ".encode().ljust(4095, b".") + b"\n" for n in range(600)), "buracos.txt": b"comeco\n".ljust(3 << 20, b"\0") + b"fim depois do buraco\n"}
+            faltou += [f"{n} copiado com erro" for n, c in certo.items() if subprocess.run(["mtype", "-i", copiado, f"::/{n}"], capture_output=True).stdout != c]
         if gravado and not faltou:
             faltou += confere_gravado(gravado)
         return nome, faltou, texto()
