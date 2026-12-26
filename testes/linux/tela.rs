@@ -59,7 +59,7 @@ fn main() {
     for i in 0..60 { manda(&format!("\x1b[48;2;{};{};200m ", i * 4, 255 - i * 4)); }
     manda("\x1b[0m\r\n\x1b[38;5;208m╭──────────────────────────╮\x1b[0m\r\n\x1b[38;5;208m│\x1b[0m ✻ Olá, Bruno! Tudo certo \x1b[38;5;208m│\x1b[0m\r\n\x1b[38;5;208m╰──────────────────────────╯\x1b[0m\r\n");
     manda("áéíóú âêô ãõ ç ÁÉÍÓÚ ÂÊÔ ÃÕ Ç º ª ° “aspas” … — ❯ ● ○ ✓ ✗ → ← ↑ ↓ ⎿ ▐▛███▜▌ ▝▜█████▛▘ ░▒▓ ⠋⠙⠹⠸\r\n┌─┬─┐ ╔═╦═╗\r\n├─┼─┤ ╠═╬═╣\r\n└─┴─┘ ╚═╩═╝\r\n");
-    manda("aperte enter\x1b[?25l");
+    manda("\x1b[?25laperte enter");
     std::io::stdin().read_exact(&mut [0]).unwrap();
     manda("\x1b[?25h\x1b[?1049l");
     unsafe { tcsetattr(0, 0, antes.as_ptr()) };

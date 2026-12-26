@@ -624,7 +624,7 @@ CASOS = {
         ("start ola-pecas um", r"\na peca abre\r\nOla do Linux, soma 15\r\narg ola-pecas\r\narg um\r\npyxel> $"), ("start ola-sem-peca", "Falta uma peca deste programa.*programas/ola-sem-peca/lib/peca.so"),
         ("start fios-fixo &", r"numero 1\](.*\n)*.*1 fios-fixo terminou"), ("start ola", "Ola, Bruno!"), QUADROS, ("prova memoria", "memoria certa")], SAIU),
     "programa Linux desenha na tela": ("std", [(None, "pyxel> "), ("start tela-linux", "aperte enter"), ("x", r"tela do Linux certa\r\n.*pyxel> $"), QUADROS,
-        ("start tela-linux", "aperte enter"), ("x", r"tela do Linux certa\r\n.*pyxel> $"), ("start ola", "Ola, Bruno!"), QUADROS, ("limpar", "pyxel> ")], []),
+        ("start tela-linux", "aperte enter"), ("x", r"tela do Linux certa\r\n.*pyxel> $"), ("start ola", "Ola, Bruno!"), QUADROS, ("limpar", "pyxel> ")], SAIU),
     "programa Linux Ctrl+C": ("none", [("kernel", "pyxel> "), ("programas", r"ola-linux  \(Linux\)(.*\n)*pyxel> "), QUADROS,
         ("start testa-linux laco", "no laco"), ("\x03", r"testa-linux parado\]\r\npyxel> "),
         ("start testa-linux teclado", "teclado> "), ("\x03", r"testa-linux parado\]\r\npyxel> "),
