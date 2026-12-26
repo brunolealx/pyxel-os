@@ -6,7 +6,7 @@ use core::sync::atomic::{AtomicU64, AtomicU8, AtomicUsize, Ordering::{Acquire, R
 
 use super::portas::{manda, pega};
 use super::tarefas::{self, Espera};
-use super::{serial, teclado};
+use super::{serial, teclado, usb};
 
 // Primeiro vetor depois das excecoes do processador
 pub const VETOR: u64 = 32;
@@ -58,7 +58,7 @@ static POSTAS: AtomicUsize = AtomicUsize::new(0);
 static TIRADAS: AtomicUsize = AtomicUsize::new(0);
 
 // Com a fila cheia, a letra se perde
-fn poe(letra: u8) {
+pub fn poe(letra: u8) {
     if matches!(letra, CTRL_C | CTRL_Z) && tarefas::pede(letra == CTRL_Z) { return; }
     let p = POSTAS.load(Relaxed);
     if p.wrapping_sub(TIRADAS.load(Acquire)) == FILA_TAM { return; }
@@ -121,7 +121,7 @@ pub fn trata(vetor: u64) {
         }
     }
     match irq {
-        TIMER => { TIQUES.fetch_add(1, Relaxed); tarefas::tique(); }
+        TIMER => { TIQUES.fetch_add(1, Relaxed); tarefas::tique(); usb::tique(); }
         TECLADO => if let Some(l) = teclado::le() { poe(l); },
         SERIAL => while let Some(l) = serial::le() { poe(l); },
         _ => {}
@@ -142,6 +142,16 @@ pub fn tem_letra() -> bool { TIRADAS.load(Relaxed) != POSTAS.load(Acquire) }
 
 /// A proxima letra, se ja chegou alguma
 pub fn letra_pronta() -> Option<u8> { tira() }
+
+/// Uma letra que ja deve estar chegando, como o resto do codigo de uma seta
+pub fn letra_em(ms: u64) -> Option<u8> {
+    let fim = agora() + ms;
+    loop {
+        if let Some(l) = tira() { return Some(l); }
+        if agora() >= fim { return None; }
+        espera(1);
+    }
+}
 
 /// Dorme ate chegar uma letra, do teclado ou da serial. So o terminal chama.
 pub fn letra() -> u8 {

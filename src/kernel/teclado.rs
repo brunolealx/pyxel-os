@@ -18,6 +18,17 @@ static SEGURAS: AtomicU8 = AtomicU8::new(0);
 static MAIUSCULAS: AtomicBool = AtomicBool::new(false);
 static ESPECIAL: AtomicBool = AtomicBool::new(false);
 
+// As teclas que nao sao letras chegam ao terminal com estes numeros
+pub const CIMA: u8 = 128;
+pub const BAIXO: u8 = 129;
+pub const ESQUERDA: u8 = 130;
+pub const DIREITA: u8 = 131;
+pub const COMECO: u8 = 132;
+pub const FIM: u8 = 133;
+pub const APAGA: u8 = 134;
+pub const PAGINA_CIMA: u8 = 135;
+pub const PAGINA_BAIXO: u8 = 136;
+
 // Posicao = codigo da tecla; zero = nada
 const NORMAL: &[u8; 0x3A] = b"\0\x1b1234567890-=\x08\tqwertyuiop'[\r\0asdfghjkl\0~'\0]zxcvbnm,.;\0*\0 ";
 const COM_SHIFT: &[u8; 0x3A] = b"\0\x1b!@#$%\0&*()_+\x08\tQWERTYUIOP`{\r\0ASDFGHJKL\0^\"\0}ZXCVBNM<>:\0*\0 ";
@@ -61,13 +72,17 @@ pub unsafe fn liga() {
     esvazia();
 }
 
-// Chamada na interrupcao. None para tecla solta, de modo ou sem letra.
+// Chamada na interrupcao
 pub fn le() -> Option<u8> {
     if unsafe { pega(ESTADO) } & CHEGOU == 0 { return None; }
     let codigo = unsafe { pega(DADO) };
     if codigo == 0xE0 { ESPECIAL.store(true, Relaxed); return None; }
     let especial = ESPECIAL.swap(false, Relaxed);
-    let (tecla, desceu) = (codigo & 0x7F, codigo & 0x80 == 0);
+    tecla(codigo & 0x7F, especial, codigo & 0x80 == 0)
+}
+
+/// A letra de uma tecla que desceu, pelo codigo do PS/2. None para tecla solta, de modo ou sem letra.
+pub fn tecla(tecla: u8, especial: bool, desceu: bool) -> Option<u8> {
     let modo = match (especial, tecla) {
         (false, 0x2A) => SHIFT_E,
         (false, 0x36) => SHIFT_D,
@@ -82,7 +97,11 @@ pub fn le() -> Option<u8> {
     }
     if !desceu { return None; }
     if especial {
-        return match tecla { 0x1C => Some(b'\r'), 0x35 => Some(b'/'), _ => None };
+        return match tecla { 0x1C => Some(b'\r'), 0x35 => Some(b'/'),
+            0x48 => Some(CIMA), 0x50 => Some(BAIXO), 0x4B => Some(ESQUERDA), 0x4D => Some(DIREITA),
+            0x47 => Some(COMECO), 0x4F => Some(FIM), 0x53 => Some(APAGA), 0x49 => Some(PAGINA_CIMA), 0x51 => Some(PAGINA_BAIXO),
+            _ => None,
+        };
     }
     if tecla == 0x3A { MAIUSCULAS.fetch_xor(true, Relaxed); return None; }
     let seguras = SEGURAS.load(Relaxed);

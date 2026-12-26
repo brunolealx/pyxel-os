@@ -7,10 +7,10 @@ use core::ptr::{addr_of, addr_of_mut};
 
 use crate::{cor, print_str, tela, Handle, Sistema, SystemTable, AMARELO, BRANCO, CIANO, VERDE};
 
-mod bloco;
 mod disco;
 mod energia;
 mod falhas;
+mod formatos;
 mod interrupcoes;
 mod janela;
 mod memoria;
@@ -20,12 +20,14 @@ mod pci;
 mod portas;
 mod programa;
 mod provas;
+pub mod rede;
 mod relogio;
 pub mod serial;
 mod tarefas;
 mod teclado;
 mod terminal;
-pub mod virtio;
+mod usb;
+mod virtio;
 
 use provas::Prova;
 
@@ -117,7 +119,7 @@ pub fn espera(ms: usize) { interrupcoes::espera(ms as u64); }
 
 /// A proxima tecla, com os codigos que a UEFI daria
 pub fn tecla() -> Option<u16> {
-    interrupcoes::letra_pronta().map(|l| match l { b'\n' => 13, 127 => 8, l => l as u16 })
+    core::iter::from_fn(interrupcoes::letra_pronta).find(|l| *l < teclado::CIMA).map(|l| match l { b'\n' => 13, 127 => 8, l => l as u16 })
 }
 
 pub fn le_arquivo(caminho: &str, para: &mut [u8]) -> Option<usize> {
@@ -128,7 +130,31 @@ pub fn le_arquivo(caminho: &str, para: &mut [u8]) -> Option<usize> {
 
 /// Se o kernel da conta deste computador: tem que saber usar a tela e a rede dele.
 /// Senao, o Pyxel fica na UEFI, que tem os drivers do fabricante.
-pub fn da_conta() -> bool { tela::quadro().is_some_and(|q| janela::serve(&q)) && virtio::existe() }
+///
+/// Em um computador de verdade isso ainda e uma escolha da pessoa, com o comando `kernel`: la os drivers
+/// nao foram testados, e um teclado que ele nao conheca deixaria a pessoa sem saida.
+pub fn da_conta() -> bool { tela::quadro().is_some_and(|q| janela::serve(&q)) && maquina_virtual() && rede::existe() }
+
+fn maquina_virtual() -> bool { core::arch::x86_64::__cpuid(1).ecx & 1 << 31 != 0 }
+
+/// Pergunta ate a resposta ser sim, por no maximo `ms`, sem ceder a vez
+fn ate(ms: u64, mut pronto: impl FnMut() -> bool) -> bool {
+    let fim = interrupcoes::agora() + ms;
+    loop {
+        if pronto() { return true; }
+        if interrupcoes::agora() > fim { return false; }
+        core::hint::spin_loop();
+    }
+}
+
+/// Registradores de uma placa que ficam na memoria
+#[derive(Clone, Copy)]
+struct Registros(u64);
+impl Registros {
+    unsafe fn novos(inicio: u64, tam: u64) -> Self { paginas::garante(inicio, tam); Registros(inicio) }
+    unsafe fn le(&self, onde: u64) -> u32 { ((self.0 + onde) as *const u32).read_volatile() }
+    unsafe fn poe(&self, onde: u64, v: u32) { ((self.0 + onde) as *mut u32).write_volatile(v) }
+}
 
 // So volta se o pedido nao fizer sentido ou se ainda der para continuar na UEFI
 pub fn comando(sis: &Sistema, resto: &[u8]) {
@@ -207,6 +233,11 @@ unsafe extern "sysv64" fn assume(partida: *const Partida) -> ! {
         diz!("[kernel] timer e teclado proprios");
     } else {
         diz!("[kernel] o timer nao respondeu: sem contagem de tempo");
+    }
+    match usb::liga() {
+        0 => {}
+        1 => diz!("[usb] um teclado"),
+        n => diz!("[usb] {n} teclados"),
     }
     diz!("Pyxel no comando.");
     prova.roda(&mapa);

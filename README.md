@@ -11,16 +11,37 @@ Sistema operacional do Bruno, feito do zero em Rust (no_std, direto na UEFI).
 - v1.9 - o kernel roda programas, isolados dele: `programas` e `rodar`
 - v1.10 - vários programas ao mesmo tempo: `rodar X &`, `abertos`, `frente` e `parar`
 - v1.11 - abre em menos da metade do tempo, com disco virtio (precisa do `Pyxel.exe` novo)
+- v1.12 - terminal que entende português e inglês, hardware antigo (rede, discos, CD, USB) e drivers de Linux, Windows e Mac reconhecidos
 
 Nasceu em 25/12/2026. Arquitetura: interface, serviços, kernel e drivers em Rust; Assembly só no baixo nível.
 
 `BOOTX64.EFI.b64` é o sistema pronto (base64). O iniciador baixa e decodifica a cada abertura.
 
-O kernel próprio fica em `src/kernel/`. Na abertura ele sai da UEFI e fica com o computador: memória, interrupções, timer, teclado, tela, rede, disco e energia. A janela é desenhada pelo mesmo `linux/programas/nucleo` da versão Linux.
+O kernel próprio fica em `src/kernel/` e é 100% Rust: nada de C, nem bibliotecas de fora. O pouco de Assembly que o processador exige fica dentro do próprio Rust, e os testes conferem essa regra. Na abertura ele sai da UEFI e fica com o computador: memória, interrupções, timer, teclado, tela, rede, disco e energia. A janela é desenhada pelo mesmo `linux/programas/nucleo` da versão Linux.
 
-- Ele assume sozinho quando sabe usar a tela e a placa de rede (virtio, a do QEMU). Em outros computadores o Pyxel fica na UEFI, como antes, e o comando `kernel` passa para ele. Para ficar na UEFI no QEMU, segure `u` na abertura.
-- Aparelhos que ele conhece: teclado PS/2, rede virtio 1.0 e discos virtio e IDE com FAT16 ou FAT32, só para leitura. Ainda não conhece USB, SATA, NVMe nem placas de rede de verdade.
+- Em uma máquina virtual (QEMU, VirtualBox, VMware), ele assume sozinho quando sabe usar a tela e a placa de rede. Em um computador de verdade o Pyxel fica na UEFI, e o comando `kernel` passa para ele. Para ficar na UEFI na máquina virtual, segure `u` na abertura.
+- Aparelhos que ele conhece:
+  - teclado PS/2, e USB ligado direto no computador (xHCI e UHCI; ainda não por um hub, e ainda não o mouse)
+  - rede virtio, Intel PRO/1000, Realtek 8139, NE2000 e AMD PCnet; ainda não o Wi-Fi
+  - discos virtio, SATA (AHCI), NVMe e IDE, e leitores de CD, com FAT12, FAT16, FAT32 e ISO 9660. Só para leitura: nenhum driver tem ordem de escrever. NTFS, ext4, APFS e outros ele só reconhece pelo nome.
+- Reconhece drivers de outros sistemas postos na pasta `drivers` do disco: `.ko` do Linux, `.sys` e `.inf` do Windows, `.kext` do Mac. O comando `drivers` diz de quem é, que placas atende e se alguma está neste computador. Ele não roda esses drivers: cada um só funciona dentro do kernel para o qual foi feito.
 - Roda até 15 programas ao mesmo tempo, dos que vêm com o sistema ou da pasta `programas` do disco. Um programa só mexe na própria memória: se errar, só ele para. Como fazer um está em [`programas/`](programas/).
+
+### O terminal
+
+Escreva o que você quer, em português ou inglês. `help` mostra tudo, e `help open` explica um comando.
+
+| Comando | O que faz |
+|---|---|
+| `open X`, `abrir X` | abre uma pasta, um arquivo ou um programa |
+| `back`, `voltar` | volta para a pasta de antes |
+| `start "X"`, `iniciar X` | começa o programa X; com `&` no fim, ele roda atrás |
+| `close X`, `fechar X` | fecha o programa X; `close all` fecha todos |
+
+- Toda lista tem números: digite `2` para abrir o segundo item.
+- Frases simples valem: `quero abrir o programa ola`.
+- Errou uma letra? Ele deixa a frase certa pronta, e Enter confirma.
+- Tab completa, as setas repetem e corrigem, e Page Up mostra o que já passou.
 
 Para compilar: `cargo build --release --target x86_64-unknown-uefi`. `python3 testes/kernel.py` testa tudo no QEMU, com uma ponte de mentira no lugar do Claude.
 

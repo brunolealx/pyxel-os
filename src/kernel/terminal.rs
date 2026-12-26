@@ -1,155 +1,583 @@
-// O `pyxel>` de dentro do kernel, na janela e na serial ao mesmo tempo.
-use alloc::string::String;
+// O `pyxel>` de dentro do kernel, na janela e na serial ao mesmo tempo. Entende portugues e ingles, aceita
+// frases simples, e quando nao entende sugere o que a pessoa quis dizer. O editor da linha fica em `linha`.
+use alloc::{format, string::String, vec, vec::Vec};
 
+use super::formatos::{self, Driver, Tipo};
 use super::memoria::{self, Mapa};
 use super::provas::{self, Prova};
 use super::tarefas::{self, Fim};
-use super::{disco, energia, interrupcoes, janela, mb, pci, programa};
+use super::{disco, energia, interrupcoes, janela, mb, pci, programa, rede, relogio};
 use crate::claude::Conversa;
-use crate::{diz, escreve, Sistema};
+use crate::{diz, Sistema};
 
-const LINHA_MAX: usize = 512;
+mod linha;
+
 const MOSTRA_MAX: usize = 64 * 1024;
+const ARQUIVO_MAX: usize = 16 << 20;
+const ACHADOS_MAX: usize = 50;
 
-fn le_linha() -> String {
-    let mut linha = String::new();
-    loop {
-        match interrupcoes::letra() {
-            b'\r' | b'\n' => { diz!(""); return linha; }
-            8 | 127 => if linha.pop().is_some() { escreve!("\x08 \x08"); },
-            l @ 32..=126 if linha.len() < LINHA_MAX => {
-                linha.push(l as char);
-                escreve!("{}", l as char);
+#[derive(Clone, Copy, PartialEq)]
+enum Faz {
+    Abre, Comeca, Volta, Fecha, Lista, Programas, Abertos, Frente, Acha, Detalhes, Discos, Placas, Drivers, Rede, Claude, Pyxel,
+    Memoria, Tempo, Data, Historia, Eco, Limpa, Sobre, Prova, Ajuda, Reinicia, Desliga, Kernel,
+}
+use Faz::*;
+
+struct Comando { faz: Faz, nomes: &'static [&'static str], uso: &'static str, oque: &'static str, exemplo: &'static str }
+const fn c(faz: Faz, nomes: &'static [&'static str], uso: &'static str, oque: &'static str, exemplo: &'static str) -> Comando { Comando { faz, nomes, uso, oque, exemplo } }
+
+// Os dois primeiros nomes sao os que a ajuda mostra: em ingles e em portugues
+const COMANDOS: [Comando; 28] = [
+    c(Abre, &["open", "abrir", "abre", "ver", "mostra", "mostrar", "cat", "type", "cd", "entrar"], "X", "abre uma pasta, um arquivo ou um programa", "open programas"),
+    c(Volta, &["back", "voltar", "volta"], "", "volta para a pasta de antes", "back"),
+    c(Comeca, &["start", "iniciar", "inicia", "rodar", "roda", "run", "comecar", "executar"], "X", "comeca o programa X. Com & no fim, ele roda atras", "start \"adivinha\""),
+    c(Fecha, &["close", "fechar", "fecha", "parar", "stop", "kill"], "X", "fecha o programa X. Sem nada, fecha o que estiver aberto; `close all` fecha todos", "close conta"),
+    c(Abertos, &["running", "abertos", "ps", "tarefas"], "", "mostra os programas abertos", "running"),
+    c(Frente, &["front", "frente"], "X", "traz o programa X para a frente", "front conta"),
+    c(Programas, &["programs", "programas", "apps"], "", "mostra os programas que ha para comecar", "programs"),
+    c(Lista, &["list", "listar", "lista", "arquivos", "ls", "dir", "files"], "X", "mostra o que ha na pasta X, ou nesta", "list"),
+    c(Acha, &["find", "achar", "acha", "procurar", "buscar"], "X", "procura arquivos com X no nome, desta pasta para dentro", "find txt"),
+    c(Detalhes, &["info", "detalhes"], "X", "diz o que e o arquivo X", "info EFI/BOOT/BOOTX64.EFI"),
+    c(Discos, &["disks", "discos"], "", "mostra os discos, e o que ha neles", "disks"),
+    c(Placas, &["hardware", "placas"], "", "mostra as pecas do computador", "hardware"),
+    c(Drivers, &["drivers", "driver"], "X", "reconhece drivers do Linux, do Windows e do Mac", "drivers e1000.ko"),
+    c(Claude, &["claude", "perguntar"], "X", "conversa com o Claude", "claude o que e um kernel?"),
+    c(Rede, &["net", "rede"], "", "testa a rede", "net"),
+    c(Memoria, &["memory", "memoria"], "", "quanta memoria ha livre", "memory"),
+    c(Data, &["date", "data", "hora", "time"], "", "o dia e a hora", "date"),
+    c(Tempo, &["uptime", "tempo"], "", "ha quanto tempo o computador esta ligado", "uptime"),
+    c(Historia, &["history", "historico"], "", "o que voce ja digitou", "history"),
+    c(Limpa, &["clear", "limpar", "limpa", "cls"], "", "limpa a tela", "clear"),
+    c(Eco, &["echo", "eco", "repetir"], "X", "repete o texto X", "echo oi"),
+    c(Sobre, &["about", "sobre"], "", "sobre o Pyxel OS", "about"),
+    c(Prova, &["test", "prova"], "X", "testa o kernel. Alguns testes param o computador de proposito", "test memoria"),
+    c(Reinicia, &["restart", "reiniciar", "reboot"], "", "reinicia o computador", "restart"),
+    c(Desliga, &["shutdown", "desligar", "sair", "exit", "quit", "poweroff"], "", "desliga o computador", "shutdown"),
+    c(Ajuda, &["help", "ajuda", "socorro", "?"], "X", "mostra esta lista, ou como usar o comando X", "help open"),
+    // Os de baixo nao aparecem na ajuda
+    c(Pyxel, &["pyxel", "oi", "bom", "boa", "tchau", "obrigado", "valeu"], "", "fala com o Pyxel", "pyxel quem e voce"),
+    c(Kernel, &["kernel"], "", "voce ja esta nele", "kernel"),
+];
+const NA_AJUDA: usize = 26;
+
+// Palavras que so ligam a frase: "quero abrir o programa conta"
+const ANTES: [&str; 14] = ["por", "favor", "please", "eu", "i", "quero", "want", "to", "pode", "can", "you", "me", "vamos", "pyxel,"];
+const LIGAM: [&str; 24] = ["o", "a", "os", "as", "um", "uma", "the", "an", "my", "meu", "minha", "programa", "program", "software", "app", "aplicativo", "arquivo", "file", "pasta", "folder", "disco", "disk", "para", "to"];
+
+fn acha_comando(nome: &str) -> Option<&'static Comando> { COMANDOS.iter().find(|c| c.nomes.iter().any(|n| n.eq_ignore_ascii_case(nome))) }
+
+/// A primeira palavra, ou o que estiver entre aspas, e o resto
+fn separa(s: &str) -> (&str, &str) {
+    let s = s.trim();
+    for aspa in ['"', '\''] {
+        if let Some(r) = s.strip_prefix(aspa) { return r.split_once(aspa).map_or((r, ""), |(a, b)| (a, b.trim())); }
+    }
+    s.split_once(' ').map_or((s, ""), |(a, b)| (a, b.trim()))
+}
+
+fn sem_aspas(s: &str) -> &str { if s.starts_with(['"', '\'']) { separa(s).0 } else { s } }
+
+/// O proprio texto, e depois ele sem as palavras de ligacao da frente, uma a uma
+fn jeitos(s: &str) -> impl Iterator<Item = &str> {
+    core::iter::successors(Some(s), |s| {
+        let (p, resto) = separa(s);
+        (!resto.is_empty() && !s.starts_with(['"', '\'']) && LIGAM.iter().any(|l| l.eq_ignore_ascii_case(p))).then_some(resto)
+    })
+}
+
+/// Quantas letras precisam mudar para uma palavra virar a outra; trocar duas vizinhas conta como uma
+fn distancia(a: &str, b: &str) -> usize {
+    let (a, b): (Vec<u8>, Vec<u8>) = (a.bytes().map(|c| c.to_ascii_lowercase()).collect(), b.bytes().map(|c| c.to_ascii_lowercase()).collect());
+    let mut t: Vec<Vec<usize>> = vec![(0..=b.len()).collect()];
+    for i in 1..=a.len() {
+        let mut l = vec![i];
+        for j in 1..=b.len() {
+            let mut d = (t[i - 1][j - 1] + (a[i - 1] != b[j - 1]) as usize).min(t[i - 1][j] + 1).min(l[j - 1] + 1);
+            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] { d = d.min(t[i - 2][j - 2] + 1); }
+            l.push(d);
+        }
+        t.push(l);
+    }
+    t[a.len()][b.len()]
+}
+
+/// A opcao mais parecida com o que foi digitado, se alguma for parecida o bastante
+fn parecido<'a>(palavra: &str, opcoes: impl Iterator<Item = &'a str>) -> Option<&'a str> {
+    if !(3..=40).contains(&palavra.len()) { return None; }
+    let limite = if palavra.len() <= 4 { 1 } else { 2 };
+    opcoes.filter(|o| o.len() <= 60).map(|o| (distancia(palavra, o), o)).filter(|o| o.0 <= limite).min_by_key(|o| o.0).map(|o| o.1)
+}
+
+// A fonte da tela so tem ASCII
+fn mostravel(s: &str) -> String { s.chars().map(|c| match c { '\t' => ' ', ' '..='~' => c, _ => '?' }).collect() }
+fn entre_aspas(s: &str) -> String { if s.contains(' ') { format!("\"{s}\"") } else { String::from(s) } }
+
+fn aviso(texto: core::fmt::Arguments) {
+    janela::cor(janela::AMARELO);
+    diz!("  {texto}");
+    janela::cor(janela::NORMAL);
+}
+macro_rules! avisa { ($($a:tt)*) => { aviso(format_args!($($a)*)) }; }
+
+/// O que um numero da ultima lista mostrada quer dizer
+#[derive(Clone)]
+enum Alvo { Caminho(String), Programa(String), Aberto(usize) }
+
+struct Terminal { pasta: String, antes: Vec<String>, lista: Vec<Alvo>, historia: Vec<String>, sugestao: String, conversa: Conversa }
+
+impl Terminal {
+    /// O caminho inteiro de algo dito nesta pasta. A pasta de cima e o vazio; `2:` e o segundo disco.
+    fn caminho(&self, dito: &str) -> String {
+        let inteiro = dito.starts_with(['/', '\\']) || dito.split(['/', '\\']).next().is_some_and(|p| p.contains(':'));
+        let mut partes: Vec<&str> = Vec::new();
+        for p in (if inteiro { "" } else { &self.pasta }).split('/').chain(dito.split(['/', '\\'])) {
+            match p {
+                "" | "." => {}
+                ".." => { partes.pop(); }
+                p => partes.push(p),
             }
-            _ => {}
+        }
+        partes.join("/")
+    }
+
+    fn pergunta(&self) -> String {
+        // So o fim, se for comprida
+        let p = mostravel(&self.pasta);
+        let p = if p.len() > 40 { format!("...{}", &p[p.len() - 37..]) } else { p };
+        if p.is_empty() { String::from("pyxel> ") } else { format!("pyxel /{p}> ") }
+    }
+
+    fn numero(&self, dito: &str) -> Option<Alvo> { self.lista.get(dito.parse::<usize>().ok()?.checked_sub(1)?).cloned() }
+
+    /// Mostra uma linha com o numero que serve para abrir ela
+    fn mostra_item(&mut self, alvo: Alvo, texto: core::fmt::Arguments) {
+        self.lista.push(alvo);
+        diz!("  {:>3}  {texto}", self.lista.len());
+    }
+
+    fn mostra_pasta(&mut self, pasta: &str) -> bool {
+        let Some(mut lista) = disco::lista(pasta) else { return false };
+        lista.sort_by(|a, b| (!a.pasta, &a.nome).cmp(&(!b.pasta, &b.nome)));
+        self.lista.clear();
+        if lista.is_empty() { diz!("  Pasta vazia."); }
+        for a in &lista {
+            let alvo = Alvo::Caminho(format!("{pasta}/{}", a.nome));
+            let nome = mostravel(&a.nome);
+            if a.pasta { self.mostra_item(alvo, format_args!("{:>10}  {nome}", "pasta")); } else { self.mostra_item(alvo, format_args!("{:>10}  {nome}", a.tam)); }
+        }
+        if !lista.is_empty() { diz!("  Para abrir um, digite o numero dele."); }
+        true
+    }
+
+    fn entra(&mut self, pasta: String) {
+        if !self.mostra_pasta(&pasta) { avisa!("Nao consegui ler essa pasta."); return; }
+        if pasta != self.pasta {
+            if self.antes.len() == 50 { self.antes.remove(0); }
+            self.antes.push(core::mem::replace(&mut self.pasta, pasta));
         }
     }
-}
 
-fn ajuda() {
-    diz!("  claude       conversa com o Claude");
-    diz!("  pyxel X      fala com o Pyxel");
-    diz!("  rede         testa a rede");
-    diz!("  programas    mostra os programas que ha para rodar");
-    diz!("  rodar X Y    roda o programa X com o texto Y");
-    diz!("               Ctrl+C para, Ctrl+Z deixa rodando atras");
-    diz!("  rodar X Y &  roda atras, e o terminal continua livre");
-    diz!("  abertos      mostra os programas que estao rodando");
-    diz!("  frente N     traz para a frente o programa de numero N");
-    diz!("  parar N      para o programa de numero N");
-    diz!("  arquivos X   mostra o que ha na pasta X do disco");
-    diz!("  mostra X     mostra o texto do arquivo X");
-    diz!("  placas       o que ha dentro do computador");
-    diz!("  memoria      quanto ha livre");
-    diz!("  tempo        ha quanto tempo o kernel esta no comando");
-    diz!("  sobre        sobre o Pyxel OS");
-    diz!("  limpar       limpa a janela");
-    diz!("  eco X        repete o texto X");
-    diz!("  prova X      testa o kernel: {}", provas::NOMES);
-    diz!("  sair         desliga o computador (ou: desligar)");
-    diz!("  reiniciar    reinicia o computador");
-}
-
-fn arquivos(pasta: &str) {
-    let Some(mut lista) = disco::lista(pasta) else {
-        diz!("  Nao achei essa pasta em um disco que eu saiba ler (virtio ou IDE, com FAT16 ou FAT32).");
-        return;
-    };
-    lista.sort_by(|a, b| (!a.pasta, &a.nome).cmp(&(!b.pasta, &b.nome)));
-    if lista.is_empty() { diz!("  Pasta vazia."); }
-    for a in lista {
-        if a.pasta { diz!("  {:>12}  {}", "pasta", a.nome); } else { diz!("  {:>12}  {}", a.tam, a.nome); }
+    fn volta(&mut self) {
+        let para = match self.antes.pop() {
+            Some(p) => p,
+            None if !self.pasta.is_empty() => self.caminho(".."),
+            None => { diz!("  Voce ja esta no comeco."); return; }
+        };
+        self.pasta = para.clone();
+        if !self.mostra_pasta(&para) { diz!("  Nao ha um disco que eu saiba ler aqui."); }
     }
-}
 
-fn mostra(caminho: &str) {
-    let Some((texto, tam)) = disco::le(caminho, MOSTRA_MAX) else {
-        diz!("  Nao achei esse arquivo. Veja os nomes com: arquivos");
-        return;
-    };
-    if texto.contains(&0) { diz!("  Esse arquivo nao e de texto ({tam} bytes)."); return; }
-    for linha in String::from_utf8_lossy(&texto).lines() {
-        let limpa: String = linha.chars().map(|c| match c { '\t' => ' ', ' '..='~' => c, _ => '?' }).collect();
-        diz!("{limpa}");
+    fn abre(&mut self, resto: &str) {
+        if resto.is_empty() { let p = self.pasta.clone(); self.lista_pasta(&p); return; }
+        if let Some(a) = jeitos(resto).find_map(|j| self.numero(j)) { return self.abre_alvo(a); }
+        // Um arquivo ou pasta com esse nome vem antes de um programa
+        for j in jeitos(resto).map(sem_aspas) {
+            if j.eq_ignore_ascii_case("claude") { return self.faz(Claude, "", "claude"); }
+            let c = self.caminho(j);
+            if disco::acha(&c).is_some() { return self.abre_alvo(Alvo::Caminho(c)); }
+        }
+        if jeitos(resto).any(|j| programa::acha(separa(j).0).is_some()) { return self.comeca(resto); }
+        self.nao_achei("open", resto);
     }
-    if tam > texto.len() { diz!("  (parei em {MOSTRA_MAX} dos {tam} bytes)"); }
-}
 
-fn programas() {
-    for (nome, _) in programa::DE_DENTRO { diz!("  {nome}"); }
-    for a in disco::lista("programas").unwrap_or_default() { if !a.pasta { diz!("  {}  (do disco)", a.nome); } }
-}
+    fn nao_achei(&mut self, comando: &str, dito: &str) {
+        let dito = sem_aspas(jeitos(dito).last().unwrap_or(dito));
+        let aqui = disco::lista(&self.pasta).unwrap_or_default();
+        let do_disco = disco::lista("programas").unwrap_or_default();
+        let programas = programa::DE_DENTRO.iter().map(|p| p.0).chain(do_disco.iter().map(|a| a.nome.as_str()));
+        let arquivos = aqui.iter().map(|a| a.nome.as_str()).filter(|_| comando != "start");
+        avisa!("Nao achei \"{}\".", mostravel(dito));
+        match parecido(dito, programas.chain(arquivos)).map(entre_aspas) {
+            Some(p) => self.sugere(format!("{comando} {p}")),
+            None if comando == "start" => diz!("  Veja os programas com: programs"),
+            None => diz!("  Veja o que ha aqui com: list. Para procurar: find"),
+        }
+    }
 
-fn abertos() {
-    if tarefas::abertas().next().is_none() { diz!("  Nenhum programa aberto."); }
-    for (i, nome, quadros, faz) in tarefas::abertas() { diz!("  {i:>2}  {nome:<12} {:>7} KB  {faz}", quadros * 4); }
-}
+    /// Deixa a frase pronta na proxima linha: Enter aceita, e da para mudar antes
+    fn sugere(&mut self, frase: String) {
+        if frase.is_ascii() {
+            diz!("  Voce quis dizer isto? Enter confirma, Esc apaga.");
+            self.sugestao = frase;
+        }
+    }
 
-// O programa aberto que a pessoa escolheu. Se so houver um, nao precisa dizer o numero.
-fn escolhido(numero: &str) -> Option<usize> {
-    let mut todos = tarefas::abertas().map(|t| t.0);
-    let i = match (numero, todos.next(), todos.next()) {
-        ("", Some(i), None) => Some(i),
-        _ => numero.parse().ok().filter(|&i| tarefas::aberto(i)),
-    };
-    if i.is_none() { diz!("  Diga o numero de um programa aberto. Veja com: abertos"); }
-    i
-}
+    fn abre_alvo(&mut self, a: Alvo) {
+        let c = match a {
+            Alvo::Programa(p) => return self.comeca(&entre_aspas(&p)),
+            Alvo::Aberto(i) => {
+                if tarefas::aberto(i) { tarefas::leva_para_frente(i); } else { diz!("  Esse programa ja fechou."); }
+                return;
+            }
+            Alvo::Caminho(c) => c,
+        };
+        let Some(a) = disco::acha(&c) else { avisa!("Esse arquivo nao esta mais ai."); return };
+        if a.pasta { return if termina_kext(&c) { self.driver_de(&c) } else { self.entra(c) }; }
+        let Some((b, tam)) = disco::le(&c, ARQUIVO_MAX) else { avisa!("Nao consegui ler esse arquivo."); return };
+        match formatos::identifica(&a.nome, &b) {
+            Tipo::Pyxel => programa::roda(&mostravel(&a.nome), b, "", false),
+            Tipo::Texto => mostra_texto(&b, tam),
+            Tipo::Driver(d) => explica(&d),
+            Tipo::Outro(o) => { diz!("  Isso e {o}."); diz!("  O Pyxel ainda nao abre esse tipo."); }
+            Tipo::Desconhecido => diz!("  Esse arquivo nao e de texto ({tam} bytes), e nao sei o que e."),
+        }
+    }
 
-fn placas() {
-    for p in pci::placas() { diz!("  {:04x}:{:04x}  {}", p.marca, p.modelo, p.nome()); }
-    for (tipo, setores) in disco::tamanhos() { diz!("  disco {tipo} de {} MB", setores >> 11); }
-}
+    fn comeca(&mut self, resto: &str) {
+        let (resto, atras) = match resto.strip_suffix('&') { Some(r) => (r.trim(), true), None => (resto, false) };
+        if resto.is_empty() { diz!("  Diga qual, assim: start ola"); self.programas(); return; }
+        for j in jeitos(resto) {
+            let (nome, texto) = separa(j);
+            if nome.eq_ignore_ascii_case("claude") { return self.faz(Claude, texto, "claude"); }
+            let (nome, arquivo) = match self.numero(nome) {
+                Some(Alvo::Programa(p)) => { let b = programa::acha(&p); (p, b) }
+                Some(Alvo::Caminho(c)) => { let b = programa::le(&c); (String::from(c.rsplit('/').next().unwrap_or(&c)), b) }
+                Some(a) => return self.abre_alvo(a),
+                None => {
+                    let b = programa::acha(nome).or_else(|| programa::le(&self.caminho(nome)));
+                    (String::from(nome.rsplit(['/', '\\']).next().unwrap_or(nome)), b)
+                }
+            };
+            let Some(b) = arquivo else { continue };
+            return match formatos::identifica(&nome, &b) {
+                Tipo::Pyxel | Tipo::Desconhecido => programa::roda(&mostravel(&nome), b, texto, atras),
+                Tipo::Texto => { diz!("  Isso nao e um programa, e um texto. Para ler: open {}", mostravel(&nome)); }
+                Tipo::Driver(d) => explica(&d),
+                Tipo::Outro(o) => { diz!("  Isso nao e um programa do Pyxel: e {o}."); }
+            };
+        }
+        self.nao_achei("start", separa(jeitos(resto).last().unwrap_or(resto)).0);
+    }
 
-pub fn abre(mapa: &Mapa) -> ! {
-    let st = &Sistema::Kernel;
-    let mut conversa = Conversa::default();
-    crate::banner(st);
-    loop {
-        janela::cor(janela::VERDE);
-        escreve!("pyxel> ");
-        janela::cor(janela::NORMAL);
-        let linha = le_linha();
-        let linha = linha.trim();
-        let (comando, resto) = linha.split_once(' ').unwrap_or((linha, ""));
-        let resto = resto.trim();
-        match comando {
-            "ajuda" => ajuda(),
-            "tempo" => {
+    fn fecha(&mut self, resto: &str) {
+        let dito = jeitos(resto).last().unwrap_or(resto);
+        if ["all", "tudo", "todos"].iter().any(|t| t.eq_ignore_ascii_case(dito)) {
+            let todos: Vec<usize> = tarefas::abertas().map(|t| t.0).collect();
+            if todos.is_empty() { diz!("  Nenhum programa aberto."); }
+            for i in todos { tarefas::fecha(i, Fim::Parado); }
+        } else if let Some(i) = self.escolhido(resto) { tarefas::fecha(i, Fim::Parado); }
+    }
+
+    /// O programa aberto que a pessoa escolheu, pelo numero ou pelo nome. Se so houver um, nao precisa dizer.
+    fn escolhido(&mut self, dito: &str) -> Option<usize> {
+        let abertos: Vec<(usize, String)> = tarefas::abertas().map(|t| (t.0, String::from(t.1))).collect();
+        if abertos.is_empty() { diz!("  Nenhum programa aberto."); return None; }
+        let mut serve: Vec<usize> = Vec::new();
+        for j in jeitos(dito).map(sem_aspas) {
+            serve = abertos.iter().filter(|(i, n)| j.is_empty() || j.parse() == Ok(*i) || n.eq_ignore_ascii_case(j)).map(|a| a.0).collect();
+            if !serve.is_empty() { break; }
+        }
+        if let [um] = serve[..] { return Some(um); }
+        diz!("  {} Diga o numero de um destes:", if serve.is_empty() { "Nao ha um programa aberto com esse nome." } else { "Ha mais de um." });
+        self.abertos();
+        None
+    }
+
+    fn abertos(&mut self) {
+        self.lista.clear();
+        if tarefas::abertas().next().is_none() { diz!("  Nenhum programa aberto."); }
+        // Aqui o numero e o do proprio programa, que nao muda enquanto ele viver
+        for (i, nome, quadros, faz) in tarefas::abertas() {
+            self.lista.resize(i, Alvo::Aberto(0));
+            self.lista[i - 1] = Alvo::Aberto(i);
+            diz!("  {i:>3}  {nome:<12} {:>7} KB  {faz}", quadros * 4);
+        }
+    }
+
+    fn programas(&mut self) {
+        self.lista.clear();
+        for (nome, _) in programa::DE_DENTRO { self.mostra_item(Alvo::Programa(String::from(nome)), format_args!("{nome}")); }
+        for a in disco::lista("programas").unwrap_or_default().into_iter().filter(|a| !a.pasta) {
+            let nome = mostravel(&a.nome);
+            self.mostra_item(Alvo::Programa(a.nome), format_args!("{nome}  (do disco)"));
+        }
+        diz!("  Para comecar um: start e o nome, ou so o numero.");
+    }
+
+    fn lista_pasta(&mut self, pasta: &str) {
+        if self.mostra_pasta(pasta) { return; }
+        match disco::acha(pasta) {
+            Some(a) => diz!("  {:>10}  {}", a.tam, mostravel(&a.nome)),
+            None => { avisa!("Nao achei essa pasta em um disco que eu saiba ler."); diz!("  Veja os discos com: disks"); }
+        }
+    }
+
+    fn acha(&mut self, dito: &str) {
+        if dito.is_empty() { diz!("  Diga uma parte do nome, assim: find txt"); return; }
+        let procurado = sem_aspas(dito).to_lowercase();
+        self.lista.clear();
+        let mut faltam = vec![self.pasta.clone()];
+        let mut vistas = 0;
+        while let Some(p) = faltam.pop() {
+            vistas += 1;
+            // O limite e para um disco estragado, com uma pasta dentro dela mesma
+            if vistas > 2000 || self.lista.len() >= ACHADOS_MAX { diz!("  Parei por aqui: ha mais do que cabe."); break; }
+            if interrupcoes::letra_em(0) == Some(3) { diz!("  Parei."); break; }
+            for a in disco::lista(&p).unwrap_or_default() {
+                let c = if p.is_empty() { a.nome.clone() } else { format!("{p}/{}", a.nome) };
+                if a.nome.to_lowercase().contains(&procurado) && self.lista.len() < ACHADOS_MAX { self.mostra_item(Alvo::Caminho(c.clone()), format_args!("{}", mostravel(&c))); }
+                if a.pasta && c.split('/').count() < 16 { faltam.push(c); }
+            }
+        }
+        if self.lista.is_empty() { diz!("  Nada com esse nome."); } else { diz!("  Para abrir um, digite o numero dele."); }
+    }
+
+    // Um caminho dito pela pessoa, ou um numero da lista
+    fn arquivo_dito(&mut self, dito: &str) -> Option<String> {
+        let c = jeitos(dito).find_map(|j| match self.numero(j) {
+            Some(Alvo::Caminho(c)) => Some(c),
+            _ => Some(self.caminho(sem_aspas(j))).filter(|c| disco::acha(c).is_some()),
+        });
+        if c.is_none() { avisa!("Nao achei esse arquivo. Veja os nomes com: list"); }
+        c
+    }
+
+    fn detalhes(&mut self, dito: &str) {
+        if dito.is_empty() { diz!("  Diga qual, assim: info EFI/BOOT/BOOTX64.EFI"); return; }
+        let Some(c) = self.arquivo_dito(dito) else { return };
+        let Some(a) = disco::acha(&c) else { return };
+        diz!("  Nome:     {}", mostravel(&a.nome));
+        diz!("  Lugar:    /{}", mostravel(&c));
+        if a.pasta {
+            diz!("  E uma pasta, com {} itens dentro", disco::lista(&c).map_or(0, |l| l.len()));
+            if termina_kext(&c) { self.driver_de(&c); }
+            return;
+        }
+        diz!("  Tamanho:  {} bytes", a.tam);
+        let Some((b, _)) = disco::le(&c, ARQUIVO_MAX) else { avisa!("Nao consegui ler esse arquivo."); return };
+        match formatos::identifica(&a.nome, &b) {
+            Tipo::Pyxel => diz!("  E um programa do Pyxel. Para comecar: start"),
+            Tipo::Texto => diz!("  E um texto, com {} linhas", formatos::texto(&b).lines().count()),
+            Tipo::Driver(d) => explica(&d),
+            Tipo::Outro(o) => diz!("  E {o}"),
+            Tipo::Desconhecido => diz!("  Nao sei o que e"),
+        }
+    }
+
+    // O driver em um arquivo, ou em uma pasta .kext do Mac
+    fn driver_de(&mut self, c: &str) {
+        let Some(a) = disco::acha(c) else { return };
+        let onde = if a.pasta {
+            let Some(p) = ["Contents/Info.plist", "Info.plist"].iter().map(|p| format!("{c}/{p}")).find(|p| disco::acha(p).is_some()) else {
+                diz!("  Essa pasta nao e um driver do Mac: falta o Info.plist dela.");
+                return;
+            };
+            p
+        } else { String::from(c) };
+        match disco::le(&onde, ARQUIVO_MAX).map(|(b, _)| formatos::identifica(onde.rsplit('/').next().unwrap_or(""), &b)) {
+            Some(Tipo::Driver(d)) => explica(&d),
+            Some(_) => diz!("  Esse arquivo nao e um driver que eu reconheca."),
+            None => avisa!("Nao consegui ler esse arquivo."),
+        }
+    }
+
+    fn drivers(&mut self, dito: &str) {
+        if !dito.is_empty() { if let Some(c) = self.arquivo_dito(dito) { self.driver_de(&c); } return; }
+        diz!("  Drivers do proprio Pyxel, nas pecas deste computador:");
+        for p in pci::placas() { if let Some(d) = driver_do_pyxel(&p) { diz!("       {d}, para {:04x}:{:04x} {}", p.marca, p.modelo, p.nome()); } }
+        self.lista.clear();
+        for pasta in ["drivers", ""] {
+            for a in disco::lista(pasta).unwrap_or_default() {
+                let c = if pasta.is_empty() { a.nome.clone() } else { format!("{pasta}/{}", a.nome) };
+                let e = if a.pasta { termina_kext(&c) } else { [".ko", ".ko.xz", ".ko.zst", ".ko.gz", ".sys", ".inf", ".vxd", ".drv"].iter().any(|f| c.to_ascii_lowercase().ends_with(f)) };
+                if !e { continue; }
+                if self.lista.is_empty() { diz!("  Drivers de outros sistemas, no disco:"); }
+                self.mostra_item(Alvo::Caminho(c.clone()), format_args!("{}", mostravel(&c)));
+            }
+        }
+        if self.lista.is_empty() {
+            diz!("  Para eu reconhecer um driver do Linux (.ko), do Windows (.sys, .inf) ou do Mac (.kext),");
+            diz!("  ponha ele na pasta drivers do disco.");
+        } else { diz!("  Para saber sobre um, digite o numero dele."); }
+    }
+
+    fn discos(&mut self) {
+        self.lista.clear();
+        let discos = disco::mostra();
+        if discos.is_empty() { diz!("  Nenhum disco que eu saiba usar."); }
+        for d in discos {
+            if d.mb == 0 && d.partes.is_empty() { diz!("  Leitor de {}, sem disco dentro", d.tipo); continue; }
+            diz!("  Disco {} de {} MB", d.tipo, d.mb);
+            if d.partes.is_empty() { diz!("         vazio, ou em um formato que nao conheco"); }
+            for (n, nome) in d.partes {
+                match n {
+                    Some(n) => self.mostra_item(Alvo::Caminho(format!("{n}:")), format_args!("{nome}")),
+                    None => diz!("       {nome} (ainda nao sei ler)"),
+                }
+            }
+        }
+        if !self.lista.is_empty() { diz!("  Para abrir um, digite o numero dele."); }
+    }
+
+    fn ajuda(&self, dito: &str) {
+        if !dito.is_empty() {
+            let Some(c) = acha_comando(dito) else { avisa!("Nao conheco esse comando. Veja todos com: help"); return };
+            diz!("  {}", c.oque);
+            diz!("  Exemplo:  {}", c.exemplo);
+            diz!("  Tambem atende por: {}", c.nomes.join(", "));
+            return;
+        }
+        diz!("  Escreva o que voce quer, em portugues ou em ingles:");
+        for c in &COMANDOS[..NA_AJUDA] { diz!("  {:<11}{:<11}{:<3}{}", c.nomes[0], c.nomes[1], c.uso, c.oque); }
+        diz!("  Tab completa, as setas repetem e corrigem, Page Up mostra o que ja passou.");
+        diz!("  Em um programa: Ctrl+C fecha, Ctrl+Z deixa ele rodando atras.");
+    }
+
+    fn faz(&mut self, faz: Faz, resto: &str, linha: &str) {
+        let st = &Sistema::Kernel;
+        match faz {
+            Abre => self.abre(resto),
+            Comeca => self.comeca(resto),
+            Volta => self.volta(),
+            Fecha => self.fecha(resto),
+            Lista => {
+                let c = match self.numero(resto) { Some(Alvo::Caminho(c)) => c, _ => self.caminho(sem_aspas(resto)) };
+                self.lista_pasta(&c);
+            }
+            Programas => self.programas(),
+            Abertos => self.abertos(),
+            Frente => if let Some(i) = self.escolhido(resto) { tarefas::leva_para_frente(i); },
+            Acha => self.acha(resto),
+            Detalhes => self.detalhes(resto),
+            Discos => self.discos(),
+            Placas => placas(),
+            Drivers => self.drivers(resto),
+            Memoria => diz!("  {} MB livres", mb(memoria::livres())),
+            Tempo => {
                 let ms = interrupcoes::agora();
                 diz!("  {}h {:02}min {:02},{:02}s", ms / 3_600_000, ms / 60_000 % 60, ms / 1000 % 60, ms % 1000 / 10);
             }
-            "memoria" => diz!("  {} MB livres", mb(memoria::livres())),
-            "arquivos" => arquivos(resto),
-            "mostra" => mostra(resto),
-            "programas" => programas(),
-            "rodar" => {
-                let (resto, atras) = match resto.strip_suffix('&') { Some(r) => (r.trim(), true), None => (resto, false) };
-                match resto.split_once(' ').unwrap_or((resto, "")) {
-                    ("", _) => diz!("  Diga qual. Veja a lista com: programas"),
-                    (nome, texto) => programa::roda(nome, texto.trim(), atras),
-                }
-            }
-            "abertos" => abertos(),
-            "frente" => if let Some(i) = escolhido(resto) { tarefas::leva_para_frente(i); },
-            "parar" => if let Some(i) = escolhido(resto) { tarefas::fecha(i, Fim::Parado); },
-            "placas" => placas(),
-            "kernel" => diz!("  Voce ja esta no kernel."),
-            "prova" => match Prova::le(resto.as_bytes()) {
-                Some(p) if p != Prova::Nenhuma => p.roda(mapa),
-                _ => diz!("  Use: prova {}", provas::NOMES),
+            Data => match relogio::le() {
+                Some(h) => diz!("  {:02}/{:02}/{}, {:02}:{:02}:{:02}", h.dia, h.mes, h.ano, h.hora, h.minuto, h.segundo),
+                None => avisa!("O relogio do computador nao respondeu."),
             },
-            "sair" | "desligar" => {
+            Historia => for (i, l) in self.historia.iter().enumerate() { diz!("  {:>3}  {l}", i + 1); },
+            Ajuda => self.ajuda(resto),
+            Kernel => diz!("  Voce ja esta no kernel."),
+            Prova => match Prova::le(resto.as_bytes()) {
+                Some(p) if p != Prova::Nenhuma => p.roda(mapa()),
+                _ => diz!("  Use: test {}", provas::NOMES),
+            },
+            Desliga => {
                 diz!("\n  Tchau, Bruno! Pyxel OS desligando...");
                 energia::desliga();
                 diz!("  O computador nao aceitou. Desligue no botao.");
             }
-            "reiniciar" => {
+            Reinicia => {
                 diz!("  Reiniciando...");
                 energia::reinicia();
             }
-            // O que e igual com ou sem a UEFI: sobre, limpar, eco, claude, rede e a conversa do Pyxel
-            _ => { crate::comando(st, &mut conversa, linha.as_bytes()); }
+            Eco => diz!("  {resto}"),
+            // O que e igual com ou sem a UEFI
+            Limpa => { crate::comando(st, &mut self.conversa, b"limpar"); }
+            Sobre => { crate::comando(st, &mut self.conversa, b"sobre"); }
+            Rede => { crate::comando(st, &mut self.conversa, b"rede"); }
+            Claude => { crate::comando(st, &mut self.conversa, format!("claude {resto}").trim_end().as_bytes()); }
+            Pyxel => { crate::comando(st, &mut self.conversa, linha.to_ascii_lowercase().as_bytes()); }
         }
+    }
+
+    fn atende(&mut self, linha: &str) {
+        let mut frase = linha;
+        loop {
+            let (nome, resto) = separa(frase);
+            if let Some(c) = acha_comando(nome) { return self.faz(c.faz, resto, frase); }
+            if resto.is_empty() || !ANTES.iter().any(|a| a.eq_ignore_ascii_case(nome)) { break; }
+            frase = resto;
+        }
+        // Sem um comando: um numero da lista, um programa ou um arquivo
+        let (nome, resto) = separa(linha);
+        if let Some(a) = self.numero(linha) { return self.abre_alvo(a); }
+        if programa::acha(nome).is_some() { return self.comeca(linha); }
+        let c = self.caminho(sem_aspas(linha));
+        if !c.is_empty() && disco::acha(&c).is_some() { return self.abre_alvo(Alvo::Caminho(c)); }
+        avisa!("Nao conheco \"{}\".", mostravel(nome));
+        let programas = programa::DE_DENTRO.iter().map(|p| p.0);
+        match parecido(nome, COMANDOS[..NA_AJUDA].iter().flat_map(|c| c.nomes.iter().copied()).chain(programas)) {
+            Some(p) => self.sugere(format!("{p} {resto}")),
+            None => { diz!("  Veja o que da para fazer com: help"); diz!("  Ou pergunte ao Claude: claude e a pergunta"); }
+        }
+    }
+}
+
+static mut MAPA: *const Mapa = core::ptr::null();
+fn mapa() -> &'static Mapa { unsafe { &*MAPA } }
+
+fn termina_kext(c: &str) -> bool { c.to_ascii_lowercase().ends_with(".kext") }
+
+fn driver_do_pyxel(p: &pci::Placa) -> Option<&'static str> { rede::driver(p).or_else(|| disco::driver(p)) }
+
+fn placas() {
+    for p in pci::placas() {
+        let quem = match p.fabricante() { "" => String::new(), f => format!(", {f}") };
+        let driver = driver_do_pyxel(&p).map_or(String::new(), |d| format!("  [driver do Pyxel: {d}]"));
+        diz!("  {:04x}:{:04x}  {}{quem}{driver}", p.marca, p.modelo, p.nome());
+    }
+    for d in disco::mostra().iter().filter(|d| d.mb != 0) { diz!("  disco {} de {} MB", d.tipo, d.mb); }
+}
+
+fn mostra_texto(b: &[u8], tam: usize) {
+    let corte = b.len().min(MOSTRA_MAX);
+    for linha in formatos::texto(&b[..corte]).lines() { diz!("{}", mostravel(linha)); }
+    if tam > corte { diz!("  (parei em {corte} dos {tam} bytes)"); }
+}
+
+/// O que se sabe de um driver de outro sistema, e se ele serve para este computador
+fn explica(d: &Driver) {
+    janela::cor(janela::CIANO);
+    diz!("  Driver do {}: {}", d.sistema, d.nome);
+    janela::cor(janela::NORMAL);
+    if !d.descricao.is_empty() { diz!("  {}", d.descricao); }
+    for l in &d.detalhes { diz!("  {l}"); }
+    if d.usb > 0 { diz!("  Atende {} aparelhos USB", d.usb); }
+    if !d.atende.is_empty() {
+        diz!("  Atende {} modelos de placa", d.atende.len());
+        let mut achou = false;
+        for p in pci::placas().filter(|p| d.atende.iter().any(|a| a.serve(p))) {
+            achou = true;
+            diz!("  Uma delas esta neste computador: {:04x}:{:04x} {}", p.marca, p.modelo, p.nome());
+            match driver_do_pyxel(&p) {
+                Some(m) => diz!("  Nao precisa dele: o Pyxel ja usa essa placa com o proprio driver ({m})."),
+                None => diz!("  O Pyxel ainda nao tem um driver proprio para ela."),
+            }
+        }
+        if !achou { diz!("  Nenhuma delas esta neste computador."); }
+    }
+    diz!("  O Pyxel reconhece este driver, mas nao roda: ele so funciona dentro do sistema dele.");
+}
+
+pub fn abre(mapa: &Mapa) -> ! {
+    unsafe { MAPA = mapa; }
+    crate::banner(&Sistema::Kernel);
+    let mut t = Terminal { pasta: String::new(), antes: Vec::new(), lista: Vec::new(), historia: Vec::new(), sugestao: String::new(), conversa: Conversa::default() };
+    loop {
+        let linha = t.le_linha();
+        let linha = linha.trim();
+        if linha.is_empty() { continue; }
+        if t.historia.last().is_none_or(|u| u != linha) {
+            if t.historia.len() == 50 { t.historia.remove(0); }
+            t.historia.push(String::from(linha));
+        }
+        t.atende(linha);
     }
 }

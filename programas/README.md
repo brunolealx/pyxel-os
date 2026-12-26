@@ -34,4 +34,6 @@ Cada um tem a própria memória, os próprios registradores e as próprias conta
 | 6 | pede memória, em bytes | o endereço, zerada, ou -1 |
 | 7 | muda a cor do texto: 0 normal, 1 verde, 2 ciano, 3 amarelo | 0 |
 
+As teclas que não são letras chegam com estes números: setas 128 (cima), 129 (baixo), 130 (esquerda) e 131 (direita), Home 132, End 133, Delete 134, Page Up 135 e Page Down 136.
+
 O kernel aceita ELF de 64 bits estático e realocável (static PIE), que é o padrão desse alvo do Rust. Na entrada, `rdi` e `rsi` são o endereço e o tamanho do texto que veio depois do nome.

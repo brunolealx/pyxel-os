@@ -2,10 +2,10 @@
 """Testa o kernel no QEMU: abre uma maquina por caso, digita e le a serial. So usa discos temporarios.
 
 Compile antes: cargo build --release --target x86_64-unknown-uefi
-O caso do disco GPT precisa do gdisk, do dosfstools e do mtools.
+Os casos de disco precisam do gdisk, do fdisk, do dosfstools, do mtools, do e2fsprogs e do xorriso.
 Com FOTOS=pasta, guarda la as fotos das telas. Com -v, mostra tudo. Outras palavras escolhem os casos.
 """
-import hashlib, hmac, os, random, re, select, shutil, socket, subprocess, sys, tempfile, threading, time
+import hashlib, hmac, os, random, re, select, shutil, socket, struct, subprocess, sys, tempfile, threading, time
 from datetime import datetime, timezone
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -23,9 +23,9 @@ TECLADO = "e c o spc shift-o i shift-minus 7 shift-7 ro shift-ro slash less x ba
 # Um arquivo de varios blocos, com nome longo e acento, para seguir a corrente do FAT ate o fim
 LIVRO = "".join(f"linha {n} do livro\n" for n in range(3000)) + "fim do livr\N{LATIN SMALL LETTER O WITH TILDE}\n"
 RESPOSTA = "Oi, Bruno! " + "Uma resposta comprida, para quebrar linhas. " * 9 + "\nPronto."
-LER = [("arquivos", r"pasta  EFI\r+\n(.*\n)* +\d+  Um livro comprido.txt"), ("arquivos efi/boot", r"\d{5}  BOOTX64.EFI"), ("arquivos nada", "Nao achei essa pasta"),
-       ("mostra curto.txt", r"\nso isto\r"), ("mostra um livro comprido.txt", r"linha 2999 do livro\r\nfim do livr\?\r"), ("mostra efi", "Nao achei esse arquivo"),
-       ("mostra efi\\boot\\bootx64.efi", "nao e de texto")]
+LER = [("arquivos", r"pasta  EFI\r+\n(.*\n)*.* \d+  Um livro comprido.txt"), ("arquivos efi/boot", r"\d{5}  BOOTX64.EFI"), ("arquivos nada", "Nao achei essa pasta"),
+       ("mostra curto.txt", r"\nso isto\r"), ("mostra um livro comprido.txt", r"linha 2999 do livro\r\nfim do livr\?\r"), ("mostra nada", "Nao achei .nada"), ("mostra efi", r"pasta  BOOT\r(.*\n)*pyxel /efi> "), ("voltar", r"pasta  EFI\r(.*\n)*pyxel> "),
+       ("mostra efi\\boot\\bootx64.efi", "da UEFI")]
 
 # O programa `testa` erra de proposito: o que ele tenta, e o que o kernel diz
 ERROS = {"kernel": "falha de pagina: mexeu em 0x100000,", "nulo": "falha de pagina: mexeu em 0x0,", "longe": r"(protecao geral|mexeu em 0x8000000000000000)",  # sem KVM, o QEMU da a segunda
@@ -34,6 +34,17 @@ ERROS = {"kernel": "falha de pagina: mexeu em 0x100000,", "nulo": "falha de pagi
          "falsa": "protecao geral", "divide": "divisao por zero", "pilha": "a pilha dele estourou"}
 RODA = lambda qual, resposta: (f"rodar testa {qual}", resposta + r"(.*\n)*pyxel> ")
 LIXOS = 24
+RUINS = 12
+ESTRAGADOS = 12
+ANTIGOS = [("discos", r"Disco CD (IDE|SATA)(.*\n)*.*  CD\r"), ("discos", r"Disco IDE de 8 MB\r\n +\d  FAT12\r\n +ext, do Linux \(ainda nao sei ler\)"), ("open so no cd.txt", r"\ndo cd\r"), ("open Uma Pasta Comprida/Dentro Dela.txt", r"linha 2999 do livro\r"),
+           ("open velho/antigo.txt", r"linha 2999 do livro\r"), ("open 2:", r"pyxel /2:> "), ("list", "pasta|antigo|cd"), ("back", "pyxel> ")]
+
+# Placas de rede diferentes da comum, pelo nome do caso
+PLACAS = {"sem placa conhecida": "tulip", "Intel de 2008": "e1000e", "Intel": "e1000", "Realtek": "rtl8139", "NE2000": "ne2k_pci", "AMD": "pcnet"}
+
+# Os controladores USB, novos e antigos. O ultimo divide as portas entre um rapido e um antigo.
+USB = {"novo": ["qemu-xhci,id=usb", "usb-kbd,bus=usb.0"], "da NEC": ["nec-usb-xhci,id=usb", "usb-kbd,bus=usb.0,usb_version=1"], "de 1996": ["piix3-usb-uhci,id=usb", "usb-kbd,bus=usb.0"],
+       "de 2008": ["ich9-usb-ehci1,id=usb,multifunction=on,addr=0x9.0x7", "ich9-usb-uhci1,masterbus=usb.0,firstport=0,multifunction=on,addr=0x9.0x0", "usb-kbd,bus=usb.0,usb_version=1"]}
 
 # nome: (video, [(comando ou lista de teclas, resposta[, (minimo, maximo) de segundos])], tudo que precisa aparecer)
 CASOS = {
@@ -49,15 +60,15 @@ CASOS = {
     "memoria acima de 4 GB": ("std", [("kernel memoria", "memoria certa|Pyxel parado")], SAIU + ["memoria certa", r" [45]\d{3} MB livres"]),
     "panico": ("none", [("kernel panico", "Pyxel parado")], SAIU + [r"\[panico\].*src/kernel/provas.rs", "panico de teste"]),
     "terminal": ("none", [("kernel", "pyxel> "), ("eco abd\x7fc", r"\n  abc\r"), ("memoria", r"\d+ MB livres"), ("tempo", r"0h 00min \d\d,\d\ds"),
-                          ("nada", "nao reconhecido"), ("prova memoria", "memoria certa|Pyxel parado"), ("prova memoria", "memoria certa|Pyxel parado"), ("eco fim", r"\n  fim")], SAIU),
+                          ("nada", "Nao conheco .nada."), ("prova memoria", "memoria certa|Pyxel parado"), ("prova memoria", "memoria certa|Pyxel parado"), ("eco fim", r"\n  fim")], SAIU),
     "teclado": ("none", [("kernel", "pyxel> "), (TECLADO, r"\n  Oi_7&/\?;\\5Ab\r")], SAIU),
     "teclado com tela": ("std", [("kernel", "pyxel> "), (TECLADO, r"\n  Oi_7&/\?;\\5Ab\r")], SAIU),
     "tempo": ("none", [("kernel", "pyxel> "), ("prova tempo", "passaram 3 segundos", (2.8, 4)), ("tempo", r"0h 00min 0[3-9],")], SAIU),
     "reiniciar": ("none", [("kernel", "pyxel> "), ("reiniciar", "Reiniciando")], SAIU),
     "janela": ("std", [("kernel", "pyxel> "), ("eco Oi {}[]|~ 0123", "Oi {}")], SAIU + ["janela aberta"]),
-    "janela rolando": ("std", [("kernel", "pyxel> ")] + [("ajuda", r"reiniciar .*\n")] * 6 + [("eco " + "comprida " * 20, "  comprida"), ("eco ab\x7fc", r"\n  ac")], SAIU),
+    "janela rolando": ("std", [("kernel", "pyxel> ")] + [("ajuda", r"Ctrl\+Z deixa .*\n")] * 6 + [("eco " + "comprida " * 20, "  comprida"), ("eco ab\x7fc", r"\n  ac")], SAIU),
     "janela limpa": ("std", [("kernel", "pyxel> "), ("limpar", "pyxel> "), ("eco nova", r"\n  nova")], SAIU),
-    "janela full hd": ("1920x1080", [("kernel", "pyxel> "), ("ajuda", "reiniciar .*\n"), ("prova memoria", "memoria certa|Pyxel parado")], SAIU + ["1920x1080", "memoria certa"]),
+    "janela full hd": ("1920x1080", [("kernel", "pyxel> "), ("ajuda", r"Ctrl\+Z deixa .*\n"), ("prova memoria", "memoria certa|Pyxel parado")], SAIU + ["1920x1080", "memoria certa"]),
     "erro na janela": ("std", [("kernel pagina", "Pyxel parado")], SAIU + ["vetor 14"]),
     "panico na janela": ("std", [("kernel panico", "Pyxel parado")], SAIU + ["panico de teste"]),
     "abre em 5 segundos": ("std", [(None, "pyxel> ")], SAIU),
@@ -68,11 +79,39 @@ CASOS = {
     "sem ponte": ("none", [("kernel", "pyxel> "), ("claude oi", "A ponte com o Claude nao esta aberta")], SAIU),
     "arquivos em IDE": ("none", [("kernel", "pyxel> ")] + LER, SAIU),
     "arquivos em GPT, FAT32 e IDE": ("none", [("kernel", "pyxel> ")] + LER, SAIU),
+    "arquivos em SATA": ("none", [("kernel", "pyxel> ")] + LER + [("discos", r"Disco SATA de \d+ MB")], SAIU),
+    "arquivos em GPT, FAT32 e NVMe": ("none", [("kernel", "pyxel> ")] + LER + [("discos", r"Disco NVMe de 80 MB\r\n +1  FAT32")], SAIU),
+    "CD e particao antiga em IDE": ("none", [("kernel", "pyxel> ")] + ANTIGOS, SAIU),
+    "CD e particao antiga em SATA": ("none", [("kernel", "pyxel> ")] + ANTIGOS, SAIU),
+    **{f"teclado USB {k}": ("std", [(None, "pyxel> "), (TECLADO, r"\n  Oi_7&/\?;\\5Ab\r"), (["e", "c", "o", "spc", "a", "c", "left", "b", "end", "d", "ret"], r"\n  abcd\r"), (["up", "ret"], r"\n  abcd\r"),
+                               ("start conta 90", r"\n  1\r"), (["ctrl-c"], r"conta parado"), ("SEGURA", r"x{8}")], SAIU + [r"\[usb\] um teclado"]) for k in USB},
+    "terminal simples": ("std", [(None, "pyxel> "),
+        ("open programas", r"testa\r(.*\n)*pyxel /programas> "), ("1", "nao e um programa|Diga|tudo|Uso|pyxel /programas> "), ("back", r"pasta  programas(.*\n)*pyxel> "), ("back", "Voce ja esta no comeco"),
+        ('start "ola" Fulano', "Ola, Fulano!"), ("START ola", "Ola, Bruno!"), ("quero abrir o programa ola", "Ola, Bruno!"), ("ola", "Ola, Bruno!"), ("por favor mostra o arquivo curto.txt", "so isto"),
+        ("programs", r"\n +1  ola\r"), ("1", "Ola, Bruno!"), ("strat ola", r"Voce quis dizer isto(.*\n)*pyxel> start ola$"), ("", ""), ("\r", "Ola, Bruno!"), ("start olla", r"pyxel> start ola$"), ("\x1b", ""), ("eco limpo", r"\n  limpo\r"),
+        ("start conta 90 &", "com o numero 1"), ("start conta 90 &", "com o numero 2"), ("start adivinha", "numero> "), (["ctrl-z"], "foi para tras, com o numero 3"),
+        ("close conta", "Ha mais de um"), ("close 2", r"\[2 conta parado\]"), ("close conta", r"\[1 conta parado\]"), ("running", r"\n +3  adivinha"), ("3", "numero> "), ("\x03", r"adivinha parado"), ("close", "Nenhum programa aberto"),
+        ("start conta 90 &", "com o numero 1"), ("close all", r"\[1 conta parado\]"),
+        ("find CURTO", r"1  curto.txt"), ("1", "so isto"), ("info curto.txt", "Tamanho:  8 bytes"), ("start curto.txt", "nao e um programa"), ("help open", "Tambem atende por: open, abrir"),
+        ("date", r"\d\d/\d\d/20\d\d, "), ("history", r"  open programas"), ("oi", "Oi, Bruno"), ("hardware", "Red Hat, do QEMU"), ("open claude", "voce> "), ("sair", "pyxel> "), ("eco fim", r"\n  fim")], SAIU),
+    "teclas do terminal": ("std", [(None, "pyxel> "), (["e", "c", "o", "spc", "a", "c", "left", "b", "end", "d", "home", "delete", "e", "ret"], r"\n  abcd\r"), (["up", "backspace", "x", "ret"], r"\n  abcx\r"),
+        (["up", "up", "down", "ret"], r"\n  abcx\r"), ("eco dois\x1b[D\x1b[D\x1b[3~", r"\n  dos\r"), (["s", "t", "a", "r", "tab", "a", "d", "i", "tab", "ret"], "numero> "), ("\x03", "adivinha parado"),
+        (["o", "p", "e", "n", "spc", "c", "u", "tab", "ret"], "so isto"), (["r", "e", "tab"], r"rede.*restart(.*\n)*pyxel> re$"), (["esc"], ""), ("ajuda", r"Ctrl\+Z deixa .*\n"), ("ajuda", r"Ctrl\+Z deixa .*\n"), (["pgup", "pgup", "pgdn"], ""), ("eco fim", r"\n  fim")], SAIU),
+    "drivers de outros sistemas": ("none", [("kernel", "pyxel> "), ("drivers", r"virtio, para 1af4:1000(.*\n)*  Drivers de outros sistemas(.*\n)*.*drivers/rede.ko"),
+        ("drivers drivers/rede.ko", r"Driver do Linux: rede_boa\r\n  Placa de rede de teste(.*\n)*.*Linux 6.17.0(.*\n)*.*1 aparelhos USB(.*\n)*.*2 modelos(.*\n)*.*1af4:1000 rede\r\n  Nao precisa dele"),
+        ("open drivers/classe.ko", r"3 modelos(.*\n)*.*1af4:1000 rede"),
+        ("open drivers/disco.sys", r"Driver do Windows: disco\r\n  Driver de disco de teste(.*\n)*.*64 bits"), ("info drivers/rede.inf", r"Driver do Windows: rede.inf(.*\n)*.*Feito por: Fabrica de Teste(.*\n)*.*Atende 2 modelos(.*\n)*.*Uma delas"),
+        ("open drivers/velho.vxd", "Windows 95 e 98: velho"), ("open drivers/Placa.kext", r"Driver do Mac: com.teste.placa(.*\n)*.*Atende 2 modelos(.*\n)*.*Nenhuma delas"), ("info drivers/binario", "Driver do Mac"),
+        ("open drivers/x.ko.zst", "Esta comprimido"), ("open drivers/programa.exe", "um programa do Windows"), ("start drivers/programa.exe", "nao e um programa do Pyxel"), ("open drivers/foto.png", "imagem PNG")]
+        + [(f"info drivers/ruim{n}.{f}", r"Tamanho(.*\n)+pyxel> ") for n in range(RUINS) for f in ("ko", "sys", "inf", "bin")] + [("prova memoria", "memoria certa|Pyxel parado")], SAIU + ["memoria certa"]),
+    "discos estragados": ("none", [("kernel", "pyxel> "), ("disks", r"(.*\n)+pyxel> $")] + [(f"{c} {n}:", r"\n(.*\n)*pyxel> $") for n in range(2, ESTRAGADOS + 2) for c in ("list", "find a")]
+                          + [(f"info {n}:/velho/antigo.txt", r"\n(.*\n)*pyxel> $") for n in range(2, ESTRAGADOS + 2)] + [("list 1:", "pasta  EFI"), ("prova memoria", "memoria certa|Pyxel parado")], SAIU + ["memoria certa"]),
+    "teclas ao acaso": ("std", [(None, "pyxel> "), ("ACASO", ""), ("\x1b", ""), ("close all", r"parado|Nenhum"), ("open /", r"pyxel> $"), ("prova memoria", "memoria certa|Pyxel parado"), ("eco fim", r"\n  fim\r")], SAIU + ["memoria certa"]),
     "segurar u fica na UEFI": ("std", [(None, "")], []),
     "arquivos": ("none", [("kernel", "pyxel> ")] + LER, SAIU),
     "arquivos em GPT e FAT32": ("none", [("kernel", "pyxel> ")] + LER, SAIU),
     "programas": ("std", [(None, "pyxel> "), ("programas", r"testa  \(do disco\)"), ("rodar ola", "Ola, Bruno!(.*\\n)*pyxel> "), ("rodar ola Fulano de Tal", "Ola, Fulano de Tal!"),
-                          ("rodar", "Diga qual"), ("rodar nada", "Nao achei esse programa"), ("rodar adivinha", "numero> "), ("abc", "nao e um numero(.*\\n)*.*numero> "), ("0", "E maior que 0"),
+                          ("rodar", "Diga qual"), ("rodar nada", "Nao achei .nada"), ("rodar adivinha", "numero> "), ("abc", "nao e um numero(.*\\n)*.*numero> "), ("0", "E maior que 0"),
                           ("101", "E menor que 101"), ("\x03", r"adivinha parado\](.*\n)*pyxel> "), ("eco fim", r"\n  fim")], SAIU),
     "programa certo": ("none", [("kernel", "pyxel> ")] + [RODA("certo", "acentua\u00c3\u00a7\u00c3\u00a3o\\[2J\r+\n  tudo certo")] * 3 + [("prova memoria", "memoria certa|Pyxel parado")], SAIU + ["memoria certa", "tudo certo"]),
     "programa errado": ("none", [("kernel", "pyxel> ")] + [RODA(q, e) for q, e in ERROS.items()] + [RODA("panico", "de proposito(.*\\n)*.*codigo 101"), RODA("codigo7", "codigo 7"), RODA("certo", "tudo certo")], SAIU),
@@ -80,10 +119,10 @@ CASOS = {
                                        ("rodar testa chama", "chamando"), ("\x03", r"testa parado\]"), ("rodar testa letra", "esperando"), ("k", "veio k"), ("\x03", r"testa parado\]"), ("rodar testa laco", "rodando"), (["ctrl-c"], r"testa parado\]"), ("eco fim", r"\n  fim")], SAIU),
     # A letra chega no meio do que os programas escrevem, e a foto confere que a linha digitada continuou inteira
     "varios programas": ("std", [(None, "pyxel> "), ("abertos", "Nenhum programa"), ("rodar conta 4 &", r"conta rodando atras, com o numero 1\]"), ("rodar conta 60 &", "com o numero 2"),
-                                 (["e", "c", "o", "spc", "a", "b"], r"\[1 conta\] 4"), (["backspace", "c", "ret"], r"\n  ac\r"), ("abertos", r"\n   2  conta +\d+ KB  dormindo"),
+                                 (["e", "c", "o", "spc", "a", "b"], r"\[1 conta\] 4"), (["backspace", "c", "ret"], r"\n  ac\r"), ("abertos", r"\n +2  conta +\d+ KB  dormindo"),
                                  ("rodar ola", r"Ola, Bruno!(.*\n)*pyxel> "), ("rodar adivinha", r"numero> (.*\n)*.*\[2 conta\] \d+\r\n  numero> "), ("0", "E maior que 0"),
                                  (["ctrl-z"], "adivinha foi para tras, com o numero 1"), ("eco livre", r"\n  livre"), ("frente 1", r"\n  numero> $"), ("101", "E menor que 101"), ("\x03", r"adivinha parado\]"),
-                                 ("parar", r"\[2 conta parado\]"), ("abertos", "Nenhum programa"), ("parar 2", "Diga o numero"), ("frente", "Diga o numero"), ("eco fim", r"\n  fim")], SAIU + [r"\[1 conta terminou\]"]),
+                                 ("parar", r"\[2 conta parado\]"), ("abertos", "Nenhum programa"), ("parar 2", "Nenhum programa"), ("frente", "Nenhum programa"), ("eco fim", r"\n  fim")], SAIU + [r"\[1 conta terminou\]"]),
     "programas que disputam": ("none", [("kernel", "pyxel> ")] + [("rodar testa laco &", "rodando atras")] * 2 + [(f"rodar testa mistura {n} &", "rodando atras") for n in (1, 2, 3)]
                                + [("eco livre", r"\n  livre", (0, 1)), ("", r"(mistura \d certa[\s\S]*){3}"), ("rodar testa certo", "tudo certo"), ("rodar testa chama &", "chamando"),
                                   ("eco livre", r"\n  livre", (0, 1)), ("abertos", r"1  testa .*rodando\r\n(.*\n)*.* 3  testa")]
@@ -97,7 +136,9 @@ CASOS = {
                            + [RODA("certo", "tudo certo"), ("prova memoria", "memoria certa|Pyxel parado")], SAIU + ["memoria certa"]),
     "placas": ("none", [("kernel", "pyxel> "), ("placas", r"disco virtio de \d+ MB")], SAIU + ["1af4:1000  rede", "1af4:1001  disco"]),
     "desligar": ("std", [(None, "pyxel> "), ("sair", "desligando")], SAIU),
-    "sem placa virtio": ("std", [(None, "")], []),
+    "sem placa conhecida": ("std", [(None, "")], []),
+    **{f"rede em {k}": ("std", [(None, "pyxel> "), ("rede", "Estamos na rede"), ("claude oi", r"Pronto\.\r"), ("claude", "voce> "), ("tudo bem?", r"Pronto\.\r"), ("sair", "pyxel> "), ("rede", "Estamos na rede")], SAIU)
+       for k in ("Intel", "Intel de 2008", "Realtek", "NE2000", "AMD")},
     "comandos antigos": ("none", [("sobre", "Nasceu em"), ("eco abc", "  abc"), ("kernel xyz", "pilha ou panico"), ("sair", "desligando")], []),
 }
 
@@ -210,14 +251,77 @@ def ponte(pasta, problemas):
 
 def disco_gpt(pasta, imagem):
     """Um disco como o de um pendrive de verdade: GPT, com uma particao FAT32."""
-    def faz(*args):
-        subprocess.run(args, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     with open(imagem, "wb") as f:
         f.truncate(80 << 20)
     faz("sgdisk", "-n", "1:2048:+70M", "-t", "1:ef00", imagem)
     faz("mkfs.vfat", "-F", "32", "-n", "PYXEL", "--offset", "2048", imagem, str(70 << 10))
     faz("mcopy", "-s", "-i", f"{imagem}@@1M", *map(str, Path(pasta).iterdir()), "::/")
     return f"format=raw,file={imagem}"
+
+
+def faz(*args):
+    subprocess.run(args, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def discos_antigos(t):
+    """Um CD com nomes compridos, e um disco com particoes dentro de uma estendida: uma FAT12 e uma do Linux."""
+    cd, velho = Path(t, "cd"), Path(t, "velho")
+    (cd / "Uma Pasta Comprida").mkdir(parents=True)
+    velho.mkdir()
+    (cd / "so no cd.txt").write_text("do cd\n")
+    (cd / "Uma Pasta Comprida/Dentro Dela.txt").write_text(LIVRO, "latin-1")
+    # Pastas com muitos arquivos passam de um bloco
+    for n in range(150):
+        (cd / f"arquivo numero {n}.txt").write_text(str(n))
+    (velho / "antigo.txt").write_text(LIVRO, "latin-1")
+    faz("xorriso", "-as", "mkisofs", "-J", "-o", f"{t}/cd.iso", str(cd))
+    imagem = f"{t}/velho.img"
+    with open(imagem, "wb") as f:
+        f.truncate(8 << 20)
+    subprocess.run(["sfdisk", imagem], input=b"label: dos\nstart=2048, type=5\nstart=4096, size=4096, type=1\nstart=10240, size=4096, type=83\n", check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    faz("mkfs.vfat", "-F", "12", "-s", "1", "--offset", "4096", imagem, "2048")
+    faz("mcopy", "-s", "-i", f"{imagem}@@2M", str(velho), "::/")
+    faz("mkfs.ext4", "-q", "-E", f"offset={10240 * 512}", imagem, "2048k")
+
+
+def drivers_falsos(pasta):
+    """Arquivos com a forma dos drivers de cada sistema, e copias estragadas deles."""
+    pasta.mkdir()
+
+    def ko(linhas):
+        info, nomes = b"\0".join(l.encode() for l in linhas) + b"\0", b"\0.modinfo\0.shstrtab\0"
+        corpo = b"\x7fELF\x02\x01\x01".ljust(16, b"\0") + struct.pack("<HHIQQQIHHHHHH", 1, 62, 1, 0, 0, 64 + len(info) + len(nomes), 0, 64, 0, 0, 64, 3, 2) + info + nomes
+        secao = lambda nome, onde, tam: struct.pack("<IIQQQQIIQQ", nome, 1, 0, 0, onde, tam, 0, 0, 1, 0)
+        return corpo + bytes(64) + secao(1, 64, len(info)) + secao(10, 64 + len(info), len(nomes))
+
+    def pe(para, extra=b""):
+        return b"MZ".ljust(60, b"\0") + struct.pack("<I", 64) + b"PE\0\0" + struct.pack("<HHIIIHH", 0x8664, 0, 0, 0, 0, 240, 2) + bytes(68) + struct.pack("<H", para) + bytes(170) + extra
+    u16 = lambda s: s.encode("utf-16-le")
+    certos = {
+        "rede.ko": ko(["name=rede_boa", "description=Placa de rede de teste", "license=GPL", "vermagic=6.17.0 SMP", "alias=pci:v00001AF4d00001000sv*sd*bc*sc*i*", "alias=pci:v00008086d0000100Esv*sd*bc*sc*i*", "alias=usb:v0BDAp8152d*dc*dsc*dp*ic*isc*ip*in*"]),
+        "classe.ko": ko(["alias=pci:v*d*sv*sd*bc02sc00i*", "alias=pci:v*d*sv*sd*bc01sc08i02*", "alias=pci:v0000FFFFd*sv*sd*bc*sc*i*"]),
+        "disco.sys": pe(1, u16("FileDescription") + bytes(4) + u16("Driver de disco de teste\0")),
+        "programa.exe": pe(3),
+        "rede.inf": b"\xff\xfe" + u16('[Version]\r\nClass=Net\r\nProvider=%F%\r\nDriverVer=01/02/2003,1.0\r\n[M]\r\n%N%=I, PCI\\VEN_1AF4&DEV_1000&SUBSYS_1\r\n%N%=I, pci\\ven_8086&dev_100e\r\n%N%=I, PCI\\VEN_1AF4&DEV_1000\r\n[Strings]\r\nF="Fabrica de Teste"\r\n'),
+        "velho.vxd": b"MZ".ljust(60, b"\0") + struct.pack("<I", 64) + b"LE" + bytes(200),
+        "x.ko.zst": b"\x28\xb5\x2f\xfd" + bytes(50),
+        "foto.png": b"\x89PNG\r\n\x1a\n" + bytes(50),
+        # Um pacote com dois processadores, e a extensao dentro
+        "binario": struct.pack(">II", 0xCAFEBABE, 2) + struct.pack(">5I", 7, 3, 64, 64, 0) * 2 + bytes(16) + struct.pack("<IIII", 0xFEEDFACF, 7, 3, 11) + bytes(48),
+    }
+    for nome, dados in certos.items():
+        (pasta / nome).write_bytes(dados)
+    kext = pasta / "Placa.kext/Contents"
+    kext.mkdir(parents=True)
+    kext.joinpath("Info.plist").write_text("<plist><dict><key>CFBundleIdentifier</key><string>com.teste.placa</string><key>CFBundlePackageType</key><string>KEXT</string>"
+                                           "<key>IOKitPersonalities</key><dict><key>IOPCIMatch</key><string>0x100e8086 0x43a014e4&amp;0xffffffff</string></dict></dict></plist>")
+    sorte = random.Random(2)
+    for n in range(RUINS):
+        for fim, bom in (("ko", certos["rede.ko"]), ("sys", certos["disco.sys"]), ("inf", certos["rede.inf"]), ("bin", certos["binario"])):
+            ruim = bytearray(bom[:sorte.randrange(5, len(bom))] if n % 3 == 0 else bom)
+            for _ in range(6):
+                ruim[sorte.randrange(4, len(ruim))] = sorte.choice([0, 1, 0x7F, 0x80, 0xFF, sorte.randrange(256)])
+            (pasta / f"ruim{n}.{fim}").write_bytes(ruim)
 
 
 DESLIGA = {"reiniciar", "desligar"}
@@ -232,7 +336,7 @@ def roda(nome):
         boot.mkdir(parents=True)
         shutil.copy(EFI, boot / "BOOTX64.EFI")
         faltou = []
-        if "programa" in nome:
+        if "programa" in nome or "terminal" in nome:
             pasta = Path(t, "disco/programas")
             pasta.mkdir()
             shutil.copy(TESTA, pasta / "testa")
@@ -247,7 +351,33 @@ def roda(nome):
         if "arquivos" in nome:
             Path(t, "disco/Um livro comprido.txt").write_text(LIVRO, "latin-1")
             Path(t, "disco/curto.txt").write_text("so isto\n")
-        if nome == "claude":
+        if "drivers" in nome:
+            drivers_falsos(Path(t, "disco/drivers"))
+        extras = []
+        if "antiga" in nome:
+            discos_antigos(t)
+            leitor = ["ich9-ahci,id=sata", "-device", "ide-cd,bus=sata.1,drive=cd"] if "SATA" in nome else ["ide-cd,bus=ide.1,drive=cd"]
+            extras = ["-drive", f"if=none,id=cd,media=cdrom,format=raw,file={t}/cd.iso", "-device", *leitor,
+                      "-drive", f"if=none,id=velho,format=raw,file={t}/velho.img", "-device", "ide-hd,bus=ide.0,drive=velho"]
+        if "estragados" in nome:
+            discos_antigos(t)
+            sorte = random.Random(3)
+            velho = Path(t, "velho.img").read_bytes()[4096 * 512:8192 * 512]
+            for n in range(ESTRAGADOS):
+                ruim = bytearray(Path(t, "cd.iso").read_bytes() if n % 3 == 0 else velho)
+                # Nos lugares em que o kernel mais confia: a descricao, a tabela e as pastas
+                lugares = [(0x8000, 0x8100), (0x8800, 0x8900), (0xC000, 0x14000)] if n % 3 == 0 else [(11, 62), (512, 2048), (0x1800, 0x3800)]
+                for a, b in lugares:
+                    for _ in range(1 + n * 4):
+                        ruim[sorte.randrange(a, b)] = sorte.choice([0, 1, 0x7F, 0x80, 0xFF, sorte.randrange(256)])
+                Path(t, f"ruim{n}.img").write_bytes(ruim)
+                extras += ["-drive", f"if=none,id=ruim{n},format=raw,file={t}/ruim{n}.img", "-device", f"virtio-blk-pci,drive=ruim{n}"]
+        if "USB" in nome:
+            extras = [a for d in USB[nome.split("USB ")[1]] for a in ("-device", d)]
+        # Como o disco principal esta ligado
+        tipo = "virtio" if "antiga" in nome else next((k for k in ("IDE", "SATA", "NVMe") if k in nome), "virtio")
+        ligado = {"IDE": ["ide-hd,drive=disco"], "SATA": ["ich9-ahci,id=sata", "-device", "ide-hd,bus=sata.0,drive=disco"], "NVMe": ["nvme,serial=1,drive=disco"], "virtio": ["virtio-blk-pci,drive=disco"]}[tipo]
+        if nome == "claude" or "rede em" in nome:
             ponte(boot, faltou)
         disco = disco_gpt(f"{t}/disco", f"{t}/disco.img") if "GPT" in nome else f"format=raw,file=fat:rw:{t}/disco"
         shutil.copy(OVMF / "OVMF_VARS_4M.fd", f"{t}/vars.fd")
@@ -257,8 +387,8 @@ def roda(nome):
              "-serial", "stdio", "-monitor", f"unix:{t}/monitor,server,nowait", "-no-reboot",
              "-drive", f"if=pflash,format=raw,readonly=on,file={OVMF}/OVMF_CODE_4M.fd",
              "-drive", f"if=pflash,format=raw,file={t}/vars.fd",
-             "-drive", "if=none,id=disco," + disco, "-device", ("ide-hd" if "IDE" in nome else "virtio-blk-pci") + ",drive=disco", *([] if "IDE" in nome else ["-cpu", "max"]),
-             "-netdev", "user,id=rede", "-device", ("e1000" if nome == "sem placa virtio" else "virtio-net-pci") + ",netdev=rede"],
+             "-drive", "if=none,id=disco," + disco, "-device", *ligado, *extras, *([] if tipo == "IDE" else ["-cpu", "max"]),
+             "-netdev", "user,id=rede", "-device", next((v for k, v in PLACAS.items() if k in nome), "virtio-net-pci") + ",netdev=rede"],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         saida = b""
 
@@ -302,6 +432,23 @@ def roda(nome):
                             for tecla in comando:
                                 m.sendall(f"sendkey {tecla} 40\n".encode())
                                 time.sleep(0.12)
+                    elif comando == "ACASO":
+                        sorte = random.Random(4)
+                        pedacos = [b"open ", b"start ", b"back", b"close ", b"list ", b"find ", b"info ", b"ola", b"adivinha", b"conta 3 &", b"EFI", b"\t", b"\t", b"\r", b"\r", b"\r", b"\x1b[A", b"\x1b[B", b"\x1b[C", b"\x1b[D",
+                                   b"\x1b[H", b"\x1b[F", b"\x1b[3~", b"\x1b[5~", b"\x1b[6~", b"\x7f", b"\x1b", b"\x03", b"\x1a", b'"', b"..", b"/", b"1", b"2", b"9999999999999999999999", b"&", b" ", b"help ", b"history", b"drivers", b"running", b"a" * 90, bytes([200]), b"\0"]
+                        for _ in range(500):
+                            q.stdin.write(sorte.choice(pedacos))
+                            q.stdin.flush()
+                            espera(r"(?!)", 0, 0.05)
+                        q.stdin.write(b"\x03")
+                        q.stdin.flush()
+                        espera(r"(?!)", 0, 1)
+                    elif comando == "SEGURA":
+                        # O kernel repete sozinho uma tecla segura no USB
+                        with socket.socket(socket.AF_UNIX) as m:
+                            m.connect(f"{t}/monitor")
+                            m.sendall(b"sendkey x 1500\n")
+                            time.sleep(1.6)
                     elif comando:
                         for letra in comando + "\r" * (len(comando) > 1 or comando.isdigit()):
                             q.stdin.write(letra.encode())
@@ -351,9 +498,18 @@ def roda(nome):
         return nome, faltou, texto()
 
 
+def so_rust():
+    """O kernel e 100% Rust: sem outra linguagem e sem biblioteca de fora."""
+    outros = [str(a.relative_to(RAIZ)) for p in ("src", "programas/src", "linux/programas/nucleo/src") for a in (RAIZ / p).rglob("*") if a.is_file() and a.suffix != ".rs"]
+    pacotes = re.findall(r'^name = "(.+)"', (RAIZ / "Cargo.lock").read_text(), re.M)
+    return outros + [p for p in pacotes if p not in ("meu-so", "pyxel-nucleo")]
+
+
 def main():
     if not EFI.exists():
         sys.exit(__doc__)
+    if fora := so_rust():
+        sys.exit(f"FALHOU o kernel tem que ser 100% Rust, e achei: {fora}")
     ambiente = {k: v for k, v in os.environ.items() if k != "CARGO_TARGET_DIR"}
     subprocess.run(["cargo", "build", "-q", "--release", "--locked", "--target", "x86_64-unknown-none"], cwd=RAIZ / "programas", env=ambiente, check=True)
     falhou = False
