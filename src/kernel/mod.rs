@@ -15,6 +15,7 @@ mod interrupcoes;
 mod janela;
 mod memoria;
 mod monte;
+mod nvme;
 mod paginas;
 mod pci;
 mod pendrive;

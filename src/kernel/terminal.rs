@@ -38,7 +38,7 @@ fn ajuda() {
     diz!("  frente N     traz para a frente o programa de numero N");
     diz!("  parar N      para o programa de numero N");
     diz!("  arquivos X   mostra o que ha na pasta X do disco");
-    diz!("               No pendrive: arquivos pendrive/X");
+    diz!("               No pendrive: arquivos pendrive/X, e no SSD: arquivos ssd/X");
     diz!("  mostra X     mostra o texto do arquivo X");
     diz!("  placas       o que ha dentro do computador");
     diz!("  memoria      quanto ha livre");
@@ -53,7 +53,7 @@ fn ajuda() {
 
 fn arquivos(pasta: &str) {
     let Some(mut lista) = disco::lista(pasta) else {
-        diz!("  Nao achei essa pasta em um disco que eu saiba ler (virtio, IDE ou pendrive, com FAT16 ou FAT32).");
+        diz!("  Nao achei essa pasta em um disco que eu saiba ler (virtio, IDE, NVMe ou pendrive, com FAT16 ou FAT32).");
         return;
     };
     lista.sort_by(|a, b| (!a.pasta, &a.nome).cmp(&(!b.pasta, &b.nome)));

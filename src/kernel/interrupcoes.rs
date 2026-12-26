@@ -150,6 +150,18 @@ pub fn espera(ms: u64) {
     tarefas::cede(Espera::Ate(agora().saturating_add(ms)));
 }
 
+/// Pergunta a `f` ate ela ter uma resposta, por no maximo `ms`. Se demorar, os programas rodam enquanto isso.
+pub fn ate<T>(ms: u64, mut f: impl FnMut() -> Option<T>) -> Option<T> {
+    let inicio = agora();
+    loop {
+        // O tempo antes da pergunta: quem ficou parado ainda pergunta uma ultima vez
+        let passou = agora() - inicio;
+        if let Some(v) = f() { return Some(v); }
+        if passou > ms { return None; }
+        if passou > 2 { tarefas::cede(Espera::Ate(agora() + 1)); } else { core::hint::spin_loop(); }
+    }
+}
+
 pub fn tem_letra() -> bool { TIRADAS.load(Relaxed) != POSTAS.load(Acquire) }
 
 /// A proxima letra, se ja chegou alguma

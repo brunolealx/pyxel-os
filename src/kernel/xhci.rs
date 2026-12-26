@@ -2,11 +2,10 @@
 // USB 1 e 2. Sem interrupcoes: a cada batida do timer o kernel olha se ele respondeu algo.
 // Aqui e so a conversa com o controlador; quem sabe o que sao os aparelhos e `usb`.
 use alloc::{boxed::Box, vec::Vec};
-use core::hint::spin_loop;
 use core::ptr::{addr_of_mut, copy_nonoverlapping};
 use core::sync::atomic::{fence, AtomicBool, Ordering::{Relaxed, SeqCst}};
 
-use super::interrupcoes::{agora, sem_interrupcoes};
+use super::interrupcoes::{agora, ate, sem_interrupcoes};
 use super::memoria::{self, QUADRO};
 use super::pci::{self, Placa};
 use super::tarefas::{self, Espera};
@@ -205,16 +204,9 @@ pub fn atende() {
     sem_interrupcoes(|| for x in unsafe { (*addr_of_mut!(CONTROLES)).iter_mut() } { x.atende(); });
 }
 
-/// Espera algo acontecer. Se demorar, os programas rodam enquanto isso.
+/// Espera algo que depende das respostas dos controladores
 fn espera<T>(ms: u64, mut f: impl FnMut() -> Option<T>) -> Option<T> {
-    let inicio = agora();
-    loop {
-        atende();
-        if let Some(v) = f() { return Some(v); }
-        let passou = agora() - inicio;
-        if passou > ms { return None; }
-        if passou > 2 { dorme(1) } else { spin_loop() }
-    }
+    ate(ms, || { atende(); f() })
 }
 
 pub fn dorme(ms: u64) { tarefas::cede(Espera::Ate(agora() + ms)); }

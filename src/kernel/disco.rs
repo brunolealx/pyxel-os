@@ -1,10 +1,11 @@
 // Discos, e os arquivos das particoes FAT16 e FAT32 deles. O driver dos discos IDE fica aqui. Tudo
-// so para leitura: nao existe aqui, nem em `bloco` ou `pendrive`, nenhuma ordem que escreva no disco.
+// so para leitura: nao existe aqui, nem em `bloco`, `nvme` ou `pendrive`, nenhuma ordem que escreva no disco.
 use alloc::{string::String, vec, vec::Vec};
 
 use super::bloco;
 use super::interrupcoes::agora;
-use super::pendrive::Pendrive;
+use super::nvme::{self, Nvme};
+use super::pendrive::{self, Pendrive};
 use super::portas::{manda, pega, pega16};
 
 pub const SETOR: usize = 512;
@@ -93,18 +94,19 @@ impl Ide {
 }
 
 #[derive(Clone, Copy)]
-pub enum Disco { Virtio, Ide(Ide), Pendrive(Pendrive) }
+pub enum Disco { Virtio, Ide(Ide), Nvme(Nvme), Pendrive(Pendrive) }
 
 impl Disco {
-    pub fn nome(&self) -> &'static str { match self { Disco::Virtio => "disco virtio", Disco::Ide(_) => "disco IDE", Disco::Pendrive(_) => "pendrive" } }
+    pub fn nome(&self) -> &'static str { match self { Disco::Virtio => "disco virtio", Disco::Ide(_) => "disco IDE", Disco::Nvme(_) => "SSD NVMe", Disco::Pendrive(_) => "pendrive" } }
 
-    pub fn setores(&self) -> u64 { match self { Disco::Virtio => bloco::setores().unwrap_or(0), Disco::Ide(d) => d.setores, Disco::Pendrive(d) => d.setores } }
+    pub fn setores(&self) -> u64 { match self { Disco::Virtio => bloco::setores().unwrap_or(0), Disco::Ide(d) => d.setores, Disco::Nvme(d) => d.setores, Disco::Pendrive(d) => d.setores } }
 
     fn le(&self, setor: u64, para: &mut [u8]) -> Option<()> {
         if setor.checked_add((para.len() / SETOR) as u64)? > self.setores() { return None; }
         match self {
             Disco::Virtio => para.chunks_mut(bloco::MAX * SETOR).enumerate().try_for_each(|(i, p)| bloco::le(setor + (i * bloco::MAX) as u64, p)),
             Disco::Ide(d) => d.le(setor, para),
+            Disco::Nvme(d) => d.le(setor, para),
             Disco::Pendrive(d) => d.le(setor, para),
         }
     }
@@ -227,25 +229,29 @@ fn particoes(d: &Disco) -> Vec<u64> {
     lista
 }
 
+fn pendrives() -> impl Iterator<Item = Disco> { pendrive::todos().map(Disco::Pendrive) }
+fn ssds() -> impl Iterator<Item = Disco> { nvme::todos().map(Disco::Nvme) }
+
+// O SSD por ultimo: em um computador de verdade, o Pyxel abre pelo pendrive
 pub fn discos() -> impl Iterator<Item = Disco> {
     let ides = [(0x1F0, 0), (0x1F0, 1), (0x170, 0), (0x170, 1)].into_iter().filter_map(|(p, s)| Ide::acha(p, s));
-    bloco::setores().map(|_| Disco::Virtio).into_iter().chain(ides.map(Disco::Ide)).chain(super::pendrive::todos().map(Disco::Pendrive))
+    bloco::setores().map(|_| Disco::Virtio).into_iter().chain(ides.map(Disco::Ide)).chain(pendrives()).chain(ssds())
 }
 
 // `pendrive/pasta`, ou `pendrive2/pasta` para o segundo: qual deles, e o resto do caminho
-fn so_do_pendrive(caminho: &str) -> Option<(usize, &str)> {
+fn so_do<'a>(tipo: &str, caminho: &'a str) -> Option<(usize, &'a str)> {
     let caminho = caminho.trim_start_matches(['/', '\\']);
     let (nome, resto) = caminho.split_once(['/', '\\']).unwrap_or((caminho, ""));
-    if !nome.get(..8)?.eq_ignore_ascii_case("pendrive") { return None; }
-    let qual = match &nome[8..] { "" => 1, n => n.parse().ok().filter(|&n| n > 0)? };
+    let (comeco, numero) = nome.split_at_checked(tipo.len())?;
+    if !comeco.eq_ignore_ascii_case(tipo) { return None; }
+    let qual = if numero.is_empty() { 1 } else { numero.parse().ok().filter(|&n| n > 0)? };
     Some((qual - 1, resto))
 }
 
 // Procura em todas as particoes; vale a primeira que tiver o caminho
 fn procura(caminho: &str) -> Option<(Fat, Arquivo)> {
-    if let Some((qual, resto)) = so_do_pendrive(caminho) {
-        return procura_em(super::pendrive::todos().map(Disco::Pendrive).skip(qual).take(1), resto);
-    }
+    if let Some((qual, resto)) = so_do("pendrive", caminho) { return procura_em(pendrives().skip(qual).take(1), resto); }
+    if let Some((qual, resto)) = so_do("ssd", caminho) { return procura_em(ssds().skip(qual).take(1), resto); }
     procura_em(discos(), caminho)
 }
 
