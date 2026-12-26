@@ -18,9 +18,34 @@ const TIMER: u8 = 0;
 const TECLADO: u8 = 1;
 const SERIAL: u8 = 4;
 
-const POR_SEGUNDO: u64 = 100;
+// Tambem e o tempo mais curto que o kernel dorme: a rede espera de milissegundo em milissegundo
+const POR_SEGUNDO: u64 = 1000;
 const PIT_HZ: u64 = 1_193_182;
 static TIQUES: AtomicU64 = AtomicU64::new(0);
+
+// A hora sai do contador de ciclos do processador, que nao perde batidas como o timer
+static INICIO: AtomicU64 = AtomicU64::new(0);
+static CICLOS_POR_MS: AtomicU64 = AtomicU64::new(1_000_000);
+
+// Mede o contador com o canal 2 do timer, o do alto-falante, por 50 ms
+unsafe fn mede_ciclos() {
+    const MS: u64 = 50;
+    let n = (PIT_HZ * MS / 1000) as u16;
+    let antes = pega(0x61);
+    manda(0x61, antes & !3 | 1);
+    manda(0x43, 0xB0);
+    manda(0x42, n as u8);
+    manda(0x42, (n >> 8) as u8);
+    let inicio = _rdtsc();
+    // Com limite: sem esse timer, fica o valor de um processador de 1 GHz
+    while pega(0x61) & 0x20 == 0 {
+        if _rdtsc() - inicio > 2_000_000_000 { INICIO.store(_rdtsc(), Relaxed); return; }
+    }
+    let fim = _rdtsc();
+    CICLOS_POR_MS.store(((fim - inicio) / MS).max(1), Relaxed);
+    INICIO.store(fim, Relaxed);
+    manda(0x61, antes);
+}
 
 // Quem poe e sempre uma interrupcao, e elas nao se interrompem; quem tira e o kernel
 const FILA_TAM: usize = 256;
@@ -64,6 +89,7 @@ pub unsafe fn instala() -> bool {
     manda(0x43, 0x34);
     manda(0x40, divisor as u8);
     manda(0x40, (divisor >> 8) as u8);
+    mede_ciclos();
     teclado::liga();
     serial::escuta();
     asm!("sti", options(nomem, nostack));
@@ -99,15 +125,19 @@ pub fn trata(vetor: u64) {
 }
 
 /// Milissegundos desde que o kernel assumiu
-pub fn agora() -> u64 { TIQUES.load(Relaxed) * 1000 / POR_SEGUNDO }
+pub fn agora() -> u64 { (unsafe { _rdtsc() } - INICIO.load(Relaxed)) / CICLOS_POR_MS.load(Relaxed) }
 
 pub fn espera(ms: u64) {
     let fim = agora() + ms;
     while agora() < fim {
-        unsafe { asm!("hlt", options(nomem, nostack)); }
+        // Sem timer, nada acordaria o processador
+        if TIQUES.load(Relaxed) != 0 { unsafe { asm!("hlt", options(nomem, nostack)); } } else { core::hint::spin_loop(); }
         janela::anima(agora());
     }
 }
+
+/// A proxima letra, se ja chegou alguma
+pub fn letra_pronta() -> Option<u8> { tira() }
 
 /// Dorme ate chegar uma letra, do teclado ou da serial
 pub fn letra() -> u8 {

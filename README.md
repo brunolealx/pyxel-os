@@ -7,12 +7,19 @@ Sistema operacional do Bruno, feito do zero em Rust (no_std, direto na UEFI).
 - v0.3 - shell com comandos: ajuda, sobre, limpar, eco, sair
 - v1.6 - abre direto na tela gráfica, com o terminal na janela e relógio na barra
 - v1.7 - comando `claude`: conversa com o Claude pela rede, com TCP próprio
+- v1.8 - o kernel próprio assume na abertura, com rede, disco e desligamento sem a UEFI
 
 Nasceu em 25/12/2026. Arquitetura: interface, serviços, kernel e drivers em Rust; Assembly só no baixo nível.
 
 `BOOTX64.EFI.b64` é o sistema pronto (base64). O iniciador baixa e decodifica a cada abertura.
 
-O kernel próprio fica em `src/kernel/`. O comando `kernel` sai da UEFI e passa o computador para ele: por enquanto só no QEMU, com memória, timer, teclado e tela próprios. A janela é desenhada pelo mesmo `linux/programas/nucleo` da versão Linux. `python3 testes/kernel.py` testa tudo.
+O kernel próprio fica em `src/kernel/`. Na abertura ele sai da UEFI e fica com o computador: memória, interrupções, timer, teclado, tela, rede, disco e energia. A janela é desenhada pelo mesmo `linux/programas/nucleo` da versão Linux.
+
+- Ele assume sozinho quando sabe usar a tela e a placa de rede (virtio, a do QEMU). Em outros computadores o Pyxel fica na UEFI, como antes, e o comando `kernel` passa para ele. Para ficar na UEFI no QEMU, tecle `u` na abertura.
+- Aparelhos que ele conhece: teclado PS/2, rede virtio 1.0 e discos IDE com FAT16 ou FAT32, só para leitura. Ainda não conhece USB, SATA, NVMe nem placas de rede de verdade.
+- Tem um programa só: não roda programas de fora nem várias tarefas ao mesmo tempo.
+
+`python3 testes/kernel.py` testa tudo no QEMU, com uma ponte de mentira no lugar do Claude.
 
 O iniciador para Windows é um programa separado, em [`iniciador/`](iniciador/); não faz parte do sistema.
 

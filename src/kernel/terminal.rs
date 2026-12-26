@@ -3,10 +3,12 @@ use alloc::string::String;
 
 use super::memoria::{self, Mapa};
 use super::provas::{self, Prova};
-use super::{interrupcoes, janela, mb, teclado};
-use crate::{diz, escreve};
+use super::{disco, energia, interrupcoes, janela, mb, pci};
+use crate::claude::Conversa;
+use crate::{diz, escreve, Sistema};
 
 const LINHA_MAX: usize = 512;
+const MOSTRA_MAX: usize = 64 * 1024;
 
 fn le_linha() -> String {
     let mut linha = String::new();
@@ -23,45 +25,91 @@ fn le_linha() -> String {
     }
 }
 
+fn ajuda() {
+    diz!("  claude       conversa com o Claude");
+    diz!("  pyxel X      fala com o Pyxel");
+    diz!("  rede         testa a rede");
+    diz!("  arquivos X   mostra o que ha na pasta X do disco");
+    diz!("  mostra X     mostra o texto do arquivo X");
+    diz!("  placas       o que ha dentro do computador");
+    diz!("  memoria      quanto ha livre");
+    diz!("  tempo        ha quanto tempo o kernel esta no comando");
+    diz!("  sobre        sobre o Pyxel OS");
+    diz!("  limpar       limpa a janela");
+    diz!("  eco X        repete o texto X");
+    diz!("  prova X      testa o kernel: {}", provas::NOMES);
+    diz!("  sair         desliga o computador (ou: desligar)");
+    diz!("  reiniciar    reinicia o computador");
+}
+
+fn arquivos(pasta: &str) {
+    let Some(mut lista) = disco::lista(pasta) else {
+        diz!("  Nao achei essa pasta em um disco que eu saiba ler (IDE, com FAT16 ou FAT32).");
+        return;
+    };
+    lista.sort_by(|a, b| (!a.pasta, &a.nome).cmp(&(!b.pasta, &b.nome)));
+    if lista.is_empty() { diz!("  Pasta vazia."); }
+    for a in lista {
+        if a.pasta { diz!("  {:>12}  {}", "pasta", a.nome); } else { diz!("  {:>12}  {}", a.tam, a.nome); }
+    }
+}
+
+fn mostra(caminho: &str) {
+    let Some((texto, tam)) = disco::le(caminho, MOSTRA_MAX) else {
+        diz!("  Nao achei esse arquivo. Veja os nomes com: arquivos");
+        return;
+    };
+    if texto.contains(&0) { diz!("  Esse arquivo nao e de texto ({tam} bytes)."); return; }
+    for linha in String::from_utf8_lossy(&texto).lines() {
+        let limpa: String = linha.chars().map(|c| match c { '\t' => ' ', ' '..='~' => c, _ => '?' }).collect();
+        diz!("{limpa}");
+    }
+    if tam > texto.len() { diz!("  (parei em {MOSTRA_MAX} dos {tam} bytes)"); }
+}
+
+fn placas() {
+    for p in pci::placas() { diz!("  {:04x}:{:04x}  {}", p.marca, p.modelo, p.nome()); }
+    for setores in disco::tamanhos() { diz!("  disco IDE de {} MB", setores >> 11); }
+}
+
 pub fn abre(mapa: &Mapa) -> ! {
-    diz!("Digite 'ajuda' para ver os comandos.\n");
+    let st = &Sistema::Kernel;
+    let mut conversa = Conversa::default();
+    crate::banner(st);
     loop {
         janela::cor(janela::VERDE);
         escreve!("pyxel> ");
         janela::cor(janela::NORMAL);
         let linha = le_linha();
-        let (comando, resto) = linha.trim().split_once(' ').unwrap_or((linha.trim(), ""));
+        let linha = linha.trim();
+        let (comando, resto) = linha.split_once(' ').unwrap_or((linha, ""));
+        let resto = resto.trim();
         match comando {
-            "" => {}
-            "ajuda" => {
-                diz!("  ajuda      mostra esta lista");
-                diz!("  sobre      sobre este kernel");
-                diz!("  tempo      ha quanto tempo o kernel esta no comando");
-                diz!("  memoria    quanto ha livre");
-                diz!("  limpar     limpa a janela");
-                diz!("  eco X      repete o texto X");
-                diz!("  prova X    testa o kernel: {}", provas::NOMES);
-                diz!("  reiniciar  reinicia o computador");
-            }
-            "sobre" => diz!("  Kernel do Pyxel OS, feito do zero em Rust, sem a UEFI e sem o Linux."),
+            "ajuda" => ajuda(),
             "tempo" => {
                 let ms = interrupcoes::agora();
                 diz!("  {}h {:02}min {:02},{:02}s", ms / 3_600_000, ms / 60_000 % 60, ms / 1000 % 60, ms % 1000 / 10);
             }
             "memoria" => diz!("  {} MB livres", mb(memoria::livres())),
-            "limpar" => janela::limpa(),
-            "eco" => diz!("  {resto}"),
-            "prova" => match Prova::le(resto.trim().as_bytes()) {
+            "arquivos" => arquivos(resto),
+            "mostra" => mostra(resto),
+            "placas" => placas(),
+            "kernel" => diz!("  Voce ja esta no kernel."),
+            "prova" => match Prova::le(resto.as_bytes()) {
                 Some(p) if p != Prova::Nenhuma => p.roda(mapa),
                 _ => diz!("  Use: prova {}", provas::NOMES),
             },
-            "reiniciar" => {
-                diz!("  Reiniciando...");
-                teclado::reinicia();
-                interrupcoes::espera(500);
+            "sair" | "desligar" => {
+                diz!("\n  Tchau, Bruno! Pyxel OS desligando...");
+                energia::desliga();
                 diz!("  O computador nao aceitou. Desligue no botao.");
             }
-            _ => diz!("  Comando nao reconhecido. Digite 'ajuda'."),
+            "reiniciar" => {
+                diz!("  Reiniciando...");
+                energia::reinicia();
+            }
+            // O que e igual com ou sem a UEFI: sobre, limpar, eco, claude, rede e a conversa do Pyxel
+            _ => { crate::comando(st, &mut conversa, linha.as_bytes()); }
         }
     }
 }

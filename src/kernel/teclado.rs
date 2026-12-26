@@ -1,5 +1,5 @@
 // Teclado PS/2 (o dos notebooks quase sempre e), no padrao brasileiro ABNT2.
-// So letras ASCII por enquanto: acentos saem soltos, e o c cedilha nao sai.
+// So letras ASCII, como a fonte da tela: acentos saem soltos, e o c cedilha nao sai.
 use core::sync::atomic::{AtomicBool, AtomicU8, Ordering::Relaxed};
 
 use super::portas::{manda, pega};

@@ -1,23 +1,27 @@
 // Kernel proprio do Pyxel: sai da UEFI e assume a maquina. Escreve na janela e na serial.
-// Ja sao dele: serial, GDT/IDT, pilha, tabelas de pagina, memoria, timer, teclado e tela.
+// Tudo e dele: processador, memoria, timer, teclado, tela, rede, disco e energia.
 use core::arch::asm;
 use core::fmt;
 use core::ptr::addr_of;
 
-use crate::{cor, print_str, tela, Handle, SystemTable, AMARELO, BRANCO};
+use crate::{cor, print_str, tela, Handle, Sistema, SystemTable, AMARELO, BRANCO, CIANO, VERDE};
 
+mod disco;
+mod energia;
 mod falhas;
 mod interrupcoes;
 mod janela;
 mod memoria;
 mod monte;
 mod paginas;
+mod pci;
 mod portas;
 mod provas;
 mod relogio;
 pub mod serial;
 mod teclado;
 mod terminal;
+pub mod virtio;
 
 use provas::Prova;
 
@@ -48,21 +52,47 @@ pub fn para() -> ! {
     loop { unsafe { asm!("cli", "hlt", options(nomem, nostack)); } }
 }
 
+// O que o resto do sistema pede quando quem manda e o kernel
+
+pub fn muda_cor(c: usize) {
+    janela::cor(match c { VERDE => janela::VERDE, CIANO => janela::CIANO, AMARELO => janela::AMARELO, _ => janela::NORMAL });
+}
+pub fn limpa() { janela::limpa(); }
+pub fn tamanho() -> (usize, usize) { janela::tamanho() }
+pub fn espera(ms: usize) { interrupcoes::espera(ms as u64); }
+
+/// A proxima tecla, com os codigos que a UEFI daria
+pub fn tecla() -> Option<u16> {
+    interrupcoes::letra_pronta().map(|l| match l { b'\n' => 13, 127 => 8, l => l as u16 })
+}
+
+pub fn le_arquivo(caminho: &str, para: &mut [u8]) -> Option<usize> {
+    let (v, _) = disco::le(caminho, para.len())?;
+    para[..v.len()].copy_from_slice(&v);
+    Some(v.len())
+}
+
+/// Se o kernel da conta deste computador: tem que saber usar a tela e a rede dele.
+/// Senao, o Pyxel fica na UEFI, que tem os drivers do fabricante.
+pub fn da_conta() -> bool { tela::quadro().is_some_and(|q| janela::serve(&q)) && virtio::existe() }
+
 // So volta se o pedido nao fizer sentido ou se ainda der para continuar na UEFI
-pub fn comando(st: &SystemTable, imagem: Handle, resto: &[u8]) {
+pub fn comando(sis: &Sistema, resto: &[u8]) {
+    let &Sistema::Uefi(st, imagem) = sis else { return };
     let Some(prova) = Prova::le(resto) else {
-        print_str(st, "  Use: kernel, ou kernel com um teste:\r\n  ");
-        print_str(st, provas::NOMES);
-        print_str(st, "\r\n");
+        print_str(sis, "  Use: kernel, ou kernel com um teste:\r\n  ");
+        print_str(sis, provas::NOMES);
+        print_str(sis, "\r\n");
         return;
     };
-    cor(st, AMARELO);
-    print_str(st, "  Saindo da UEFI. Para voltar, reinicie.\r\n");
+    cor(sis, AMARELO);
+    print_str(sis, "  Saindo da UEFI. Para voltar, reinicie.\r\n");
     let quadro = tela::quadro();
-    if quadro.is_none() { print_str(st, "  Sem memoria de video: daqui em diante o\r\n  Pyxel escreve so na porta serial.\r\n"); }
-    cor(st, BRANCO);
+    energia::anota(st);
+    if quadro.is_none() { print_str(sis, "  Sem memoria de video: daqui em diante o\r\n  Pyxel escreve so na porta serial.\r\n"); }
+    cor(sis, BRANCO);
     let Some(mapa) = sai_da_uefi(st, imagem) else {
-        print_str(st, "  Pyxel: Nao consegui ler o mapa de memoria.\r\n");
+        print_str(sis, "  Pyxel: Nao consegui ler o mapa de memoria.\r\n");
         return;
     };
     serial::liga();

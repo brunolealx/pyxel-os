@@ -6,6 +6,7 @@ extern crate alloc;
 
 use core::ffi::c_void;
 use core::panic::PanicInfo;
+use core::ptr::null_mut;
 
 mod arquivo;
 mod claude;
@@ -91,28 +92,49 @@ const AMARELO: usize = 0x0E;
 const ESC: u16 = 27;
 const LINHA_MAX: usize = 512;
 
-fn cor(st: &SystemTable, c: usize) {
+// Quem atende o resto do sistema: a UEFI, ou o kernel depois que assume
+#[derive(Clone, Copy)]
+enum Sistema { Uefi(&'static SystemTable, Handle), Kernel }
+
+fn cor(st: &Sistema, c: usize) {
+    let Sistema::Uefi(st, _) = st else { return kernel::muda_cor(c) };
     if tela::ativa() { tela::muda_cor(c); return; }
     unsafe { ((*st.con_out).set_attribute)(st.con_out, c); }
 }
 
-fn print(st: &SystemTable, s: &[u16]) {
+fn print(st: &Sistema, s: &[u16]) {
+    let Sistema::Uefi(st, _) = st else {
+        for &c in s.iter().take_while(|&&c| c != 0) { escreve!("{}", c as u8 as char); }
+        return;
+    };
     if tela::ativa() { tela::escreve(s); return; }
     unsafe { ((*st.con_out).output_string)(st.con_out, s.as_ptr()); }
 }
 
-fn limpa_tela(st: &SystemTable) {
+fn limpa_tela(st: &Sistema) {
+    let Sistema::Uefi(st, _) = st else { return kernel::limpa() };
     if tela::ativa() { tela::limpa(); return; }
     unsafe { ((*st.con_out).clear_screen)(st.con_out); }
 }
 
+// (colunas, linhas) de texto
+fn tamanho(st: &Sistema) -> (usize, usize) {
+    match st { Sistema::Uefi(..) => tela::tamanho(), Sistema::Kernel => kernel::tamanho() }
+}
+
+// Le um arquivo pequeno do disco do sistema. Devolve quantos bytes leu; None se ele nao existe.
+fn le_arquivo(st: &Sistema, caminho: &str, para: &mut [u8]) -> Option<usize> {
+    match st { Sistema::Uefi(st, imagem) => arquivo::le(st, *imagem, caminho, para), Sistema::Kernel => kernel::le_arquivo(caminho, para) }
+}
+
 // Espera sem deixar o relogio da tela parar
-fn espera(st: &SystemTable, ms: usize) {
+fn espera(st: &Sistema, ms: usize) {
+    let Sistema::Uefi(st, _) = st else { return kernel::espera(ms) };
     unsafe { ((*st.boot_services).stall)(ms * 1000); }
     tela::passa_tempo(st, ms);
 }
 
-fn print_str(st: &SystemTable, s: &str) {
+fn print_str(st: &Sistema, s: &str) {
     for parte in s.as_bytes().chunks(159) {
         let mut buf = [0u16; 160];
         for (i, b) in parte.iter().enumerate() { buf[i] = *b as u16; }
@@ -129,11 +151,11 @@ fn contem(linha: &[u8], trecho: &str) -> bool {
     linha.windows(t.len()).any(|j| j == t)
 }
 
-fn banner(st: &SystemTable) {
+fn banner(st: &Sistema) {
     cor(st, VERDE);
     print_str(st, "\r\n  ================================\r\n");
     cor(st, BRANCO);
-    print_str(st, "        PYXEL OS - v1.7\r\n");
+    print_str(st, "        PYXEL OS - v1.8\r\n");
     cor(st, CIANO);
     print_str(st, "   o sistema operacional do Bruno\r\n");
     cor(st, VERDE);
@@ -142,14 +164,14 @@ fn banner(st: &SystemTable) {
     print_str(st, "  Digite 'ajuda', ou 'claude' para conversar\r\n\r\n");
 }
 
-fn prompt(st: &SystemTable) {
+fn prompt(st: &Sistema) {
     cor(st, VERDE);
     print_str(st, "  pyxel> ");
     cor(st, BRANCO);
 }
 
 // Retorna true se deve sair
-fn comando(st: &SystemTable, imagem: Handle, conversa: &mut claude::Conversa, linha: &[u8]) -> bool {
+fn comando(st: &Sistema, conversa: &mut claude::Conversa, linha: &[u8]) -> bool {
     if linha.is_empty() { return false; }
     if igual(linha, "ajuda") {
         cor(st, AMARELO);
@@ -164,12 +186,15 @@ fn comando(st: &SystemTable, imagem: Handle, conversa: &mut claude::Conversa, li
         print_str(st, "    claude  - conversa com o Claude\r\n");
         print_str(st, "    rede    - testa a rede\r\n");
         print_str(st, "    tela    - troca entre janela e texto puro\r\n");
-        print_str(st, "    kernel  - sai da UEFI (teste, no QEMU)\r\n");
+        print_str(st, "    kernel  - passa o comando para o kernel\r\n");
     } else if igual(linha, "sobre") {
         cor(st, CIANO);
-        print_str(st, "  Pyxel OS v1.7 - feito do zero pelo Bruno\r\n");
-        print_str(st, "  Kernel em Rust, sem biblioteca, direto\r\n");
-        print_str(st, "  na UEFI. Nasceu em 25/12/2026.\r\n");
+        print_str(st, "  Pyxel OS v1.8 - feito do zero pelo Bruno\r\n");
+        print_str(st, "  em Rust, sem biblioteca. Nasceu em 25/12/2026.\r\n");
+        print_str(st, match st {
+            Sistema::Uefi(..) => "  No comando: a UEFI. O kernel do Pyxel abre\r\n  com o comando kernel.\r\n",
+            Sistema::Kernel => "  No comando: o kernel do Pyxel, sem a UEFI\r\n  e sem o Linux.\r\n",
+        });
         cor(st, BRANCO);
     } else if igual(linha, "limpar") {
         limpa_tela(st);
@@ -179,9 +204,9 @@ fn comando(st: &SystemTable, imagem: Handle, conversa: &mut claude::Conversa, li
         for b in &linha[4..] { let buf = [*b as u16, 0]; print(st, &buf); }
         print_str(st, "\r\n");
     } else if igual(linha, "claude") || linha.starts_with(b"claude ") {
-        claude::comando(st, imagem, conversa, linha[6..].trim_ascii());
+        claude::comando(st, conversa, linha[6..].trim_ascii());
     } else if igual(linha, "kernel") || linha.starts_with(b"kernel ") {
-        kernel::comando(st, imagem, linha[6..].trim_ascii());
+        kernel::comando(st, linha[6..].trim_ascii());
     } else if contem(linha, "pyxel") || contem(linha, "oi") || contem(linha, "bom dia") || contem(linha, "boa tarde") || contem(linha, "boa noite") {
         cor(st, CIANO);
         if contem(linha, "bom dia") {
@@ -195,7 +220,7 @@ fn comando(st: &SystemTable, imagem: Handle, conversa: &mut claude::Conversa, li
         } else if contem(linha, "quem") {
             print_str(st, "  Pyxel: Sou o Pyxel, o assistente do Bruno,\r\n  agora dentro do Pyxel OS.\r\n");
         } else if contem(linha, "versao") {
-            print_str(st, "  Pyxel: Estamos na v1.7, Bruno.\r\n");
+            print_str(st, "  Pyxel: Estamos na v1.8, Bruno.\r\n");
         } else if contem(linha, "tchau") {
             print_str(st, "  Pyxel: Tchau, Bruno! Digita 'sair'\r\n  pra desligar.\r\n");
         } else if contem(linha, "obrigado") || contem(linha, "valeu") {
@@ -205,16 +230,20 @@ fn comando(st: &SystemTable, imagem: Handle, conversa: &mut claude::Conversa, li
         }
         cor(st, BRANCO);
     } else if igual(linha, "tela") {
+        let Sistema::Uefi(uefi, _) = st else {
+            print_str(st, "  Pyxel: O texto puro e so na UEFI.\r\n");
+            return false;
+        };
         if tela::ativa() {
             tela::desliga();
-        } else if !tela::liga(st) {
+        } else if !tela::liga(uefi) {
             print_str(st, "  Pyxel: Sem tela grafica aqui.\r\n");
             return false;
         }
         limpa_tela(st);
         banner(st);
     } else if igual(linha, "rede") {
-        liga_rede(st, imagem, true);
+        liga_rede(st, true);
     } else if igual(linha, "sair") {
         return true;
     } else {
@@ -254,6 +283,10 @@ struct Snp {
     mode: *mut SnpMode,
 }
 
+// Por onde os pacotes entram e saem
+#[derive(Clone, Copy)]
+enum Placa { Uefi(*mut Snp), Virtio }
+
 fn soma16(dados: &[u8]) -> u16 {
     let mut soma: u32 = 0;
     let mut i = 0;
@@ -266,7 +299,7 @@ fn soma16(dados: &[u8]) -> u16 {
     !(soma as u16)
 }
 
-fn print_num(st: &SystemTable, mut n: u32) {
+fn print_num(st: &Sistema, mut n: u32) {
     if n == 0 { print_str(st, "0"); return; }
     let mut buf = [0u8; 10];
     let mut i = 0;
@@ -358,7 +391,7 @@ fn le_dhcp(q: &[u8], mac: &[u8]) -> Option<Resposta> {
     Some(r)
 }
 
-fn print_ip(st: &SystemTable, nome: &str, ip: &[u8; 4]) {
+fn print_ip(st: &Sistema, nome: &str, ip: &[u8; 4]) {
     print_str(st, nome);
     for i in 0..4 {
         print_num(st, ip[i] as u32);
@@ -367,37 +400,41 @@ fn print_ip(st: &SystemTable, nome: &str, ip: &[u8; 4]) {
     print_str(st, "\r\n");
 }
 
-// Envia um pacote e espera a placa devolver o buffer
-fn envia(bs: &BootServices, snp: *mut Snp, pkt: &[u8]) -> bool {
+// Envia um pacote. Na UEFI, espera a placa devolver o buffer.
+fn envia(st: &Sistema, placa: Placa, pkt: &[u8]) -> bool {
+    let snp = match placa { Placa::Uefi(p) => p, Placa::Virtio => return kernel::virtio::manda(pkt) };
     let s = unsafe { &*snp };
     // header_size 0: o cabecalho Ethernet ja vai pronto dentro do pacote
-    if (s.transmit)(snp, 0, pkt.len(), pkt.as_ptr(), core::ptr::null(), core::ptr::null(), core::ptr::null()) != 0 {
+    if (s.transmit)(snp, 0, pkt.len(), pkt.as_ptr(), null_mut(), null_mut(), null_mut()) != 0 {
         return false;
     }
     for _ in 0..100 {
-        let mut livre: *mut u8 = core::ptr::null_mut();
-        let _ = (s.get_status)(snp, core::ptr::null_mut(), &mut livre);
+        let mut livre: *mut u8 = null_mut();
+        let _ = (s.get_status)(snp, null_mut(), &mut livre);
         if !livre.is_null() { break; }
-        (bs.stall)(1000);
+        espera(st, 1);
     }
     true
 }
 
+// O proximo pacote que chegou, se houver
+fn recebe(placa: Placa, buf: &mut [u8]) -> Option<usize> {
+    let snp = match placa { Placa::Uefi(p) => p, Placa::Virtio => return kernel::virtio::recebe(buf) };
+    let mut tam = buf.len();
+    let r = unsafe { ((*snp).receive)(snp, null_mut(), &mut tam, buf.as_mut_ptr(), null_mut(), null_mut(), null_mut()) };
+    if r == 0 { Some(tam.min(buf.len())) } else { None }
+}
+
 // Envia e espera a resposta DHCP; reenvia a cada 2 segundos, 4 vezes
-fn conversa_dhcp(st: &SystemTable, snp: *mut Snp, mac: &[u8], oferta: Option<&Resposta>, vistos: &mut u32) -> Option<Resposta> {
-    let bs = unsafe { &*st.boot_services };
-    let s = unsafe { &*snp };
+fn conversa_dhcp(st: &Sistema, placa: Placa, mac: &[u8], oferta: Option<&Resposta>, vistos: &mut u32) -> Option<Resposta> {
     let pkt = monta_dhcp(mac, oferta);
     let mut buf = [0u8; 1514];
     for _ in 0..4 {
-        if !envia(bs, snp, &pkt) { continue; }
+        if !envia(st, placa, &pkt) { continue; }
         for _ in 0..2000 {
-            let mut tam = buf.len();
-            let r = (s.receive)(snp, core::ptr::null_mut(), &mut tam, buf.as_mut_ptr(),
-                core::ptr::null_mut(), core::ptr::null_mut(), core::ptr::null_mut());
-            if r != 0 { espera(st, 1); continue; }
+            let Some(tam) = recebe(placa, &mut buf) else { espera(st, 1); continue };
             *vistos += 1;
-            if let Some(resp) = le_dhcp(&buf[..tam.min(1514)], mac) {
+            if let Some(resp) = le_dhcp(&buf[..tam], mac) {
                 let serve = match oferta {
                     None => resp.tipo == DHCP_OFFER,
                     Some(_) => resp.tipo == DHCP_ACK || resp.tipo == DHCP_NAK,
@@ -410,62 +447,76 @@ fn conversa_dhcp(st: &SystemTable, snp: *mut Snp, mac: &[u8], oferta: Option<&Re
 }
 
 // Acorda a placa de rede e pega um IP. `detalhes` mostra tudo que recebeu.
-fn liga_rede(st: &SystemTable, imagem: Handle, detalhes: bool) -> Option<tcp::Rede> {
-    let snp = acha_placa(st, imagem);
+fn liga_rede(st: &Sistema, detalhes: bool) -> Option<tcp::Rede> {
+    let achada = match st {
+        Sistema::Uefi(st, imagem) => acha_placa(st, *imagem),
+        Sistema::Kernel => kernel::virtio::acorda().map(|mac| (Placa::Virtio, mac)),
+    };
     cor(st, CIANO);
-    let rede = if snp.is_null() {
-        print_str(st, "  Pyxel: Sem rede por aqui ainda, Bruno.\r\n  A placa nao respondeu na UEFI.\r\n");
-        None
-    } else {
-        rede_dhcp(st, snp, detalhes)
+    let rede = match achada {
+        Some((placa, mac)) => rede_dhcp(st, placa, &mac, detalhes),
+        None => { print_str(st, "  Pyxel: Sem rede por aqui ainda, Bruno.\r\n  Nao achei uma placa que eu saiba usar.\r\n"); None }
     };
     cor(st, BRANCO);
     rede
 }
 
 // Procura uma placa com cabo ligado; sem nenhuma, fica com a primeira
-fn acha_placa(st: &SystemTable, imagem: Handle) -> *mut Snp {
+fn acha_placa(st: &SystemTable, imagem: Handle) -> Option<(Placa, [u8; 6])> {
     const POR_PROTOCOLO: usize = 2;
     let bs = unsafe { &*st.boot_services };
     // Acorda todos os drivers (inclusive o de rede)
     let mut qtd: usize = 0;
-    let mut handles: *mut Handle = core::ptr::null_mut();
-    (bs.locate_handle_buffer)(0, core::ptr::null(), core::ptr::null_mut(), &mut qtd, &mut handles);
+    let mut handles: *mut Handle = null_mut();
+    (bs.locate_handle_buffer)(0, core::ptr::null(), null_mut(), &mut qtd, &mut handles);
     if !handles.is_null() {
         for i in 0..qtd {
             let h = unsafe { *handles.add(i) };
-            (bs.connect_controller)(h, core::ptr::null_mut(), core::ptr::null_mut(), 1);
+            (bs.connect_controller)(h, null_mut(), null_mut(), 1);
         }
         tela::redesenha(st);
     }
     // EFI_SIMPLE_NETWORK_PROTOCOL_GUID
     let guid = Guid { a: 0xA19832B9, b: 0xAC25, c: 0x11D3, d: [0x9A,0x2D,0x00,0x90,0x27,0x3F,0xC1,0x4D] };
     let mut qtd: usize = 0;
-    let mut placas: *mut Handle = core::ptr::null_mut();
-    (bs.locate_handle_buffer)(POR_PROTOCOLO, &guid, core::ptr::null_mut(), &mut qtd, &mut placas);
-    let mut primeira: *mut Snp = core::ptr::null_mut();
-    if placas.is_null() { return primeira; }
+    let mut placas: *mut Handle = null_mut();
+    (bs.locate_handle_buffer)(POR_PROTOCOLO, &guid, null_mut(), &mut qtd, &mut placas);
+    let mut primeira = None;
+    if placas.is_null() { return None; }
     for i in 0..qtd {
-        let snp = tcp::reserva(st, imagem, unsafe { *placas.add(i) }, &guid);
+        let snp = reserva(st, imagem, unsafe { *placas.add(i) }, &guid);
         if snp.is_null() { continue; }
         let s = unsafe { &*snp };
         let _ = (s.start)(snp);
         let _ = (s.initialize)(snp, 0, 0);
         let m = unsafe { &*s.mode };
-        if m.media_present_supported == 0 || m.media_present != 0 { return snp; }
-        if primeira.is_null() { primeira = snp; }
+        // unicast + broadcast, so o que a placa suporta
+        let _ = (s.receive_filters)(snp, 0x05 & m.receive_filter_mask, 0, 0, 0, core::ptr::null());
+        let mut mac = [0; 6];
+        mac.copy_from_slice(&m.current_address[..6]);
+        let placa = Some((Placa::Uefi(snp), mac));
+        if m.media_present_supported == 0 || m.media_present != 0 { return placa; }
+        if primeira.is_none() { primeira = placa; }
     }
     primeira
 }
 
+// Desliga a placa do resto da UEFI: os drivers de rede dela tambem leem
+// pacotes e roubariam os nossos.
+fn reserva(st: &SystemTable, imagem: Handle, placa: Handle, guid: &Guid) -> *mut Snp {
+    const EXCLUSIVO: u32 = 0x20;
+    const SO_PEGA: u32 = 0x02;
+    let bs = unsafe { &*st.boot_services };
+    let mut p = null_mut();
+    if (bs.open_protocol)(placa, guid, &mut p, imagem, null_mut(), EXCLUSIVO) != 0 || p.is_null() {
+        p = null_mut();
+        (bs.open_protocol)(placa, guid, &mut p, imagem, null_mut(), SO_PEGA);
+    }
+    p as *mut Snp
+}
+
 // DHCP completo: DISCOVER, OFFER, REQUEST, ACK
-fn rede_dhcp(st: &SystemTable, snp: *mut Snp, detalhes: bool) -> Option<tcp::Rede> {
-    let s = unsafe { &*snp };
-    // unicast + broadcast, so o que a placa suporta
-    let filtros = 0x05 & unsafe { (*s.mode).receive_filter_mask };
-    let _ = (s.receive_filters)(snp, filtros, 0, 0, 0, core::ptr::null());
-    let endereco = unsafe { (*s.mode).current_address };
-    let mac = &endereco[..6];
+fn rede_dhcp(st: &Sistema, placa: Placa, mac: &[u8; 6], detalhes: bool) -> Option<tcp::Rede> {
     if detalhes {
         print_str(st, "  Pyxel: Placa ");
         for i in 0..6 {
@@ -478,7 +529,7 @@ fn rede_dhcp(st: &SystemTable, snp: *mut Snp, detalhes: bool) -> Option<tcp::Red
     }
 
     let mut vistos: u32 = 0;
-    let oferta = match conversa_dhcp(st, snp, mac, None, &mut vistos) {
+    let oferta = match conversa_dhcp(st, placa, mac, None, &mut vistos) {
         Some(r) => r,
         None => {
             print_str(st, "  Pyxel: Ninguem respondeu o DHCP ainda.\r\n  Pacotes vistos: ");
@@ -487,7 +538,7 @@ fn rede_dhcp(st: &SystemTable, snp: *mut Snp, detalhes: bool) -> Option<tcp::Red
             return None;
         }
     };
-    match conversa_dhcp(st, snp, mac, Some(&oferta), &mut vistos) {
+    match conversa_dhcp(st, placa, mac, Some(&oferta), &mut vistos) {
         Some(r) if r.tipo == DHCP_ACK => {
             if detalhes {
                 print_ip(st, "  Pyxel: IP recebido: ", &r.ip);
@@ -496,9 +547,7 @@ fn rede_dhcp(st: &SystemTable, snp: *mut Snp, detalhes: bool) -> Option<tcp::Red
                 print_ip(st, "  DNS:     ", &r.dns);
                 print_str(st, "  Estamos na rede, Bruno!\r\n");
             }
-            let mut mac6 = [0u8; 6];
-            mac6.copy_from_slice(mac);
-            return Some(tcp::Rede { snp, mac: mac6, ip: r.ip, mascara: r.mascara, gateway: r.gateway });
+            return Some(tcp::Rede { placa, mac: *mac, ip: r.ip, mascara: r.mascara, gateway: r.gateway });
         }
         Some(_) => print_str(st, "  Pyxel: O servidor recusou o IP. Tenta\r\n  de novo.\r\n"),
         None => print_ip(st, "  Pyxel: O servidor nao confirmou o IP ", &oferta.ip),
@@ -506,7 +555,8 @@ fn rede_dhcp(st: &SystemTable, snp: *mut Snp, detalhes: bool) -> Option<tcp::Red
     None
 }
 
-fn le_tecla(st: &SystemTable) -> Option<u16> {
+fn le_tecla(st: &Sistema) -> Option<u16> {
+    let Sistema::Uefi(st, _) = st else { return kernel::tecla() };
     let mut key = InputKey { scan_code: 0, unicode_char: 0 };
     if unsafe { ((*st.con_in).read_key_stroke)(st.con_in, &mut key) } != 0 { return None; }
     // a tecla Esc chega sem letra, so com o codigo 0x17
@@ -514,7 +564,7 @@ fn le_tecla(st: &SystemTable) -> Option<u16> {
 }
 
 // Le uma linha do teclado; None se a pessoa apertou Esc
-fn le_linha(st: &SystemTable, linha: &mut [u8; LINHA_MAX]) -> Option<usize> {
+fn le_linha(st: &Sistema, linha: &mut [u8; LINHA_MAX]) -> Option<usize> {
     let mut tam = 0;
     loop {
         match le_tecla(st) {
@@ -531,20 +581,33 @@ fn le_linha(st: &SystemTable, linha: &mut [u8; LINHA_MAX]) -> Option<usize> {
     }
 }
 
+// Um segundo para escolher ficar na UEFI
+fn quer_uefi(st: &Sistema) -> bool {
+    print_str(st, "\r\n  Abrindo o kernel do Pyxel. Para ficar na UEFI, tecle u.\r\n");
+    for _ in 0..100 {
+        if matches!(le_tecla(st), Some(0x75 | 0x55)) { limpa_tela(st); return true; }
+        espera(st, 10);
+    }
+    false
+}
+
 #[no_mangle]
 pub extern "efiapi" fn efi_main(imagem: Handle, st: *mut SystemTable) -> Status {
-    let st = unsafe { &*st };
+    let uefi: &'static SystemTable = unsafe { &*st };
     // A UEFI reinicia o computador 5 minutos depois do boot se ninguem desligar isto
-    unsafe { ((*st.boot_services).set_watchdog)(0, 0, 0, core::ptr::null()); }
+    unsafe { ((*uefi.boot_services).set_watchdog)(0, 0, 0, core::ptr::null()); }
     // Sem tela grafica, o sistema segue em texto puro
-    tela::liga(st);
+    tela::liga(uefi);
+    let st = &Sistema::Uefi(uefi, imagem);
     limpa_tela(st);
+    // So volta se o kernel nao puder assumir
+    if kernel::da_conta() && !quer_uefi(st) { kernel::comando(st, b""); }
     banner(st);
     prompt(st);
     let mut linha = [0u8; LINHA_MAX];
     let mut conversa = claude::Conversa::default();
     while let Some(tam) = le_linha(st, &mut linha) {
-        if comando(st, imagem, &mut conversa, &linha[..tam]) { break; }
+        if comando(st, &mut conversa, &linha[..tam]) { break; }
         prompt(st);
     }
     if tela::ativa() {
