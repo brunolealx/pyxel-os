@@ -5,7 +5,7 @@ Uso, como root: testar-menu.py PASTA IMAGEM.qcow2 [PACOTE.tar.gz]
 Com o pacote, a imagem e de uma versao antiga, e ele e instalado nela antes, como o comando atualizar faria.
 Precisa de internet, do qemu, do ovmf, do mtools e do gdisk, e do historico do git.
 """
-import re, shutil, subprocess, sys, time, urllib.request
+import re, shutil, subprocess, sys, time
 from base64 import b64decode
 from pathlib import Path
 
@@ -156,7 +156,7 @@ finally:
 
 nova = re.search(r'^version = "(.+)"', (RAIZ / "linux/programas/pyxel/Cargo.toml").read_text(), re.M)[1]
 texto = liga(img, "linux", 12)
-do_main = b64decode(urllib.request.urlopen(DO_MAIN, timeout=60).read())
+do_main = b64decode(faz("curl", "-fsSL", "--retry", "8", "--max-time", "60", DO_MAIN, capture_output=True).stdout)
 if pacote:
     confere("TESTE aplicou" in texto, "a atualizacao instala")
 confere("TESTE tela active" in texto, "o Pyxel Linux continua sendo a primeira opcao, e a tela abre")
