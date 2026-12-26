@@ -70,6 +70,8 @@ extern "C" { static __ImageBase: u8; }
 static mut EM_USO: (u64, u64) = (0, 0);
 // Quadros do programa que esta na faixa dos programas, contando as tabelas dele
 static mut DO_USUARIO: usize = 0;
+/// Quantos quadros o programa montado agora ocupa
+pub fn usados() -> usize { unsafe { DO_USUARIO } }
 
 /// A memoria de um programa que nao esta na faixa dos programas agora
 #[derive(Default)]

@@ -8,7 +8,7 @@ mod teclas;
 use alloc::{boxed::Box, format, string::String, vec::Vec};
 use core::arch::{asm, x86_64::__cpuid};
 use super::falhas::{self, Quadro};
-use super::memoria::QUADRO;
+use super::memoria::{self, QUADRO};
 use super::paginas::{self, ANONIMA, DADOS, ESCRITA, SEM_ACESSO};
 use super::programa::{confere, le_em, poe_no_programa, MONTE, PILHA_FIM};
 use super::tarefas::{self, Espera, Fim};
@@ -486,10 +486,11 @@ fn aleatorio(p: u64, tam: u64, marcas: u64) -> Resultado {
 fn limite(pid: u64, recurso: u64, novo: u64, velho: u64) -> Resultado {
     if pid != 0 && pid != tarefas::programa().numero { return Err(3); } // ESRCH
     let max = match recurso {
-        2 => LIMITE, 3 => PILHA_TAM, 4 => 0, 6 => processos::MAXIMO as u64, 7 => arquivos::MAX_FD as u64,
+        0 | 1 | 5 | 8 | 9 => u64::MAX, 2 => LIMITE, 3 => PILHA_TAM, 4 => 0, 6 => processos::MAXIMO as u64, 7 => arquivos::MAX_FD as u64,
         _ => return Err(EINVAL),
     };
-    if novo != 0 { return Err(EPERM); }
+    // Os daqui nao mudam. Aceita quem pede o que ja tem, ou menos.
+    if novo != 0 && { let [v, m] = numeros(novo)?; v > m || m != u64::MAX && m > max.max(1 << 20) } { return Err(EPERM); }
     if velho != 0 { devolve(velho, &[max, max])?; }
     Ok(0)
 }
@@ -593,7 +594,30 @@ fn executa(q: &Quadro) -> Resultado {
         34 => sinais::aguarda(None),
         127 => sinais::pendentes(a, b),
         130 => { if b != 8 { return Err(EINVAL); } sinais::aguarda(Some(u64::from_le_bytes(le(a)?))) }
-        157 if a == 15 => { le::<1>(b)?; Ok(0) } // o nome do fio
+        157 => match a {
+            15 => { le::<1>(b)?; Ok(0) } // o nome do fio
+            1 | 4 | 38 => Ok(0), // o que fazer se o pai morrer, se guarda um retrato ao cair, e nunca ganhar poderes
+            3 => Ok(1),
+            39 => Ok(1),
+            _ => Err(EINVAL),
+        },
+        98 => { // quanto ja gastou: o tempo desde que o computador ligou, e a memoria de agora
+            if !matches!(a as i32, -1..=1) { return Err(EINVAL); }
+            let mut v = [0; 18];
+            let t = interrupcoes::agora();
+            (v[0], v[1], v[4]) = (t / 1000, t % 1000 * 1000, paginas::usados() as u64 * 4);
+            devolve(b, &v)
+        }
+        99 => {
+            let (tudo, livre) = (memoria::total() as u64, memoria::livres() as u64);
+            devolve(a, &[interrupcoes::agora() / 1000, 0, 0, 0, tudo, livre, 0, 0, 0, 0, tarefas::PROGRAMAS_MAX as u64, 0, 0, QUADRO])
+        }
+        140 => Ok(20),
+        141 | 142 | 144 => Ok(0),
+        145 => Ok(0),
+        203 => Ok(0), // ha um nucleo so
+        // Com um nucleo, trocar de fio ja poe as escritas em ordem
+        324 => Ok(if a == 0 { 0x1F } else { 0 }),
         202 => fios::futex(a, b as u32, c as u32, d, q.r8, q.r9 as u32),
         204 => fios::nucleos(a, b, c),
         273 => Ok(0),
@@ -618,6 +642,7 @@ fn executa(q: &Quadro) -> Resultado {
         228 => { let t = relogio_ms(a)?; devolve(b, &[t / 1000, t % 1000 * 1_000_000]) }
         229 => { relogio_ms(a)?; if b == 0 { Ok(0) } else { devolve(b, &[0, 1_000_000]) } }
         230 => dorme(a, b, c, d),
+        160 => limite(0, a, b, 0),
         302 => limite(a, b, c, d),
         318 => aleatorio(a, b, c),
         _ => arquivos::executa(q),

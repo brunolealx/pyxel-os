@@ -44,7 +44,7 @@ fn ponteiros() {
     assert_eq!(faz(79, ruim, 8, 0), -14);
     assert_eq!(faz(257, u64::MAX, p, 0), -9);
     assert_eq!(faz(3, u64::MAX, 0, 0), -9);
-    assert_eq!(faz(33, fd, 64, 0), -9);
+    assert_eq!(faz(33, fd, 1024, 0), -9);
     assert_eq!(faz(292, fd, fd, 0), -22);
     assert_eq!(faz(40, fd, fd, 0), -22);
     assert_eq!(faz(326, fd, 0, fd), -38);
@@ -157,10 +157,11 @@ fn pasta() {
 fn limites() {
     let mut v = [0u64; 2];
     assert_eq!(chama(302, 0, 7, 0, v.as_mut_ptr() as u64, 0, 0), 0);
-    assert_eq!(v, [64, 64]);
-    for i in 3..64 { assert_eq!(faz(32, 1, 0, 0), i); }
+    assert_eq!(v, [1024, 1024]);
+    for i in 3..1024 { assert_eq!(faz(32, 1, 0, 0), i); }
     assert_eq!(faz(32, 1, 0, 0), -24);
-    for i in 3..64 { assert_eq!(faz(3, i, 0, 0), 0); }
+    assert_eq!(faz(436, 3, u32::MAX as u64, 0), 0);
+    assert_eq!(faz(3, 3, 0, 0), -9);
     let a = File::create("um").unwrap();
     let b = File::create("dois").unwrap();
     let c = File::create("tres").unwrap();

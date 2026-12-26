@@ -6,7 +6,7 @@ use alloc::string::String;
 use core::mem::take;
 use super::espera::{self, Ponta};
 
-pub const MAX_FD: usize = 64;
+pub const MAX_FD: usize = 1024;
 const TOTAL: usize = 32 << 20;
 pub const AT_FDCWD: u64 = -100i64 as u64;
 const AT_EMPTY_PATH: u64 = 0x1000;
@@ -82,7 +82,8 @@ fn solta(d: Fd, saiu: bool) {
 pub struct Fd { indice: usize, fecha: bool }
 
 pub struct Tabela {
-    fds: [Option<Fd>; MAX_FD],
+    // So cresce ate o maior numero usado
+    fds: Vec<Option<Fd>>,
     atual: Option<usize>,
     mascara: u64,
     // A tarefa pode ser parada em qualquer espera, sem voltar pela pilha.
@@ -94,19 +95,23 @@ pub struct Tabela {
 impl Tabela {
     pub fn nova() -> Option<Self> {
         let mut t = Self {
-            fds: [None; MAX_FD], atual: None, mascara: 0o022,
+            fds: Vec::new(), atual: None, mascara: 0o022,
             caminho: String::new(), temporario: None, lista: Vec::new(),
         };
+        t.fds.try_reserve(16).ok()?;
         for i in 0..3 {
             let Ok(d) = inclui(Tipo::Terminal, (i != 0) as u64, false) else { t.fecha(); return None };
-            t.fds[i] = Some(d);
+            t.fds.push(Some(d));
         }
         Some(t)
     }
 
     pub fn herda(&self) -> Resultado<Self> {
+        let mut fds = Vec::new();
+        fds.try_reserve_exact(self.fds.len()).map_err(|_| ENOMEM)?;
+        fds.resize(self.fds.len(), None);
         if let Some(i) = self.atual { no(i)?.usos += 1; }
-        let mut t = Self { fds: [None; MAX_FD], atual: self.atual, mascara: self.mascara,
+        let mut t = Self { fds, atual: self.atual, mascara: self.mascara,
             caminho: String::new(), temporario: None, lista: Vec::new() };
         for (k, d) in self.fds.iter().enumerate() {
             if let Some(d) = d {
@@ -123,11 +128,12 @@ impl Tabela {
     }
 
     fn cabe(&self, menos: Option<usize>) -> Resultado<usize> {
-        let mut vistos = [usize::MAX; MAX_FD + 1];
+        let mut vistos = Vec::new();
+        vistos.try_reserve_exact(self.fds.len() + 1).map_err(|_| ENOMEM)?;
         let mut livre = TOTAL;
-        for (k, i) in self.arquivos().enumerate() {
-            if Some(i) == menos || vistos[..k].contains(&i) { continue; }
-            vistos[k] = i;
+        for i in self.arquivos() {
+            if Some(i) == menos || vistos.contains(&i) { continue; }
+            vistos.push(i);
             livre = livre.checked_sub(no(i)?.dados.len()).ok_or(ENOSPC)?;
         }
         Ok(livre)
@@ -161,7 +167,7 @@ pub(super) fn numero_de(d: Fd) -> Resultado {
     Ok(n as u64)
 }
 pub(super) fn com_indice(n: u64) -> Resultado<(usize, Abertura)> { let d = fd(n)?; Ok((d.indice, *abertura(d.indice)?)) }
-pub(super) fn fecha_no_exec() { for n in 0..MAX_FD as u64 { if fd(n).is_ok_and(|d| d.fecha) { let _ = fecha(n); } } }
+pub(super) fn fecha_no_exec() { for n in 0..tabela().fds.len() as u64 { if fd(n).is_ok_and(|d| d.fecha) { let _ = fecha(n); } } }
 
 /// Um arquivo do programa, para um exec. Devolve o no, que conta como em uso.
 pub(super) fn para_abrir(c: String) -> Resultado<usize> {
@@ -200,7 +206,31 @@ pub(super) fn imagem(n: u64) -> Option<Rc<Imagem>> {
 pub(super) fn terminal(n: u64) -> Resultado<bool> { Ok(aberto(n)?.tipo == Tipo::Terminal) }
 fn vaga(minimo: u64) -> Resultado<usize> {
     if minimo >= MAX_FD as u64 { return Err(EINVAL); }
-    (minimo as usize..MAX_FD).find(|&i| tabela().fds[i].is_none()).ok_or(EMFILE)
+    let n = (minimo as usize..MAX_FD).find(|&i| tabela().fds.get(i).is_none_or(Option::is_none)).ok_or(EMFILE)?;
+    alcanca(n)?;
+    Ok(n)
+}
+fn alcanca(n: usize) -> Resultado<()> {
+    let v = &mut tabela().fds;
+    if n >= v.len() {
+        v.try_reserve(n + 1 - v.len()).map_err(|_| ENOMEM)?;
+        v.resize(n + 1, None);
+    }
+    Ok(())
+}
+fn fecha_varios(de: u64, ate: u64, marcas: u64) -> Resultado {
+    if de > ate || marcas & !6 != 0 { return Err(EINVAL); }
+    for n in de..(ate.saturating_add(1)).min(tabela().fds.len() as u64) {
+        let Ok(d) = fd(n) else { continue };
+        if marcas & 4 != 0 { tabela().fds[n as usize] = Some(Fd { fecha: true, ..d }); } else { let _ = fecha(n); }
+    }
+    Ok(0)
+}
+
+// Quanto cabe e quanto sobra: o que a memoria do computador aguenta
+fn espaco(p: u64) -> Resultado {
+    let (tudo, livre) = (memoria::total() as u64, memoria::livres() as u64);
+    devolve(p, &[0x4D44, QUADRO, tudo, livre, livre, 0, 0, 0, 255, QUADRO, 0, 0, 0, 0, 0])
 }
 
 fn pede(c: String, o: Ordem) -> Resultado<Resposta> { guardados::pede(Pedido::Linux(c, o)) }
@@ -303,6 +333,7 @@ fn dup(n: u64, outro: u64, marcas: u64, igual: bool) -> Resultado {
     if marcas & !CLOEXEC != 0 || n == outro && !igual { return Err(EINVAL); }
     if outro >= MAX_FD as u64 { return Err(EBADF); }
     if outro != n {
+        alcanca(outro as usize)?;
         if fd(outro).is_ok() { fecha(outro)?; }
         abertura(d.indice)?.usos += 1;
         tabela().fds[outro as usize] = Some(Fd { indice: d.indice, fecha: marcas != 0 });
@@ -551,7 +582,7 @@ fn transfere(n: u64, p: u64, tam: u64, grava: bool, vetor: bool, pos: Option<u64
 
 fn sync() -> Resultado {
     let mut r = Ok(0);
-    for k in 0..MAX_FD {
+    for k in 0..tabela().fds.len() {
         if let Ok(Tipo::Arquivo(i)) = aberto(k as u64).map(|a| a.tipo) {
             if let Err(e) = sincroniza(i) { r = Err(e); }
         }
@@ -772,6 +803,14 @@ fn aplica(q: &Quadro) -> Resultado {
         82 => muda(AT_FDCWD, a, AT_FDCWD, b, 0),
         83 => altera(AT_FDCWD, a, Ordem::Criar),
         84 => altera(AT_FDCWD, a, Ordem::Apagar(true)),
+        // Donos nao mudam, e a FAT nao tem ligacoes entre arquivos
+        86 | 88 | 265 | 266 => Err(EPERM),
+        92 | 94 => acesso(AT_FDCWD, a, 0, 0),
+        93 => { fd(a)?; Ok(0) }
+        260 => if e & 0x1000 != 0 { fd(a)?; Ok(0) } else { acesso(a, b, 0, 0) },
+        137 => { ve(AT_FDCWD, a, 0, false)?; espaco(b) }
+        138 => { fd(a)?; espaco(b) }
+        436 => fecha_varios(a, b, c),
         85 => abre(AT_FDCWD, a, CRIA | TRUNCA | 1),
         87 => altera(AT_FDCWD, a, Ordem::Apagar(false)),
         89 => link(AT_FDCWD, a, b, c),
