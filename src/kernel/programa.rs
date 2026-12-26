@@ -150,12 +150,12 @@ pub fn chamada(q: &mut Quadro) {
 }
 
 fn mais_memoria(bytes: u64) -> Option<u64> {
-    let inicio = tarefas::programa().monte_fim;
+    let inicio = tarefas::mapa().monte_fim;
     let fim = inicio.checked_add(bytes)?.checked_next_multiple_of(QUADRO)?;
     // Longe da pilha, com sobra
     if bytes == 0 || fim > PILHA_FIM - (1 << 30) { return None; }
     da_memoria(inicio, fim, DADOS | ESCRITA)?;
-    tarefas::programa().monte_fim = fim;
+    tarefas::mapa().monte_fim = fim;
     Some(inicio)
 }
 
@@ -250,14 +250,14 @@ fn copia(para: u64, dados: &[u8]) -> Option<()> {
 }
 
 /// Um programa pronto para comecar. `guarda`: se ele tem uma pasta em `dados`.
-pub struct Programa { pub nome: String, pub bytes: Vec<u8>, pub linux: bool, pub guarda: bool }
+pub struct Programa { pub nome: String, caminho: String, pub bytes: Vec<u8>, pub linux: bool, pub guarda: bool }
 
 /// Se a pasta e um programa: o ELF e a ficha dele, lado a lado
 pub fn em_pasta(c: &str) -> bool { [casa::PROGRAMA, casa::FICHA].iter().all(|n| disco::acha(&format!("{c}/{n}")).is_some_and(|a| !a.pasta)) }
 
 /// Os que vem com o sistema tem preferencia; depois, a pasta `programas` do disco
 pub fn acha(nome: &str) -> Option<Programa> {
-    if let Some((n, b)) = DE_DENTRO.iter().find(|p| p.0.eq_ignore_ascii_case(nome)) { return Some(Programa { nome: String::from(*n), bytes: b.to_vec(), linux: false, guarda: true }); }
+    if let Some((n, b)) = DE_DENTRO.iter().find(|p| p.0.eq_ignore_ascii_case(nome)) { return Some(Programa { nome: String::from(*n), caminho: String::new(), bytes: b.to_vec(), linux: false, guarda: true }); }
     if nome.is_empty() || nome.starts_with('.') || nome.contains(['/', '\\', ':']) { return None; }
     le(&format!("programas/{nome}"))
 }
@@ -267,6 +267,19 @@ pub fn de_linux(pasta: &str) -> bool {
     disco::le(&format!("{pasta}/{}", casa::FICHA), 4096).is_some_and(|(b, _)| {
         String::from_utf8_lossy(&b).lines().filter_map(|l| l.split_once('=')).any(|(a, b)| a.trim().eq_ignore_ascii_case("para") && b.trim().eq_ignore_ascii_case("linux"))
     })
+}
+
+/// O tamanho de um programa de Linux que esta em uma pasta
+pub fn instalado(pasta: &str) -> Option<usize> {
+    if !em_pasta(pasta) || !de_linux(pasta) { return None; }
+    Some(disco::acha(&format!("{pasta}/{}", casa::PROGRAMA))?.tam)
+}
+
+/// Um programa de Linux inteiro na faixa dos programas, com a pilha: o comeco, a tabela de partes e quantas sao
+pub fn carrega_linux(dados: &[u8]) -> Option<(u64, u64, u64)> {
+    let r = Elf(dados).carrega(true)?;
+    da_memoria(PILHA_FIM - linux::PILHA_TAM, PILHA_FIM, DADOS | ESCRITA)?;
+    Some(r)
 }
 
 /// Um arquivo, ou a pasta de um programa
@@ -280,12 +293,12 @@ pub fn le(caminho: &str) -> Option<Programa> {
     let linux = pasta.is_some_and(de_linux);
     // O apelido 8.3 e o nome longo tem de abrir os mesmos dados.
     let nome = if linux { disco::acha(pasta?)?.nome } else { nome };
-    Some(Programa { nome, bytes, linux, guarda: casa::tem_dados(&arquivo) })
+    Some(Programa { nome, caminho: pasta.map_or(String::new(), String::from), bytes, linux, guarda: casa::tem_dados(&arquivo) })
 }
 
 /// Abre o programa. Atras, o terminal continua livre; senao, so volta quando o programa sair da frente.
 pub fn roda(nome: &str, p: Programa, texto: &str, atras: bool) {
-    let Programa { bytes: arquivo, linux, guarda, nome: original } = p;
+    let Programa { bytes: arquivo, linux, guarda, nome: original, caminho } = p;
     let nome = if linux { &original } else { nome };
     let guarda = guarda && (!linux || disco::nome_serve(nome).is_ok());
     let Some(vaga) = tarefas::vaga() else {
@@ -294,19 +307,20 @@ pub fn roda(nome: &str, p: Programa, texto: &str, atras: bool) {
     };
     if linux && !linux::disponivel() { return; }
     let disco = if linux && guarda { disco::Dados::escolhe() } else { None };
-    let pronto = Elf(&arquivo).carrega(linux).and_then(|(inicio, tabela, n)| {
-        let pilha = if linux { linux::PILHA_TAM } else { PILHA_TAM };
-        da_memoria(PILHA_FIM - pilha, PILHA_FIM, DADOS | ESCRITA)?;
-        if linux {
-            let (rsp, estado) = linux::pilha(nome, texto, inicio, tabela, n, disco)?;
-            Some((inicio, rsp, 0, 0, Some(estado)))
-        } else {
+    let pronto = if linux {
+        carrega_linux(&arquivo).and_then(|p| {
+            let (rsp, estado) = linux::comeca(nome, texto, caminho, p, disco)?;
+            Some((p.0, rsp, 0, 0, Some(estado)))
+        })
+    } else {
+        Elf(&arquivo).carrega(false).and_then(|(inicio, ..)| {
+            da_memoria(PILHA_FIM - PILHA_TAM, PILHA_FIM, DADOS | ESCRITA)?;
             let texto = &texto.as_bytes()[..texto.len().min(TEXTO_MAX)];
             let onde = PILHA_FIM - TEXTO_MAX as u64;
             copia(onde, texto)?;
             Some((inicio, onde - 8, onde, texto.len() as u64, None))
-        }
-    });
+        })
+    };
     drop(arquivo);
     let Some((inicio, rsp, onde, tam, estado)) = pronto else {
         diz!("  Esse arquivo nao e um programa do tipo esperado, ou nao coube na memoria.");

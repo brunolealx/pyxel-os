@@ -4,13 +4,15 @@ use core::mem::take;
 use core::ptr::addr_of_mut;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 
-use super::{disco, tarefas};
+use super::{disco, programa, tarefas};
 
 pub const NOME_MAX: usize = 100;
 pub const ARQUIVO_MAX: usize = 16 << 20;
 const PASTA: &str = "dados";
 
-pub enum Pedido { Le(String), Grava(String, Vec<u8>), Apaga(String), Lista, Linux(String, Ordem) }
+pub enum Pedido { Le(String), Grava(String, Vec<u8>), Apaga(String), Lista, Linux(String, Ordem),
+    /// Um programa de Linux instalado: o conteudo, ou so se ele existe. O caminho vem do kernel, e nao do programa.
+    Programa(String), Instalado(String) }
 pub enum Ordem {
     Ver(bool), Abrir { cria: bool, exclusivo: bool, escrita: bool, trunca: bool, pasta: bool, cabe: usize },
     Listar, Criar, Apagar(bool), Mudar(String, bool), Salvar(usize),
@@ -49,6 +51,8 @@ pub fn atende() {
             Some((t.numero, pasta, disco, p))
         }) else { break };
         let r = match (pasta, p) {
+            (_, Pedido::Programa(c)) => programa::le(&c).filter(|p| p.linux).map(|p| Resposta::Bytes(p.bytes)).ok_or(ENOENT),
+            (_, Pedido::Instalado(c)) => programa::instalado(&c).map(|tam| Resposta::Item(false, tam)).ok_or(ENOENT),
             (Some(pasta), Pedido::Linux(c, o)) => linux(&pasta, disco, &c, o),
             (None, Pedido::Linux(c, o)) => sem_disco(&c, o),
             (Some(pasta), p) => faz(&pasta, p).map(Resposta::Bytes).ok_or(EIO),
@@ -87,7 +91,7 @@ fn faz(pasta: &str, p: Pedido) -> Option<Vec<u8>> {
     let onde = |n: &str| format!("{pasta}/{n}");
     let vazio = |feito: disco::Feito| feito.ok().map(|_| Vec::new());
     match p {
-        Pedido::Linux(..) => None,
+        Pedido::Linux(..) | Pedido::Programa(_) | Pedido::Instalado(_) => None,
         Pedido::Le(n) => disco::le(&onde(&n), ARQUIVO_MAX).filter(|(b, tam)| b.len() == *tam).map(|a| a.0),
         Pedido::Apaga(n) => {
             let c = onde(&n);

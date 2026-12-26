@@ -50,6 +50,8 @@ O programa pode abrir até 64 descritores, contando teclado e saídas. Cada arqu
 
 O terminal grava quando a última abertura é fechada ou quando o programa pede para sincronizar. Se o programa sair, falhar ou for parado com Ctrl+C, o terminal grava o que ficou pendente antes do próximo comando. Se o disco recusar, aparece um aviso.
 
+Os programas de Linux instalados aparecem em `/bin`, só para abrir: `/bin/notas` abre `programas/notas`. O programa aberto assim usa a pasta de dados de quem o abriu.
+
 Os nomes `/dev/null`, `/dev/zero`, `/dev/tty`, `/dev/random` e `/dev/urandom` funcionam sem criar arquivos no disco. Os nomes no FAT seguem as regras do disco, inclusive para maiúsculas e minúsculas. Ainda não há links nem permissões de Linux.
 
 ## Ainda não existe

@@ -2,7 +2,7 @@
 
 A história, o estado e o rumo do projeto, para o Bruno e para qualquer Claude que comece sem ter visto as conversas. As regras de trabalho estão no [`CLAUDE.md`](../CLAUDE.md), e o que cada comando faz, no [`README.md`](../README.md).
 
-Retrato de 26/12/2026, com o Pyxel OS na v1.36 e o Pyxel Linux na 0.1.9. Se o `git log` mostrar versões mais novas, ele vale mais que este texto.
+Retrato de 26/12/2026, com o Pyxel OS na v1.37 e o Pyxel Linux na 0.1.9. Se o `git log` mostrar versões mais novas, ele vale mais que este texto.
 
 ## Em resumo
 
@@ -32,6 +32,7 @@ Tudo começou em 25/12/2026. As horas são as de Brasília.
 | 26/12, 9h06 a 9h50 | v1.29: internet segura (HTTPS), o comando `baixar` e arquivos para os programas |
 | 26/12, 10h | v1.30: comando comprido não perde letras, e testes de gravação ao acaso, com disco cheio e queda de luz |
 | 26/12, 14h | v1.36: programas de Linux com arquivos em `dados/NOME`, fios (threads) e sinais |
+| 26/12, 15h | v1.37: programas de Linux que abrem outros programas, e rede com várias conexões |
 | 26/12, 12h30 | v1.35: o atendimento passo a passo, por opções numeradas, como o Bruno pediu |
 | 26/12, 12h | v1.34: a casa do Pyxel, com quatro pastas e o arquivo primeiro (`docs/CASA.md`) |
 | 26/12, 11h30 | v1.33: o primeiro programa de Linux roda no kernel próprio |
@@ -45,13 +46,13 @@ A lista de versões está no `README.md`, e o que cada uma mudou e testou, nos [
 
 ### Kernel próprio (`src/kernel/`)
 
-**Estado:** funciona no QEMU. Na v1.36, os 183 casos do `testes/kernel.py` e as 8.067 conferências do `testes/cripto.py` passaram.
+**Estado:** funciona no QEMU. Na v1.37, os 185 casos do `testes/kernel.py` e as 8.067 conferências do `testes/cripto.py` passaram.
 
 **Já faz:** memória, timer, teclado, mouse, janela, até 15 programas isolados, quatro tipos de USB, rede com cabo, download por HTTPS, leitura dos discos mais comuns, gravação em pendrive e disco virtio com FAT, e arquivos para os programas. A lista completa está no `README.md`.
 
 **Limites conhecidos:**
 
-- Usa um núcleo só do processador, e um programa não abre outro.
+- Usa um núcleo só do processador, e só os programas de Linux abrem outros.
 - Não tem Wi-Fi.
 - O HTTPS é só TLS 1.3, sem AES-256 e sem conteúdo comprimido, com até 128 MB por arquivo. Não verifica se um certificado foi cancelado, e a validade tem 14 horas de folga, porque o relógio pode estar em qualquer fuso.
 - A criptografia foi escrita aqui e ninguém de fora a revisou. Pense nisso antes de passar um login por ela.
@@ -144,7 +145,7 @@ O caminho até o Claude Code rodar no kernel próprio:
 1. **Rede:** DHCP, DNS e TCP já funcionam no QEMU. A nova pilha IPv4 em `src/kernel/tomadas.rs` compartilha a placa com `claude` e `baixar`. Aceita 32 tomadas por programa e 128 ao todo, com TCP e UDP. Só abre servidores TCP locais.
    - `test tomadas` confere a volta local, os limites e pacotes inválidos. O caso `tomadas na rede movimentada` de `testes/kernel.py` acrescenta quatro conexões simultâneas com o computador de fora. Falta rodar essa prova no QEMU e ligar as tomadas às chamadas do Linux.
 2. **Internet segura e arquivos dos programas:** feitos na v1.29 e testados no QEMU, com TLS 1.3, o comando `baixar`, e programas que guardam arquivos em `dados/NOME`.
-3. **Imitar o Linux** até rodar o Claude Code. A v1.33 abriu programas estáticos e realocáveis (static-pie), com tela, teclado, memória e relógio. Eles ficam em `programas/NOME`, com uma ficha que diz `para = linux`. A segunda etapa acrescenta arquivos e pastas em `src/kernel/linux/arquivos.rs`. Cada programa vê `dados/NOME` como sua raiz, com os limites descritos em [CASA.md](CASA.md). Só o terminal usa o disco, inclusive para gravar o que ficou aberto quando o programa parou. O mapeamento de arquivo copia os dados e só aceita `MAP_SHARED` para leitura. Os testes com musl estão em `testes/linux/arquivos.rs` e `testes/kernel.py`. Os fios (threads) ficam em `src/kernel/linux/fios.rs`: cada um é uma tarefa do mesmo grupo, com `clone` e `futex`. Os sinais chegam ao programa (`src/kernel/linux/sinais.rs`): ele pode tratar o Ctrl+C, e um segundo Ctrl+C em até 3 segundos o fecha de qualquer jeito. Faltam processos, rede e programas grandes. O FAT não guarda permissões nem links.
+3. **Imitar o Linux** até rodar o Claude Code. A v1.33 abriu programas estáticos e realocáveis (static-pie), com tela, teclado, memória e relógio. Eles ficam em `programas/NOME`, com uma ficha que diz `para = linux`. A segunda etapa acrescenta arquivos e pastas em `src/kernel/linux/arquivos.rs`. Cada programa vê `dados/NOME` como sua raiz, com os limites descritos em [CASA.md](CASA.md). Só o terminal usa o disco, inclusive para gravar o que ficou aberto quando o programa parou. O mapeamento de arquivo copia os dados e só aceita `MAP_SHARED` para leitura. Os testes com musl estão em `testes/linux/arquivos.rs` e `testes/kernel.py`. Os fios (threads) ficam em `src/kernel/linux/fios.rs`: cada um é uma tarefa do mesmo grupo, com `clone` e `futex`. Os sinais chegam ao programa (`src/kernel/linux/sinais.rs`): ele pode tratar o Ctrl+C, e um segundo Ctrl+C em até 3 segundos o fecha de qualquer jeito. Os processos ficam em `processos.rs` (`fork`, `vfork`, `wait4`) e `abre.rs` (`execve`, com `#!`); os canos, `poll`, `select`, `epoll`, `eventfd` e `timerfd`, em `espera.rs`; e o terminal, por linha ou letra por letra, em `teclas.rs`. O `fork` copia a memória inteira. Um programa e os que ele abriu são uma família: aparecem como um só em `abertos`, usam a mesma pasta de dados e acabam junto com o primeiro. No modo letra por letra o Ctrl+C é do programa, e quatro em dois segundos o fecham de qualquer jeito. A rede com várias conexões está em `src/kernel/tomadas.rs`, ainda sem ligação com os programas de Linux. Faltam essa ligação e os programas grandes. O FAT não guarda permissões nem links.
 4. **O kernel próprio no menu do pendrive:** feito no Pyxel Linux 0.1.9 e testado no QEMU. Falta ver em um computador de verdade. Ele ainda não se atualiza sem passar pelo Pyxel Linux.
 
 Em qualquer ordem:

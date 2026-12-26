@@ -4,19 +4,20 @@ use super::*;
 use crate::kernel::{disco, guardados::{self, no, Ordem, Pedido, Resposta, ARQUIVO_MAX, CAMINHO_MAX}};
 use alloc::string::String;
 use core::mem::take;
+use super::espera::{self, Ponta};
 
 pub const MAX_FD: usize = 64;
 const TOTAL: usize = 32 << 20;
-const AT_FDCWD: u64 = -100i64 as u64;
+pub const AT_FDCWD: u64 = -100i64 as u64;
 const AT_EMPTY_PATH: u64 = 0x1000;
 const CRIA: u64 = 0o100;
 const EXCL: u64 = 0o200;
 const TRUNCA: u64 = 0o1000;
 const FIM: u64 = 0o2000;
-const NAO_ESPERA: u64 = 0o4000;
+pub const NAO_ESPERA: u64 = 0o4000;
 const PASTA: u64 = 0o200000;
 const NAO_SEGUE: u64 = 0o400000;
-const CLOEXEC: u64 = 0o2000000;
+pub const CLOEXEC: u64 = 0o2000000;
 const ENOENT: i64 = 2;
 const EEXIST: i64 = 17;
 const ENOTDIR: i64 = 20;
@@ -29,7 +30,11 @@ const EROFS: i64 = 30;
 const ENAMETOOLONG: i64 = 36;
 
 #[derive(Clone, Copy, PartialEq)]
-enum Tipo { Terminal, Nulo, Zero, Sorte, Pasta(usize), Arquivo(usize) }
+pub enum Tipo {
+    Terminal, Nulo, Zero, Sorte, Pasta(usize), Arquivo(usize),
+    /// De onde se le, e para onde se escreve. Um cano so tem um dos dois; uma conversa (socketpair), os dois.
+    Cano(Option<Ponta>, Option<Ponta>), Conta(Ponta), Relogio(Ponta), Lista(Ponta),
+}
 
 impl Tipo {
     fn no(self) -> Option<usize> {
@@ -38,13 +43,39 @@ impl Tipo {
 }
 
 #[derive(Clone, Copy)]
-struct Abertura { tipo: Tipo, pos: u64, marcas: u64 }
+pub struct Abertura { pub tipo: Tipo, pos: u64, pub marcas: u64, usos: usize, pub serie: u64 }
+
+// Os indices sobrevivem ao crescimento da lista, referencias nao.
+static mut ABERTOS: Vec<Option<Abertura>> = Vec::new();
+fn abertos() -> &'static mut Vec<Option<Abertura>> { unsafe { &mut *core::ptr::addr_of_mut!(ABERTOS) } }
+pub(super) fn abertura(i: usize) -> Resultado<&'static mut Abertura> { abertos().get_mut(i).and_then(Option::as_mut).ok_or(EBADF) }
+
+pub(super) fn inclui(tipo: Tipo, marcas: u64, fecha: bool) -> Resultado<Fd> {
+    let v = abertos();
+    let indice = v.iter().position(Option::is_none).unwrap_or(v.len());
+    if indice == v.len() {
+        v.try_reserve(1).map_err(|_| ENOMEM)?;
+        v.push(None);
+    }
+    v[indice] = Some(Abertura { tipo, pos: 0, marcas, usos: 1, serie: espera::serie() });
+    Ok(Fd { indice, fecha })
+}
+
+fn solta(d: Fd, saiu: bool) {
+    let Ok(a) = abertura(d.indice) else { return };
+    a.usos -= 1;
+    if a.usos != 0 { return; }
+    let tipo = a.tipo;
+    abertos()[d.indice] = None;
+    if let Some(i) = tipo.no() { guardados::solta(i, saiu); } else { espera::larga(tipo); }
+    if abertos().iter().all(Option::is_none) { *abertos() = Vec::new(); }
+}
+
 #[derive(Clone, Copy)]
-struct Fd { indice: usize, fecha: bool }
+pub struct Fd { indice: usize, fecha: bool }
 
 pub struct Tabela {
     fds: [Option<Fd>; MAX_FD],
-    abertos: [Option<Abertura>; MAX_FD],
     atual: Option<usize>,
     mascara: u64,
     // A tarefa pode ser parada em qualquer espera, sem voltar pela pilha.
@@ -54,20 +85,34 @@ pub struct Tabela {
 }
 
 impl Tabela {
-    pub fn nova() -> Self {
+    pub fn nova() -> Option<Self> {
         let mut t = Self {
-            fds: [None; MAX_FD], abertos: [None; MAX_FD], atual: None, mascara: 0o022,
+            fds: [None; MAX_FD], atual: None, mascara: 0o022,
             caminho: String::new(), temporario: None, lista: Vec::new(),
         };
         for i in 0..3 {
-            t.fds[i] = Some(Fd { indice: i, fecha: false });
-            t.abertos[i] = Some(Abertura { tipo: Tipo::Terminal, pos: 0, marcas: (i != 0) as u64 });
+            let Ok(d) = inclui(Tipo::Terminal, (i != 0) as u64, false) else { t.fecha(); return None };
+            t.fds[i] = Some(d);
         }
-        t
+        Some(t)
+    }
+
+    pub fn herda(&self) -> Resultado<Self> {
+        if let Some(i) = self.atual { no(i)?.usos += 1; }
+        let mut t = Self { fds: [None; MAX_FD], atual: self.atual, mascara: self.mascara,
+            caminho: String::new(), temporario: None, lista: Vec::new() };
+        for (k, d) in self.fds.iter().enumerate() {
+            if let Some(d) = d {
+                let Ok(a) = abertura(d.indice) else { t.fecha(); return Err(EBADF) };
+                a.usos += 1;
+                t.fds[k] = Some(*d);
+            }
+        }
+        Ok(t)
     }
 
     fn arquivos(&self) -> impl Iterator<Item = usize> + '_ {
-        self.abertos.iter().flatten().filter_map(|a| match a.tipo { Tipo::Arquivo(i) => Some(i), _ => None }).chain(self.temporario)
+        self.fds.iter().flatten().filter_map(|d| match abertura(d.indice).ok()?.tipo { Tipo::Arquivo(i) => Some(i), _ => None }).chain(self.temporario)
     }
 
     fn cabe(&self, menos: Option<usize>) -> Resultado<usize> {
@@ -82,7 +127,8 @@ impl Tabela {
     }
 
     pub fn fecha(&self) {
-        for i in self.abertos.iter().flatten().filter_map(|a| a.tipo.no()).chain(self.atual).chain(self.temporario) {
+        for d in self.fds.iter().flatten() { solta(*d, true); }
+        for i in self.atual.into_iter().chain(self.temporario) {
             guardados::solta(i, true);
         }
     }
@@ -90,16 +136,32 @@ impl Tabela {
 
 fn tabela() -> &'static mut Tabela { &mut estado().arquivos }
 fn fd(n: u64) -> Resultado<Fd> { tabela().fds.get(n as usize).copied().flatten().ok_or(EBADF) }
-fn aberto(n: u64) -> Resultado<&'static mut Abertura> {
+pub(super) fn aberto(n: u64) -> Resultado<&'static mut Abertura> {
     let i = fd(n)?.indice;
-    tabela().abertos[i].as_mut().ok_or(EBADF)
+    abertura(i)
+}
+
+/// Quem cria ou fecha um numero precisa da vez: outro fio pode ter escolhido o mesmo, e estar esperando o disco
+pub(super) fn com_vez(faz: impl FnOnce() -> Resultado) -> Resultado {
+    guardados::entra();
+    let r = faz();
+    guardados::sai(tarefas::atual().numero);
+    r
+}
+pub(super) fn numero_de(d: Fd) -> Resultado {
+    let n = vaga(0).inspect_err(|_| solta(d, false))?;
+    tabela().fds[n] = Some(d);
+    Ok(n as u64)
+}
+pub(super) fn com_indice(n: u64) -> Resultado<(usize, Abertura)> { let d = fd(n)?; Ok((d.indice, *abertura(d.indice)?)) }
+pub(super) fn fecha_no_exec() { for n in 0..MAX_FD as u64 { if fd(n).is_ok_and(|d| d.fecha) { let _ = fecha(n); } } }
+
+/// Um arquivo do programa, para um exec. Devolve o no, que conta como em uso.
+pub(super) fn para_abrir(c: String) -> Resultado<usize> {
+    match adquire(c, 0)? { Tipo::Arquivo(i) => Ok(i), t => { if let Some(i) = t.no() { guardados::solta(i, false); } Err(EACCES) } }
 }
 
 pub(super) fn terminal(n: u64) -> Resultado<bool> { Ok(aberto(n)?.tipo == Tipo::Terminal) }
-pub(super) fn eventos(n: u64) -> Resultado<u16> {
-    Ok(match aberto(n)?.marcas & 3 { 0 => 1, 1 => 4, _ => 5 })
-}
-
 fn vaga(minimo: u64) -> Resultado<usize> {
     if minimo >= MAX_FD as u64 { return Err(EINVAL); }
     (minimo as usize..MAX_FD).find(|&i| tabela().fds[i].is_none()).ok_or(EMFILE)
@@ -107,7 +169,7 @@ fn vaga(minimo: u64) -> Resultado<usize> {
 
 fn pede(c: String, o: Ordem) -> Resultado<Resposta> { guardados::pede(Pedido::Linux(c, o)) }
 
-fn copia(s: &str) -> Resultado<String> {
+pub(super) fn copia(s: &str) -> Resultado<String> {
     let mut r = String::new();
     r.try_reserve_exact(s.len()).map_err(|_| ENOMEM)?;
     r.push_str(s);
@@ -128,7 +190,7 @@ fn base(dir: u64) -> Resultado<&'static str> {
 }
 
 // Le ate o zero sem exigir acesso a pagina seguinte.
-fn caminho(dir: u64, p: u64) -> Resultado<String> {
+pub(super) fn caminho(dir: u64, p: u64) -> Resultado<String> {
     let mut b = [0; CAMINHO_MAX];
     let mut fim = 0;
     loop {
@@ -142,7 +204,13 @@ fn caminho(dir: u64, p: u64) -> Resultado<String> {
     }
     if fim == 0 { return Err(ENOENT); }
     let s = core::str::from_utf8(&b[..fim]).map_err(|_| EINVAL)?;
-    let raiz = if s.starts_with('/') { "/" } else { base(dir)? };
+    junta(if s.starts_with('/') { "/" } else { base(dir)? }, s)
+}
+
+/// Um caminho que comeca na raiz, sem nada para subir
+pub(super) fn resolve(s: &str) -> Resultado<String> { junta("/", s) }
+
+fn junta(raiz: &str, s: &str) -> Resultado<String> {
     let mut r = String::new();
     r.try_reserve_exact(raiz.len().checked_add(s.len() + 1).ok_or(ENAMETOOLONG)?).map_err(|_| ENOMEM)?;
     r.push_str(raiz.trim_end_matches('/'));
@@ -179,16 +247,18 @@ fn sincroniza(i: usize) -> Resultado {
     Ok(0)
 }
 
-fn fecha(n: u64) -> Resultado {
-    let a = fd(n)?.indice;
-    tabela().fds[n as usize] = None;
-    if tabela().fds.iter().flatten().any(|d| d.indice == a) { return Ok(0); }
+pub(super) fn fecha(n: u64) -> Resultado {
+    let d = fd(n)?;
+    // Ate o disco responder a tarefa ainda responde pela ultima referencia.
     let mut r = Ok(0);
-    if let Some(i) = tabela().abertos[a].ok_or(EBADF)?.tipo.no() {
-        if no(i)?.usos == 1 { r = sincroniza(i); }
-        guardados::solta(i, false);
+    let a = abertura(d.indice)?;
+    if a.usos == 1 {
+        if let Some(i) = a.tipo.no() {
+            if no(i)?.usos == 1 { r = sincroniza(i); }
+        }
     }
-    tabela().abertos[a] = None;
+    tabela().fds[n as usize] = None;
+    solta(d, r.is_err());
     r
 }
 
@@ -198,12 +268,13 @@ fn dup(n: u64, outro: u64, marcas: u64, igual: bool) -> Resultado {
     if outro >= MAX_FD as u64 { return Err(EBADF); }
     if outro != n {
         if fd(outro).is_ok() { fecha(outro)?; }
+        abertura(d.indice)?.usos += 1;
         tabela().fds[outro as usize] = Some(Fd { indice: d.indice, fecha: marcas != 0 });
     }
     Ok(outro)
 }
 
-fn fcntl(n: u64, op: u64, v: u64) -> Resultado {
+pub(super) fn fcntl(n: u64, op: u64, v: u64) -> Resultado {
     let d = fd(n)?;
     match op {
         0 | 1030 => dup(n, vaga(v)? as u64, if op == 0 { 0 } else { CLOEXEC }, false),
@@ -262,11 +333,15 @@ fn abre(dir: u64, p: u64, m: u64) -> Resultado {
     if m & !(3 | CRIA | EXCL | 0o400 | TRUNCA | FIM | NAO_ESPERA | 0o100000 | PASTA | NAO_SEGUE | CLOEXEC) != 0
         || m & 3 == 3 || m & (PASTA | CRIA) == (PASTA | CRIA) { return Err(EINVAL); }
     let n = vaga(0)?;
-    let i = tabela().abertos.iter().position(Option::is_none).ok_or(EMFILE)?;
     let tipo = adquire(caminho(dir, p)?, m)?;
     let marcas = m & (3 | FIM | NAO_ESPERA | PASTA | NAO_SEGUE | 0o100000);
-    tabela().abertos[i] = Some(Abertura { tipo, pos: 0, marcas });
-    tabela().fds[n] = Some(Fd { indice: i, fecha: m & CLOEXEC != 0 });
+    match inclui(tipo, marcas, m & CLOEXEC != 0) {
+        Ok(d) => tabela().fds[n] = Some(d),
+        Err(e) => {
+            if let Some(i) = tipo.no() { guardados::solta(i, true); }
+            return Err(e);
+        }
+    }
     Ok(n as u64)
 }
 
@@ -281,8 +356,8 @@ fn busca(n: u64, onde: u64, de: u64) -> Resultado {
     let fim = match a.tipo {
         Tipo::Arquivo(i) => no(i)?.dados.len() as u64,
         Tipo::Pasta(_) => 0,
-        Tipo::Terminal => return Err(ESPIPE),
-        _ => return Ok(0),
+        Tipo::Nulo | Tipo::Zero | Tipo::Sorte => return Ok(0),
+        _ => return Err(ESPIPE),
     };
     let base = match de { 0 => 0, 1 => a.pos, 2 => fim, _ => return Err(EINVAL) };
     a.pos = base.checked_add_signed(onde as i64).filter(|&v| v <= i64::MAX as u64).ok_or(EINVAL)?;
@@ -362,10 +437,12 @@ fn transfere(n: u64, p: u64, tam: u64, grava: bool, vetor: bool, pos: Option<u64
     if a.marcas & 3 == if grava { 0 } else { 1 } { return Err(EBADF); }
     if let Tipo::Pasta(_) = a.tipo { return Err(EISDIR); }
     if pos.is_some_and(|v| v > i64::MAX as u64) { return Err(EINVAL); }
-    if pos.is_some() && a.tipo == Tipo::Terminal { return Err(ESPIPE); }
-    let max = if matches!(a.tipo, Tipo::Arquivo(_)) { ARQUIVO_MAX as u64 } else { MAX };
+    let especial = matches!(a.tipo, Tipo::Cano(..) | Tipo::Conta(_) | Tipo::Relogio(_) | Tipo::Lista(_));
+    if pos.is_some() && (especial || a.tipo == Tipo::Terminal) { return Err(ESPIPE); }
+    let max = if matches!(a.tipo, Tipo::Arquivo(_)) { ARQUIVO_MAX as u64 } else if especial { LIMITE } else { MAX };
     let mut total = vetores(p, tam, vetor, grava, max)?;
     if total == 0 { return Ok(0); }
+    if especial { return espera::transfere(a.tipo, a.marcas, total, grava); }
     let mut de = pos.unwrap_or(a.pos);
     if let Tipo::Arquivo(i) = a.tipo {
         let fim = no(i)?.dados.len() as u64;
@@ -397,9 +474,7 @@ fn transfere(n: u64, p: u64, tam: u64, grava: bool, vetor: bool, pos: Option<u64
                 }
                 Tipo::Terminal if grava => escreve(aqui, pedaco)?,
                 Tipo::Terminal => {
-                    let r = teclado(aqui, pedaco)?;
-                    if !estado().pronta { return Ok(feito + r); }
-                    r
+                    return teclado(aqui, pedaco, a.marcas);
                 }
                 _ if grava => pedaco,
                 Tipo::Nulo => return Ok(0),
@@ -410,7 +485,7 @@ fn transfere(n: u64, p: u64, tam: u64, grava: bool, vetor: bool, pos: Option<u64
                     r
                 }
                 Tipo::Sorte => aleatorio(aqui, pedaco, 0)?,
-                Tipo::Pasta(_) => return Err(EISDIR),
+                _ => return Err(EISDIR),
             };
             feito += quantos;
             dentro += quantos;
@@ -424,7 +499,7 @@ fn transfere(n: u64, p: u64, tam: u64, grava: bool, vetor: bool, pos: Option<u64
 fn sync() -> Resultado {
     let mut r = Ok(0);
     for k in 0..MAX_FD {
-        if let Some(Abertura { tipo: Tipo::Arquivo(i), .. }) = tabela().abertos[k] {
+        if let Ok(Tipo::Arquivo(i)) = aberto(k as u64).map(|a| a.tipo) {
             if let Err(e) = sincroniza(i) { r = Err(e); }
         }
     }
@@ -438,7 +513,8 @@ fn numero(c: &str) -> u64 {
 }
 
 fn item(pasta: bool, tam: usize, numero: u64) -> Item {
-    let modo = if pasta { 0o40755 } else { 0o100644 };
+    // O FAT nao diz quem pode ser aberto como programa: todos
+    let modo = if pasta { 0o40755 } else { 0o100755 };
     Item { modo, tam: tam as u64, numero, aparelho: 0, links: if pasta { 2 } else { 1 } }
 }
 
@@ -448,6 +524,9 @@ fn do_tipo(t: Tipo) -> Resultado<Item> {
         let mut a = item(n.pasta, n.dados.len(), numero(&n.c));
         if n.c.is_empty() { a.links = 0; }
         return Ok(a);
+    }
+    if let Some(modo) = match t { Tipo::Cano(Some(_), Some(_)) => Some(0o140777), Tipo::Cano(..) => Some(0o10600), Tipo::Conta(_) | Tipo::Relogio(_) | Tipo::Lista(_) => Some(0o600), _ => None } {
+        return Ok(Item { modo, tam: 0, numero: 5, aparelho: 0, links: 1 });
     }
     let (numero, aparelho) = match t {
         Tipo::Terminal => (1, 0x500), Tipo::Nulo => (2, 0x103),
@@ -468,7 +547,16 @@ fn ve(dir: u64, p: u64, marcas: u64, escrita: bool) -> Resultado<Item> {
     if !escrita {
         if let Some(i) = guardados::procura(&c) { return do_tipo(Tipo::Arquivo(i)); }
     }
-    let Resposta::Item(pasta, tam) = pede(c, Ordem::Ver(escrita))? else { return Err(EIO) };
+    if c == abre::EU && !escrita { return Ok(item(false, 0, ino)); }
+    // Os programas instalados aparecem em /bin, sem poder ser mudados
+    let instalado = abre::instalado(&c).map(abre::no_disco).transpose()?;
+    let virtual_ = matches!(c.as_str(), "/bin" | "/usr" | "/usr/bin");
+    let r = match pede(c, Ordem::Ver(escrita)) {
+        Err(ENOENT) if virtual_ && !escrita => return Ok(item(true, 0, ino)),
+        Err(ENOENT) if !escrita && instalado.is_some() => guardados::pede(Pedido::Instalado(instalado.ok_or(ENOENT)?)),
+        r => { drop(instalado); r }
+    };
+    let Resposta::Item(pasta, tam) = r? else { return Err(EIO) };
     Ok(item(pasta, tam, ino))
 }
 
@@ -593,6 +681,11 @@ fn muda(dir: u64, de: u64, outro: u64, para: u64, marcas: u64) -> Resultado {
 fn link(dir: u64, p: u64, saida: u64, tam: u64) -> Resultado {
     if tam == 0 || tam > i32::MAX as u64 { return Err(EINVAL); }
     confere(saida, tam, true).ok_or(EFAULT)?;
+    if caminho(dir, p)? == abre::EU {
+        let n = estado().exe.len().min(tam as usize);
+        poe(saida, &estado().exe.as_bytes()[..n])?;
+        return Ok(n as u64);
+    }
     ve(dir, p, 0, false)?;
     Err(EINVAL)
 }

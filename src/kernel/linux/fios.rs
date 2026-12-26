@@ -5,7 +5,7 @@ const EAGAIN: i64 = 11;
 const ESRCH: i64 = 3;
 const ETIMEDOUT: i64 = 110;
 
-/// So a forma que cria um fio. A que cria outro programa (fork) ainda nao existe.
+/// clone com CLONE_THREAD.
 pub fn clone(q: &Quadro) -> Resultado {
     const FIO: u64 = 0x50F00; // VM, FS, FILES, SIGHAND, THREAD e SYSVSEM
     const TLS: u64 = 0x80000;
@@ -14,9 +14,9 @@ pub fn clone(q: &Quadro) -> Resultado {
     const SOLTO: u64 = 0x40_0000; // sem efeito desde o Linux 2.6
     const AVISA_FILHO: u64 = 0x100_0000;
     let (marcas, topo, pai, filho, tls) = (q.rdi, q.rsi, q.rdx, q.r10, q.r8);
-    if marcas & 0x100 == 0 { return falta(56); }
     if marcas & !(TLS | AVISA_PAI | LIMPA | SOLTO | AVISA_FILHO) != FIO || topo == 0 { return Err(EINVAL); }
-    let mut novo = Fio { mascara: fio().mascara, ..Fio::NOVO };
+    let mut novo = Fio::NOVO;
+    novo.mascara = fio().mascara;
     novo.fs = if marcas & TLS != 0 { tls } else { unsafe { le_msr(FS_BASE) } };
     if novo.fs != 0 && !(USUARIO..paginas::FIM).contains(&novo.fs) { return Err(EPERM); }
     if marcas & AVISA_PAI != 0 { confere(pai, 4, true).ok_or(EFAULT)?; }
@@ -24,7 +24,7 @@ pub fn clone(q: &Quadro) -> Resultado {
     if marcas & LIMPA != 0 { novo.tid = filho; }
     let mut quadro = *q;
     (quadro.rax, quadro.rsp) = (0, topo);
-    let numero = tarefas::abre_fio(quadro, novo).ok_or(EAGAIN)?.numero;
+    let numero = tarefas::tarefa(tarefas::abre_fio(quadro, novo).ok_or(EAGAIN)?).numero;
     let n = (numero as u32).to_le_bytes();
     if marcas & AVISA_PAI != 0 { poe(pai, &n)?; }
     if marcas & AVISA_FILHO != 0 { poe(filho, &n)?; }
@@ -67,6 +67,7 @@ pub fn futex(onde: u64, ordem: u32, valor: u32, prazo: u64, onde2: u64, valor3: 
             let f = fio();
             (f.dorme, f.acordado) = ((onde, marcas), false);
             tarefas::cede(Espera::Fio(fim));
+            let f = fio();
             f.dorme = (0, 0);
             if core::mem::take(&mut f.acordado) { Ok(0) } else if sinais::chegou_para_mim() { Err(EINTR) } else { Err(ETIMEDOUT) }
         }
