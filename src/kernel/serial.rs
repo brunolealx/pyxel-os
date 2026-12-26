@@ -48,12 +48,16 @@ impl Serial {
     }
 }
 
+pub fn bytes(b: &[u8]) {
+    for &b in b {
+        if b == b'\n' { Serial::byte(b'\r'); }
+        Serial::byte(b);
+    }
+}
+
 impl fmt::Write for Serial {
     fn write_str(&mut self, s: &str) -> fmt::Result {
-        for b in s.bytes() {
-            if b == b'\n' { Self::byte(b'\r'); }
-            Self::byte(b);
-        }
+        bytes(s.as_bytes());
         Ok(())
     }
 }

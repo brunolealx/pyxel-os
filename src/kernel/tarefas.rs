@@ -4,7 +4,7 @@
 //
 // Um programa do Linux pode ter varios fios (threads): cada fio e uma tarefa, e o `grupo` diz qual e a primeira
 // dele. O que e do programa inteiro, como a memoria e o nome, fica na primeira, que so solta a vaga no fim.
-use alloc::{boxed::Box, format, string::String};
+use alloc::{boxed::Box, format, string::String, vec::Vec};
 use core::arch::{asm, global_asm};
 use core::mem::{size_of, take};
 use core::ptr::{addr_of, addr_of_mut};
@@ -96,6 +96,8 @@ pub struct Tarefa {
     pub guarda: bool,
     // O que ela escreveu atras e ainda nao virou uma linha inteira
     linha: String,
+    // Em que parte de uma ordem de terminal ela esta, quando escreve atras
+    escape: u8,
     // O que ela quer do disco, e o que veio. Ficam aqui porque ela pode ser parada enquanto espera.
     pub pedido: Option<Pedido>,
     pub resposta: Option<guardados::Resultado>,
@@ -106,7 +108,7 @@ impl Tarefa {
     const fn nova() -> Self {
         Tarefa {
             viva: false, grupo: 0, nome: String::new(), espera: Espera::Nada, rsp: 0, vm: 0, familia: 0, fpu: Fpu::nova(),
-            linux: None, fio: linux::Fio::NOVO, cor: janela::NORMAL, guarda: false, linha: String::new(), pedido: None, resposta: None, numero: 0,
+            linux: None, fio: linux::Fio::NOVO, cor: janela::NORMAL, guarda: false, linha: String::new(), escape: 0, pedido: None, resposta: None, numero: 0,
         }
     }
 }
@@ -279,6 +281,7 @@ fn atende_pedidos() {
         FRENTE.store(TERMINAL, Relaxed);
         // Para continuar de onde parou, quando voltar
         tarefa(i).linha = super::linha_aberta();
+        super::larga_programa();
         janela::cor(janela::AMARELO);
         diz!("\n  [{} foi para tras, com o numero {i}. Para voltar: frente {i}]", tarefa(i).nome);
         janela::cor(janela::NORMAL);
@@ -471,6 +474,7 @@ fn termina(i: usize, fim: Fim) {
     t.linha = String::new();
     let nome = take(&mut t.nome);
     if FRENTE.load(Relaxed) == i {
+        super::larga_programa();
         janela::cor(janela::AMARELO);
         match fim {
             Fim::Saiu(0) => {}
@@ -510,6 +514,26 @@ pub fn escreve(texto: &str) {
     }
 }
 
+/// O que um programa de Linux escreve. Atras, so o texto: as ordens de terminal nao fazem sentido em uma linha solta.
+pub fn escreve_do_linux(b: &[u8], desce: bool) -> Vec<u8> {
+    if na_frente() { return super::escreve_do_linux(b, desce); }
+    let mut limpo = String::new();
+    let onde = &mut programa().escape;
+    for c in String::from_utf8_lossy(b).chars() {
+        // 1: veio um ESC; 2: uma ordem, ate a letra dela; 3: uma frase, ate um BEL ou outro ESC
+        *onde = match (*onde, c) {
+            (_, '\x1b') => 1,
+            (1, '[') => 2,
+            (1, ']' | 'P' | '_' | '^') => 3,
+            (1, _) | (2, '@'..='~') | (3, '\x07') => 0,
+            (n @ 2..=3, _) => n,
+            (_, c) => { if c == '\t' { limpo.push(' '); } else if !c.is_control() || matches!(c, '\n' | '\r' | '\x08') { limpo.push(c); } 0 }
+        };
+    }
+    escreve(&limpo);
+    Vec::new()
+}
+
 // Linhas vazias nao fazem falta la em cima
 fn solta_linha(i: usize) {
     let t = tarefa(i);
@@ -543,6 +567,8 @@ pub fn leva_para_frente(i: usize) {
     escreve!("{linha}");
     drop(linha);
     FRENTE.store(i, Relaxed);
+    // Quem desenha a tela toda precisa desenhar de novo
+    linux::sinais::tela_mudou(i);
     while !na_frente() {
         cede(Espera::Frente);
         usb::cuida();

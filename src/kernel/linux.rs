@@ -120,7 +120,7 @@ fn so_um<T>(faz: impl FnOnce() -> T) -> T {
     r
 }
 
-const AMBIENTE: [&str; 4] = ["LANG=C", "PATH=/bin:/usr/bin", "HOME=/", "TERM=dumb"];
+const AMBIENTE: [&str; 8] = ["LANG=C.UTF-8", "PATH=/bin:/usr/bin", "HOME=/", "TERM=xterm-256color", "COLORTERM=truecolor", "USER=pessoa", "SHELL=/bin/sh", "TMPDIR=/tmp"];
 
 /// O programa que a pessoa abriu: a pilha dele e o estado
 pub fn comeca(nome: &str, mut texto: &str, origem: String, carga: &elf::Carga, imagem: Rc<Imagem>, disco: Option<super::disco::Dados>) -> Option<(u64, Box<Estado>)> {
@@ -371,10 +371,7 @@ fn escreve(p: u64, tam: u64) -> Resultado {
     while i < tam {
         let n = (tam - i).min(b.len() as u64) as usize;
         le_em(p + i, &mut b[..n]).ok_or(EFAULT)?;
-        for c in &mut b[..n] {
-            if !matches!(*c, 32..=126 | 8 | 10 | 13) { *c = if *c == 9 { b' ' } else { b'?' }; }
-        }
-        tarefas::escreve(core::str::from_utf8(&b[..n]).unwrap());
+        teclas::mostra_texto(&b[..n]);
         i += n as u64;
         pausa();
     }

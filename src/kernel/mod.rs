@@ -71,6 +71,20 @@ pub fn escreve(texto: fmt::Arguments) {
     let _ = fmt::write(unsafe { &mut *addr_of_mut!(LINHA) }, texto);
 }
 
+/// O que um programa de Linux escreve, com as ordens de terminal dele. Devolve o que o terminal responde.
+fn escreve_do_linux(bytes: &[u8], desce: bool) -> alloc::vec::Vec<u8> {
+    serial::bytes(bytes);
+    let r = janela::programa(bytes, desce);
+    let l = unsafe { &mut *addr_of_mut!(LINHA) };
+    // Com ordens de terminal no meio, nao da para refazer a linha depois
+    match core::str::from_utf8(bytes) { Ok(s) if !bytes.contains(&27) => { let _ = fmt::Write::write_str(l, s); } _ => (l.tam, l.x) = (0, 0) }
+    r
+}
+
+fn larga_programa() {
+    if janela::larga_programa() { let _ = fmt::Write::write_str(&mut serial::Serial, "\x1b[?1049l\x1b[?2004l\x1b[?25h\x1b[r\x1b[0m"); }
+}
+
 // A linha que ainda nao terminou, e a cor de cada letra: o que um programa escreve de tras aparece
 // acima dela. Cabe a maior linha que o terminal aceita.
 const LINHA_MAX: usize = 600;
