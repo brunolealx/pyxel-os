@@ -4,9 +4,6 @@
 //! 0xRRGGBB que quem chama fornece. E a parte que pode ir para o kernel proprio.
 #![cfg_attr(not(test), no_std)]
 
-mod planeta;
-pub mod progresso;
-
 pub const LETRA_L: usize = 8;
 pub const LETRA_A: usize = 16;
 pub const ESCALA_MAX: usize = 4;
@@ -14,8 +11,6 @@ const BARRA: usize = 48;
 const TITULO: usize = 32;
 const MARGEM: usize = 8;
 const BORDA: usize = 32;
-/// Colunas que o terminal guarda para ele antes de dar espaco ao planeta.
-const COLUNAS_BOAS: usize = 122;
 
 pub const FUNDO_JANELA: u32 = 0x0F172A;
 pub const CLARO: u32 = 0xF5F7FA;
@@ -53,10 +48,6 @@ pub struct Medidas {
     rx: usize,
     ry: usize,
     rtam: usize,
-    // Centro do planeta e o tamanho de cada ponto dele; 0 se nao couber
-    px: usize,
-    py: usize,
-    ponto: usize,
 }
 
 impl Medidas {
@@ -68,28 +59,18 @@ impl Medidas {
         }
         // O robozinho so aparece quando sobra espaco ao lado da janela.
         let rtam = if larg / e >= 1000 { 140 * e } else { 0 };
-        // Em telas largas, o que sobra do terminal vira espaco para o planeta
-        let sobra = (larg / e).saturating_sub(2 * BORDA + 2 * MARGEM + COLUNAS_BOAS * LETRA_L);
-        let lado = if rtam > 0 { sobra.min(larg / e * 35 / 100).max(220) * e } else { 0 };
+        let lado = if rtam > 0 { 220 * e } else { 0 };
         let borda = BORDA * e;
         let colunas = (larg - lado - 2 * borda - 2 * MARGEM * e) / (LETRA_L * e);
         let linhas = (alt - (BARRA + TITULO + 2 * MARGEM) * e - 2 * borda) / (LETRA_A * e);
         let tx = borda + MARGEM * e;
         let fim_janela = tx + colunas * LETRA_L * e + MARGEM * e;
-        let ry = alt - BARRA * e - 2 * borda - 100 * e;
-        // O planeta fica entre o topo e a antena do robozinho, com uma linha de texto embaixo
-        let chao = ry.saturating_sub((50 + 40) * e);
-        let livre = (larg - fim_janela).saturating_sub(MARGEM * e).min(chao.saturating_sub(MARGEM * e));
-        let ponto = if rtam > 0 { livre / (2 * planeta::ALCANCE as usize) } else { 0 };
         Some(Medidas {
             larg, alt, escala: e, colunas, linhas, tx,
             ty: borda + (TITULO + MARGEM) * e,
             rx: fim_janela + (larg - fim_janela).saturating_sub(rtam) / 2,
-            ry,
+            ry: alt - BARRA * e - 2 * borda - 100 * e,
             rtam,
-            px: fim_janela + (larg - fim_janela + MARGEM * e) / 2,
-            py: (chao + MARGEM * e) / 2,
-            ponto,
         })
     }
 
@@ -203,47 +184,6 @@ impl Tela<'_> {
         }
     }
 
-    fn estrelas(&mut self) {
-        let e = self.m.escala;
-        let passo = 40 * e;
-        for i in 0..(self.m.larg / passo + 1) * (self.m.alt / passo + 1) {
-            let s = planeta::sorteio(i as u32 + 1) as usize;
-            let colunas = self.m.larg / passo + 1;
-            let (x, y) = (i % colunas * passo + s % passo, i / colunas * passo + (s >> 8) % passo);
-            let tam = if s >> 16 & 7 == 0 { 2 * e } else { e };
-            let cor = planeta::mistura(degrade(y.min(self.m.alt), self.m.alt), CLARO, 60 + (s >> 20 & 127) as u32);
-            self.caixa(x, y, tam, tam, cor);
-        }
-    }
-
-    /// O planeta, com `pronto` por cento dos pedacos no lugar.
-    fn planeta(&mut self, fonte: &impl Fonte, pronto: u32) {
-        let m = self.m;
-        let (p, e) = (m.ponto, m.escala);
-        if p == 0 {
-            return;
-        }
-        let centro = planeta::ALCANCE as usize * p;
-        let (x0, y0) = (m.px - centro, m.py - centro);
-        planeta::desenha(pronto, |x, y, cor, forca| {
-            let (x, y) = (x0 + (x + planeta::ALCANCE) as usize * p, y0 + (y + planeta::ALCANCE) as usize * p);
-            let atras = self.pixels[y * m.larg + x];
-            self.caixa(x, y, p, p, planeta::mistura(atras, cor, forca));
-        });
-        let digitos = [pronto / 100 % 10, pronto / 10 % 10, pronto % 10].map(|d| (b'0' + d as u8) as char);
-        let pula = if pronto >= 100 { 0 } else if pronto >= 10 { 1 } else { 2 };
-        let letras = "Kernel ".chars().chain(digitos.into_iter().skip(pula)).chain(['%']);
-        let tx = m.px - (11 - pula) * LETRA_L * e / 2;
-        for (i, c) in letras.enumerate() {
-            // So os pontos da letra, para o degrade continuar por tras
-            for (linha, bits) in fonte.glifo(c).linhas.iter().enumerate() {
-                for coluna in (0..LETRA_L).filter(|c| bits & (0x8000 >> c) != 0) {
-                    self.caixa(tx + (i * LETRA_L + coluna) * e, y0 + 2 * centro + (8 + linha) * e, e, e, CLARO);
-                }
-            }
-        }
-    }
-
     /// `data` com 10 letras e `hora` com 8.
     pub fn relogio(&mut self, fonte: &impl Fonte, data: &str, hora: &str) -> Area {
         let e = self.m.escala;
@@ -254,13 +194,11 @@ impl Tela<'_> {
         Area { x, y, l: self.m.larg - x, a: LETRA_A * e }
     }
 
-    /// Fundo com o planeta, robozinho, janela vazia e barra.
+    /// Fundo, robozinho, janela vazia e barra.
     pub fn moldura(&mut self, fonte: &impl Fonte, titulo: &str) {
         let m = self.m;
         let e = m.escala;
         self.fundo();
-        self.estrelas();
-        self.planeta(fonte, progresso::kernel_pronto());
         if m.rtam > 0 {
             self.robo(m.rx, m.ry, m.rtam, ESCURO);
         }
@@ -310,16 +248,5 @@ mod testes {
         // 1280x800: janela em 32,32 com 992 de largura, como na v1.6
         let m = Medidas::novas(1280, 800, 1).unwrap();
         assert_eq!((m.colunas, m.linhas), (122, 40));
-    }
-
-    #[test]
-    fn planeta_nao_encosta_na_janela_nem_no_robo() {
-        for (l, a, ponto) in [(1280, 800, 1), (1366, 768, 1), (1600, 900, 2), (1920, 1080, 3), (2560, 1440, 2), (3840, 2160, 3)] {
-            let m = Medidas::novas(l, a, Medidas::escala_natural(l)).unwrap();
-            let raio = planeta::ALCANCE as usize * m.ponto;
-            assert_eq!(m.ponto, ponto, "{l}x{a}: {m:?}");
-            assert!(m.px - raio >= m.tx + (m.colunas * LETRA_L + MARGEM) * m.escala && m.px + raio <= l);
-            assert!(m.py >= raio && m.py + raio + 24 * m.escala <= m.ry - 50 * m.escala);
-        }
     }
 }

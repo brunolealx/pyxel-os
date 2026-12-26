@@ -6,7 +6,7 @@ Uma versão do Pyxel que liga sozinha pelo pendrive e roda o Claude Code dentro 
 
 | Pasta | O que é | Depende do Linux? |
 | --- | --- | --- |
-| `programas/nucleo` | A cara do Pyxel: fundo com o planeta, janela, robozinho, relógio | Não (`no_std`, desenha em um buffer de pixels) |
+| `programas/nucleo` | A cara do Pyxel: fundo, janela, robozinho, relógio | Não (`no_std`, desenha em um buffer de pixels) |
 | `programas/tela` | O terminal dentro da janela | Só em `linux.rs` |
 | `programas/pyxel` | Os comandos: `claude`, `entrar`, `rede`, `modulos`... | Sim |
 | `modulos` | As partes que se encaixam no sistema | Cada uma por si |
@@ -15,10 +15,6 @@ Uma versão do Pyxel que liga sozinha pelo pendrive e roda o Claude Code dentro 
 | `gravar-pendrive` | Programa do Windows que instala o Pyxel em um pendrive | Não faz parte do sistema |
 
 Para levar a tela para outro kernel, reaproveite o `nucleo` e escreva o equivalente do `linux.rs`.
-
-## O planeta do fundo
-
-O fundo mostra quanto do kernel próprio está pronto: um planeta em 100 pedaços, um para cada 1%, que se junta do centro para a borda. Os números ficam em `programas/nucleo/src/progresso.rs`, com o peso e o quanto está pronto de cada etapa. Quem termina um passo do kernel atualiza esse arquivo no mesmo pull request. Ele aparece quando sobra espaço ao lado da janela, a partir de 1000 pixels de largura.
 
 ## Módulos
 

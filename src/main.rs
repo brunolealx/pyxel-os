@@ -155,7 +155,7 @@ fn banner(st: &Sistema) {
     cor(st, VERDE);
     print_str(st, "\r\n  ================================\r\n");
     cor(st, BRANCO);
-    print_str(st, "        PYXEL OS - v1.12\r\n");
+    print_str(st, "        PYXEL OS - v1.13\r\n");
     cor(st, CIANO);
     print_str(st, "   o sistema operacional do Bruno\r\n");
     cor(st, VERDE);
@@ -189,7 +189,7 @@ fn comando(st: &Sistema, conversa: &mut claude::Conversa, linha: &[u8]) -> bool 
         print_str(st, "    kernel  - passa o comando para o kernel\r\n");
     } else if igual(linha, "sobre") {
         cor(st, CIANO);
-        print_str(st, "  Pyxel OS v1.12 - feito do zero pelo Bruno\r\n");
+        print_str(st, "  Pyxel OS v1.13 - feito do zero pelo Bruno\r\n");
         print_str(st, "  em Rust, sem biblioteca. Nasceu em 25/12/2026.\r\n");
         print_str(st, match st {
             Sistema::Uefi(..) => "  No comando: a UEFI. O kernel do Pyxel abre\r\n  com o comando kernel.\r\n",
@@ -220,7 +220,7 @@ fn comando(st: &Sistema, conversa: &mut claude::Conversa, linha: &[u8]) -> bool 
         } else if contem(linha, "quem") {
             print_str(st, "  Pyxel: Sou o Pyxel, o assistente do Bruno,\r\n  agora dentro do Pyxel OS.\r\n");
         } else if contem(linha, "versao") {
-            print_str(st, "  Pyxel: Estamos na v1.12, Bruno.\r\n");
+            print_str(st, "  Pyxel: Estamos na v1.13, Bruno.\r\n");
         } else if contem(linha, "tchau") {
             print_str(st, "  Pyxel: Tchau, Bruno! Digita 'sair'\r\n  pra desligar.\r\n");
         } else if contem(linha, "obrigado") || contem(linha, "valeu") {
