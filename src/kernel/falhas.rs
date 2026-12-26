@@ -3,7 +3,7 @@ use core::arch::{asm, global_asm};
 use core::mem::size_of;
 use core::ptr::{addr_of, addr_of_mut};
 
-use super::{interrupcoes, janela, linux, programa, tarefas};
+use super::{paginas, interrupcoes, janela, linux, programa, tarefas};
 use crate::diz;
 
 pub const CODIGO: u16 = 0x08;
@@ -138,6 +138,11 @@ extern "sysv64" fn trata(q: &mut Quadro) {
     // Estes tres sao do proprio computador, mesmo que cheguem durante um programa
     if do_programa && !matches!(q.vetor, 2 | 8 | 18) {
         let onde = (q.vetor == 14).then(endereco);
+        match onde.and_then(|a| paginas::tocou(a, q.erro)) {
+            Some(true) => return,
+            Some(false) => programa::sem_memoria(),
+            None => {}
+        }
         if linux::sinais::erro(q, onde) { return; }
         programa::errou(q, nome(q.vetor), onde);
     }

@@ -383,7 +383,7 @@ def confere_linux(nome, texto):
     if re.search(r"\[Linux\] chamada (2|40|257|326) ", texto):
         erros.append("aviso de chamada de arquivos")
     # Estes saem com um codigo de proposito
-    if "terminou com o codigo" in texto and not re.search("fios|sinais|processos", nome) or "Pyxel parado" in texto:
+    if "terminou com o codigo" in texto and not re.search("fios|sinais|processos|memoria", nome) or "Pyxel parado" in texto:
         erros.append("erro ao executar o programa")
     return erros
 
@@ -603,6 +603,10 @@ CASOS = {
     "programa Linux na internet": ("none", [("kernel", "pyxel> "), ("start rede-linux fora @ECO", r"nameserver 10\.0\.2\.3\r\ntres conversas la fora certas\r\npyxel> $", (0, 60)), QUADROS,
         ("start rede-linux nome pyxel.teste", r"pyxel.teste fica em \[10\.0\.2\.2\]\r\npyxel> $"), ("start rede-linux nome nada.teste", r"nao achei: .*\r\npyxel> $"),
         ("start rede-linux fora @ECO", r"tres conversas la fora certas\r\npyxel> $", (0, 60)), QUADROS, ("prova memoria", "memoria certa")], SAIU),
+    "programa Linux memoria": ("none", [("kernel", "pyxel> "), ("start memoria-linux", r"memoria do Linux certa\r\npyxel> $"), QUADROS,
+        ("start memoria-linux", r"reserva enorme certa\r\nreserva aos poucos certa\r\ncodigo na hora certo\r\nmudanca certa\r\nfios e filho certos\r\nmemoria do Linux certa\r\npyxel> $"),
+        ("start memoria-linux pilha", r"desceu 6000\r\npyxel> $"), ("start memoria-linux gasta", r"gastando\r\n(.*\n)*.*a memoria do computador acabou(.*\n)*.*pyxel> $"),
+        ("start ola", "Ola, Bruno!"), QUADROS, ("prova memoria", "memoria certa")], SAIU),
     "programa Linux Ctrl+C": ("none", [("kernel", "pyxel> "), ("programas", r"ola-linux  \(Linux\)(.*\n)*pyxel> "), QUADROS,
         ("start testa-linux laco", "no laco"), ("\x03", r"testa-linux parado\]\r\npyxel> "),
         ("start testa-linux teclado", "teclado> "), ("\x03", r"testa-linux parado\]\r\npyxel> "),

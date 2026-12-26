@@ -177,7 +177,6 @@ fn mapa() {
     f.write_at(b"oi", 4096).unwrap();
     let fd = f.as_raw_fd() as u64;
     assert_eq!(chama(9, 0, 4096, 3, 1, fd, 0), -19);
-    assert_eq!(chama(9, 0, 4096, 7, 2, fd, 0), -13);
     for (marcas, prot) in [(2, 3), (1, 1)] {
         let r = chama(9, 0, 4096, prot, marcas, fd, 4096);
         assert!(r > 0);

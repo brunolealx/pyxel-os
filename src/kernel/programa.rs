@@ -74,11 +74,8 @@ pub fn le_em(de: u64, dados: &mut [u8]) -> Option<()> {
 pub fn confere(de: u64, tam: u64, escrita: bool) -> Option<()> {
     if tam == 0 { return Some(()); }
     let fim = de.checked_add(tam)?;
-    for a in (de & !(QUADRO - 1)..fim).step_by(QUADRO as usize) {
-        let j = paginas::jeito_do_usuario(a)?;
-        if j & paginas::SEM_ACESSO != 0 || escrita && j & ESCRITA == 0 { return None; }
-    }
-    Some(())
+    let pode = |j: u64| j & paginas::SEM_ACESSO == 0 && (!escrita || j & ESCRITA != 0);
+    (paginas::inteira(de, fim) && paginas::pedacos(de, fim).all(|r| pode(r.jeito))).then_some(())
 }
 
 // Escreve so onde o proprio programa poderia escrever
@@ -101,16 +98,21 @@ fn entrega(v: Option<Vec<u8>>, para: u64, cabe: u64) -> Option<u64> {
     Some(v.len() as u64)
 }
 
-/// Poe memoria zerada na faixa do programa, sem gastar a reserva do kernel
+/// Poe memoria zerada na faixa do programa, sem gastar a reserva do kernel. Ela ja entra toda: quem pede sabe se coube.
 fn da_memoria(inicio: u64, fim: u64, jeito: u64) -> Option<()> {
     if (fim - inicio) / QUADRO > super::memoria::livres() as u64 { return None; }
-    for a in (inicio..fim).step_by(QUADRO as usize) {
-        if paginas::da_ao_usuario(a, jeito).is_none() {
-            for b in (inicio..a).step_by(QUADRO as usize) { paginas::retira(b); }
-            return None;
-        }
-    }
-    Some(())
+    paginas::reserva(inicio, fim, jeito, || {})?;
+    if (inicio..fim).step_by(QUADRO as usize).all(|a| paginas::do_usuario(a).is_some()) { return Some(()); }
+    paginas::esvazia(inicio, fim, || {});
+    None
+}
+
+/// O programa usou mais do que o computador tem
+pub fn sem_memoria() -> ! {
+    tarefas::programa().cor = janela::AMARELO;
+    janela_da_tarefa();
+    tarefas::escreve("\n[programa] a memoria do computador acabou\n");
+    termina(Fim::Errou)
 }
 
 /// O programa chamou o kernel
@@ -199,7 +201,7 @@ impl Elf<'_> {
             for a in (inicio & !(QUADRO - 1)..fim).step_by(QUADRO as usize) {
                 // Duas partes podem dividir uma pagina, se o jeito for o mesmo
                 match paginas::jeito_do_usuario(BASE + a) {
-                    None => da_memoria(BASE + a, BASE + a + QUADRO, jeito)?,
+                    None => paginas::reserva(BASE + a, BASE + a + QUADRO, jeito, || {})?,
                     Some(j) if j == jeito => {}
                     Some(_) => return None,
                 }
@@ -278,7 +280,7 @@ pub fn instalado(pasta: &str) -> Option<usize> {
 /// Um programa de Linux inteiro na faixa dos programas, com a pilha: o comeco, a tabela de partes e quantas sao
 pub fn carrega_linux(dados: &[u8]) -> Option<(u64, u64, u64)> {
     let r = Elf(dados).carrega(true)?;
-    da_memoria(PILHA_FIM - linux::PILHA_TAM, PILHA_FIM, DADOS | ESCRITA)?;
+    paginas::reserva(PILHA_FIM - linux::PILHA_TAM, PILHA_FIM, DADOS | ESCRITA, || {})?;
     Some(r)
 }
 

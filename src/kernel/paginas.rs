@@ -2,7 +2,8 @@
 // ou tela: o resto, o endereco zero e a guarda da pilha dao falha de pagina.
 use core::arch::asm;
 use core::arch::x86_64::__cpuid;
-use core::ptr::addr_of;
+use core::ptr::{addr_of, addr_of_mut};
+use alloc::vec::Vec;
 
 use super::interrupcoes;
 use super::memoria::{self, Mapa, QUADRO};
@@ -30,7 +31,6 @@ pub const DADOS: u64 = NAO_EXECUTA;
 pub const ESCRITA: u64 = ESCREVE;
 // Bits livres da entrada. SEM_ACESSO conserva o quadro presente, so para o kernel.
 pub const SEM_ACESSO: u64 = 1 << 9;
-pub const NOVA: u64 = 1 << 10;
 pub const ANONIMA: u64 = 1 << 11;
 // Bit de software acima do endereco fisico: MAP_SHARED so para leitura.
 pub const COMPARTILHADA: u64 = 1 << 52;
@@ -44,8 +44,130 @@ static mut DO_USUARIO: usize = 0;
 
 /// A memoria de um programa que nao esta na faixa dos programas agora
 #[derive(Default)]
-pub struct Espaco { entrada: u64, pub quadros: usize }
-impl Espaco { pub const VAZIO: Self = Espaco { entrada: 0, quadros: 0 }; }
+pub struct Espaco { entrada: u64, pub quadros: usize, regioes: Vec<Regiao> }
+impl Espaco { pub const VAZIO: Self = Espaco { entrada: 0, quadros: 0, regioes: Vec::new() }; }
+
+/// O que o programa pode usar, e como. So vira memoria de verdade, pagina por pagina, quando ele toca: pedir muito e
+/// usar pouco nao custa nada. Em ordem, sem uma por cima da outra, e as vizinhas iguais sao uma so.
+#[derive(Clone, Copy, PartialEq)]
+pub struct Regiao { pub de: u64, pub fim: u64, pub jeito: u64 }
+static mut REGIOES: Vec<Regiao> = Vec::new();
+fn regioes() -> &'static mut Vec<Regiao> { unsafe { &mut *addr_of_mut!(REGIOES) } }
+
+fn da_vez(a: u64) -> usize { regioes().partition_point(|r| r.fim <= a) }
+fn regiao(a: u64) -> Option<Regiao> { regioes().get(da_vez(a)).copied().filter(|r| r.de <= a) }
+
+// Cada mudanca poe no maximo tres a mais. Reservar antes faz ela dar certo inteira, ou nem comecar.
+fn folga() -> Option<()> { regioes().try_reserve(4).ok() }
+
+// Faz `a` ser o comeco de uma regiao, se ele estiver no meio de uma
+fn corta(a: u64) -> usize {
+    let i = da_vez(a);
+    let v = regioes();
+    if let Some(r) = v.get(i).copied().filter(|r| r.de < a) {
+        v[i].fim = a;
+        v.insert(i + 1, Regiao { de: a, ..r });
+        return i + 1;
+    }
+    i
+}
+
+fn junta(de: usize, ate: usize) {
+    let v = regioes();
+    for i in (de.max(1)..=ate).rev() {
+        if i < v.len() && v[i - 1].fim == v[i].de && v[i - 1].jeito == v[i].jeito { v[i - 1].fim = v[i].fim; v.remove(i); }
+    }
+}
+
+/// Os pedacos com dono dentro da faixa, cortados nas pontas dela
+pub fn pedacos(de: u64, fim: u64) -> impl Iterator<Item = Regiao> {
+    regioes()[da_vez(de)..].iter().copied().take_while(move |r| r.de < fim).map(move |r| Regiao { de: r.de.max(de), fim: r.fim.min(fim), ..r })
+}
+/// Se a faixa inteira tem dono
+pub fn inteira(de: u64, fim: u64) -> bool { pedacos(de, fim).map(|r| r.fim - r.de).sum::<u64>() == fim - de }
+
+/// O primeiro buraco desse tamanho
+pub fn buraco(de: u64, fim: u64, tam: u64) -> Option<u64> {
+    let mut a = de;
+    for r in pedacos(de, fim) {
+        if r.de - a >= tam { return Some(a); }
+        a = r.fim;
+    }
+    (fim.checked_sub(a)? >= tam).then_some(a)
+}
+
+/// O que estava na faixa deixa de ser do programa
+pub fn esvazia(de: u64, fim: u64, pausa: fn()) -> Option<()> {
+    folga()?;
+    let i = corta(de);
+    let j = corta(fim);
+    regioes().drain(i..j);
+    larga_quadros(de, fim, pausa);
+    Some(())
+}
+
+/// So os quadros. Quem tocar de novo encontra zeros.
+pub fn larga_quadros(de: u64, fim: u64, pausa: fn()) {
+    let (mut a, mut n) = (de, 0);
+    while let Some(p) = presente(a, fim) {
+        retira(p);
+        a = p + QUADRO;
+        n += 1;
+        if n % 256 == 0 { pausa(); }
+    }
+}
+
+/// A faixa passa a ser do programa, zerada. O que havia nela some.
+pub fn reserva(de: u64, fim: u64, jeito: u64, pausa: fn()) -> Option<()> {
+    folga()?;
+    if pedacos(de, fim).next().is_some() { esvazia(de, fim, pausa)?; folga()?; }
+    let i = da_vez(de);
+    regioes().insert(i, Regiao { de, fim, jeito });
+    junta(i, i + 1);
+    Some(())
+}
+
+/// Troca o jeito de toda a faixa, que tem de estar inteira
+pub fn muda_jeito(de: u64, fim: u64, novo: impl Fn(u64) -> u64, pausa: fn()) -> Option<()> {
+    folga()?;
+    let i = corta(de);
+    let j = corta(fim);
+    for r in &mut regioes()[i..j] { r.jeito = novo(r.jeito); }
+    junta(i, j);
+    let (mut a, mut n) = (de, 0);
+    while let Some(p) = presente(a, fim) {
+        if let Some(r) = regiao(p) { protege(p, r.jeito); }
+        a = p + QUADRO;
+        n += 1;
+        if n % 256 == 0 { pausa(); }
+    }
+    Some(())
+}
+
+// A proxima pagina que ja virou memoria. Pula de uma vez o que nem tabela tem.
+pub fn presente(mut a: u64, fim: u64) -> Option<u64> {
+    'busca: while a < fim {
+        let mut t = unsafe { EM_USO.0 };
+        for nivel in (0..4).rev() {
+            let e = unsafe { *(t as *const u64).add((a >> (12 + 9 * nivel) & 511) as usize) };
+            if e & EXISTE == 0 {
+                a = (a >> (12 + 9 * nivel)).wrapping_add(1) << (12 + 9 * nivel);
+                continue 'busca;
+            }
+            t = e & ENDERECO;
+        }
+        return Some(a);
+    }
+    None
+}
+
+/// O programa tocou em uma pagina que e dele e ainda nao era memoria. Falso: faltou memoria. Nada: nao pode.
+pub fn tocou(a: u64, erro: u64) -> Option<bool> {
+    let (existia, escrita, execucao) = (erro & 1 != 0, erro & 2 != 0, erro & 16 != 0);
+    let r = regiao(a)?;
+    if existia || r.jeito & SEM_ACESSO != 0 || escrita && r.jeito & ESCREVE == 0 || execucao && r.jeito & NAO_EXECUTA != 0 { return None; }
+    Some(da_ao_usuario(a & !(QUADRO - 1), r.jeito).is_some())
+}
 
 fn nova() -> u64 {
     let t = memoria::pega(1).expect("sem memoria para as tabelas de pagina");
@@ -145,19 +267,20 @@ fn entrada_do_usuario(a: u64) -> Option<*mut u64> {
     None
 }
 
-/// Onde o endereco `a` do programa fica na memoria de verdade
+/// Onde o endereco `a` do programa fica na memoria de verdade. A primeira vez poe a memoria la.
 pub fn do_usuario(a: u64) -> Option<u64> {
+    let r = regiao(a)?;
+    if r.jeito & SEM_ACESSO != 0 { return None; }
+    if entrada_do_usuario(a).is_none() { da_ao_usuario(a & !(QUADRO - 1), r.jeito)?; }
     let e = unsafe { *entrada_do_usuario(a)? };
     (e & DE_USUARIO != 0).then_some(e & ENDERECO | a % QUADRO)
 }
 
-pub fn jeito_do_usuario(a: u64) -> Option<u64> {
-    Some(unsafe { *entrada_do_usuario(a)? } & (ESCREVE | NAO_EXECUTA | SEM_ACESSO | NOVA | ANONIMA | COMPARTILHADA))
-}
+pub fn jeito_do_usuario(a: u64) -> Option<u64> { regiao(a).map(|r| r.jeito) }
 
 fn marcas(jeito: u64) -> u64 {
     let nx = unsafe { EM_USO.1 } & NAO_EXECUTA;
-    if jeito & SEM_ACESSO != 0 { EXISTE | nx | jeito & (SEM_ACESSO | NOVA | ANONIMA | COMPARTILHADA) }
+    if jeito & SEM_ACESSO != 0 { EXISTE | nx | jeito & (SEM_ACESSO | ANONIMA | COMPARTILHADA) }
     else { EXISTE | DE_USUARIO | jeito & (ESCREVE | nx | ANONIMA | COMPARTILHADA) }
 }
 
@@ -165,7 +288,7 @@ fn marcas(jeito: u64) -> u64 {
 pub fn apertado() -> bool { memoria::livres() < RESERVA + 512 }
 
 /// Um quadro zerado e ate tres tabelas. Nao ha troca de tarefa no meio.
-pub fn da_ao_usuario(a: u64, jeito: u64) -> Option<()> {
+fn da_ao_usuario(a: u64, jeito: u64) -> Option<()> {
     if a >> 39 != USUARIO >> 39 || memoria::livres() < RESERVA + 4 { return None; }
     unsafe {
         let mut t = EM_USO.0;
@@ -183,19 +306,17 @@ pub fn da_ao_usuario(a: u64, jeito: u64) -> Option<()> {
     Some(())
 }
 
-/// Inclusive uma pagina sem acesso. Nunca recebe o endereco fisico do programa.
-pub fn protege(a: u64, jeito: u64, zera: bool) {
+// Inclusive uma pagina sem acesso
+fn protege(a: u64, jeito: u64) {
     if let Some(e) = entrada_do_usuario(a) { unsafe {
-        let quadro = *e & ENDERECO;
-        if zera { (quadro as *mut u8).write_bytes(0, QUADRO as usize); }
-        *e = quadro | marcas(jeito);
+        *e = *e & ENDERECO | marcas(jeito);
         asm!("invlpg [{}]", in(reg) a, options(nostack));
     } }
 }
 
 /// Desfaz o mapa antes de devolver o quadro. Solta tambem as tabelas vazias:
 /// muitos MAP_FIXED esparsos nao podem reter a memoria delas.
-pub fn retira(a: u64) {
+fn retira(a: u64) {
     let Some(e) = entrada_do_usuario(a) else { return };
     unsafe {
         let mut pais = [core::ptr::null_mut(); 3];
@@ -226,7 +347,7 @@ pub fn retira(a: u64) {
 /// Com as interrupcoes desligadas, ou sem nenhum programa na faixa.
 pub unsafe fn troca_espaco(novo: Espaco) -> Espaco {
     let e = (EM_USO.0 as *mut u64).add(USUARIO_ENTRADA);
-    let antigo = Espaco { entrada: e.read(), quadros: DO_USUARIO };
+    let antigo = Espaco { entrada: e.read(), quadros: DO_USUARIO, regioes: core::mem::replace(regioes(), novo.regioes) };
     e.write(novo.entrada);
     DO_USUARIO = novo.quadros;
     esquece();
@@ -274,6 +395,8 @@ pub fn duplica(pausa: fn(&mut Espaco)) -> Option<Espaco> {
         Some(())
     }
     let mut novo = Espaco::VAZIO;
+    novo.regioes.try_reserve_exact(regioes().len()).ok()?;
+    novo.regioes.extend_from_slice(regioes());
     unsafe {
         if DO_USUARIO > memoria::livres().saturating_sub(RESERVA) { return None; }
         let e = *(EM_USO.0 as *const u64).add(USUARIO_ENTRADA);
