@@ -27,6 +27,7 @@ Sistema operacional do Bruno, feito do zero em Rust (no_std, direto na UEFI).
 - v1.25 - rede com cabo nas placas que os computadores de verdade têm: Intel de 2006 para cá, Realtek de 1 Gb/s e Intel PRO/100
 - v1.26 - a rede aguenta redes movimentadas e pacotes estragados: prazos pelo relógio, soma de verificação no DHCP, e a Realtek 8139 não fica mais muda quando a fila enche
 - v1.27 - desliga e reinicia também pela UEFI, para os computadores novos sem as portas antigas do ACPI, e aceita mapas de memória com trechos sobrepostos; digitar durante uma busca não perde mais letras
+- v1.28 - lê SSDs NVMe e HDs USB com setores de até 4096 bytes, e com mais de uma placa de rede fica com a que tem cabo
 
 Nasceu em 25/12/2026. Arquitetura: interface, serviços, kernel e drivers em Rust; Assembly só no baixo nível.
 

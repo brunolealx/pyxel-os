@@ -4,7 +4,7 @@ use alloc::vec::Vec;
 use core::ptr::{addr_of_mut, copy_nonoverlapping};
 use core::sync::atomic::{fence, Ordering::SeqCst};
 
-use super::disco::SETOR;
+use super::disco::setor_serve;
 use super::interrupcoes::ate;
 use super::memoria::{self, QUADRO};
 use super::pci::{self, Placa};
@@ -56,7 +56,7 @@ struct Controle {
 
 /// Um disco: um controlador pode ter varios
 #[derive(Clone, Copy)]
-pub struct Nvme { controle: usize, parte: u32, pub setores: u64 }
+pub struct Nvme { controle: usize, parte: u32, pub setor: usize, pub setores: u64 }
 
 // So o terminal usa. None ate a primeira vez.
 static mut ACHADOS: Option<(Vec<Controle>, Vec<Nvme>)> = None;
@@ -121,7 +121,7 @@ impl Controle {
     }
 
     // Os discos de dentro dele que o kernel sabe ler
-    fn partes(&mut self) -> Option<Vec<(u32, u64)>> {
+    fn partes(&mut self) -> Option<Vec<(u32, usize, u64)>> {
         const DISCO: u32 = 0;
         const CONTROLADOR: u32 = 1;
         const QUAIS: u32 = 2;
@@ -138,14 +138,15 @@ impl Controle {
             let v = self.descreve(DISCO, parte)?;
             let setores = n32(v, 0) as u64 | (n32(v, 4) as u64) << 32;
             let formato = n32(v, 128 + (v[26] & 15) as usize * 4);
-            // So setores de 512 bytes, sem nada a mais junto
-            (setores != 0 && formato & 0xFF_FFFF == (SETOR.ilog2()) << 16).then_some((parte, setores))
+            let setor = 1usize.checked_shl(formato >> 16 & 0xFF)?;
+            // Sem nada a mais junto de cada setor
+            (setores != 0 && formato & 0xFFFF == 0 && setor_serve(setor)).then_some((parte, setor, setores))
         }).collect())
     }
 
-    fn le(&mut self, parte: u32, setor: u64, para: &mut [u8]) -> Option<()> {
+    fn le(&mut self, parte: u32, tam: usize, setor: u64, para: &mut [u8]) -> Option<()> {
         let segundo = match para.len().div_ceil(QUADRO as usize) { 0 | 1 => 0, 2 => self.dados + QUADRO, _ => self.lista };
-        let quantos = (para.len() / SETOR) as u32 - 1;
+        let quantos = (para.len() / tam) as u32 - 1;
         // Uma leitura pode falhar e dar certo depois
         (0..3).find_map(|_| self.ordem(true, LE, parte, [self.dados, segundo], [setor as u32, (setor >> 32) as u32, quantos]))?;
         unsafe { copy_nonoverlapping(self.dados as *const u8, para.as_mut_ptr(), para.len()); }
@@ -199,7 +200,7 @@ fn achados() -> &'static mut (Vec<Controle>, Vec<Nvme>) {
         for p in pci::placas().filter(Placa::e_nvme) {
             let Some(mut c) = (unsafe { liga(&p) }) else { continue };
             let partes = c.partes().unwrap_or_default();
-            discos.extend(partes.into_iter().map(|(parte, setores)| Nvme { controle: controles.len(), parte, setores }));
+            discos.extend(partes.into_iter().map(|(parte, setor, setores)| Nvme { controle: controles.len(), parte, setor, setores }));
             controles.push(c);
         }
         (controles, discos)
@@ -213,7 +214,7 @@ impl Nvme {
     pub fn le(&self, setor: u64, para: &mut [u8]) -> Option<()> {
         let c = &mut achados().0[self.controle];
         let max = c.max;
-        para.chunks_mut(max).enumerate().try_for_each(|(i, p)| c.le(self.parte, setor + (i * (max / SETOR)) as u64, p))
+        para.chunks_mut(max).enumerate().try_for_each(|(i, p)| c.le(self.parte, self.setor, setor + (i * (max / self.setor)) as u64, p))
     }
 }
 

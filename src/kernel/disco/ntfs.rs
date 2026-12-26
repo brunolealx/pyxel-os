@@ -31,9 +31,9 @@ impl Ntfs {
     pub fn abre(d: Disco, inicio: u64) -> Option<Ntfs> {
         let mut b = [0; SETOR];
         d.le(inicio, &mut b)?;
-        if &b[3..11] != b"NTFS    " || n16(&b, 11) as usize != SETOR { return None; }
+        if &b[3..11] != b"NTFS    " || !super::setor_serve(n16(&b, 11) as usize) { return None; }
         // Acima de 128, o numero e uma potencia de dois ao contrario
-        let por_bloco = match b[13] { 0 => return None, n @ ..=128 => n as u64, n => 1 << (256 - n as u32).min(12) };
+        let por_bloco = match b[13] { 0 => return None, n @ ..=128 => n as u64, n => 1 << (256 - n as u32).min(12) } * (n16(&b, 11) as u64 / SETOR as u64);
         if !por_bloco.is_power_of_two() { return None; }
         let tamanho = |v: u8| match v as i8 { n @ 1.. => n as usize * por_bloco as usize * SETOR, n => 1usize << (n.unsigned_abs() as u32).min(31) };
         let (registro, indice) = (tamanho(b[64]), tamanho(b[68]));

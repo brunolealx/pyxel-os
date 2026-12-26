@@ -40,7 +40,7 @@ ANTIGOS = [("discos", r"Disco CD (IDE|SATA)(.*\n)*.*  CD\r"), ("discos", r"Disco
            ("open velho/antigo.txt", r"linha 2999 do livro\r"), ("open 2:", r"pyxel /2:> "), ("list", "pasta|antigo|cd"), ("back", "pyxel> ")]
 
 # Placas de rede diferentes da comum, pelo nome do caso
-PLACAS = {"sem placa conhecida": "tulip", "Intel de 2008": "e1000e", "Intel PRO/100 da placa-mae": "i82801", "Intel PRO/100": "i82557b", "Intel de varias filas": "igb", "Intel": "e1000", "Realtek de 1 Gb": "rtl8139", "Realtek": "rtl8139", "NE2000": "ne2k_pci", "AMD": "pcnet"}
+PLACAS = {"sem placa conhecida": "tulip", "cabo na outra placa": "e1000e", "Intel de 2008": "e1000e", "Intel PRO/100 da placa-mae": "i82801", "Intel PRO/100": "i82557b", "Intel de varias filas": "igb", "Intel": "e1000", "Realtek de 1 Gb": "rtl8139", "Realtek": "rtl8139", "NE2000": "ne2k_pci", "AMD": "pcnet"}
 
 class Monitor(str):
     """Um passo que e uma ordem para o QEMU, como ligar e desligar um aparelho."""
@@ -160,16 +160,16 @@ def confere_gravado(imagem):
     return erros
 
 
-def disco_exfat(t):
+def disco_exfat(t, setor=512):
     """Um exFAT com o mesmo que o do Windows: pastas grandes, um arquivo em muitos pedacos e um com pedaco nunca escrito."""
     imagem, pasta = f"{t}/exfat.img", Path(t, "exfat")
     pasta.mkdir()
     with open(imagem, "wb") as f:
         f.truncate(96 << 20)
-    faz("mkfs.exfat", "-c", "4K", imagem)
     # Este programa so aceita um disco, e nao um arquivo
-    disco = subprocess.run(["losetup", "-f", "--show", imagem], check=True, capture_output=True, text=True).stdout.strip()
+    disco = subprocess.run(["losetup", "-b", str(setor), "-f", "--show", imagem], check=True, capture_output=True, text=True).stdout.strip()
     try:
+        faz("mkfs.exfat", "-c", "4K", disco)
         faz("mount.exfat-fuse", disco, str(pasta))
         try:
             enche(pasta)
@@ -179,6 +179,28 @@ def disco_exfat(t):
         faz("losetup", "-d", disco)
     faz("fsck.exfat", "-n", imagem)
     return imagem
+
+
+def disco_de_4096(t, imagem):
+    """Uma lista GPT e um FAT em que cada setor tem 4096 bytes."""
+    parte = f"{t}/parte.img"
+    with open(parte, "wb") as f:
+        f.truncate(100 << 20)
+    faz("mkfs.vfat", "-S", "4096", "-s", "1", parte)
+    Path(t, "livro.txt").write_text(LIVRO, "latin-1")
+    faz("mmd", "-i", parte, "::/pasta")
+    faz("mcopy", "-i", parte, f"{t}/livro.txt", "::/livro.txt")
+    faz("mcopy", "-i", parte, f"{t}/livro.txt", "::/pasta/Um nome bem comprido.txt")
+    with open(imagem, "wb") as f:
+        f.truncate(128 << 20)
+    disco = subprocess.run(["losetup", "-b", "4096", "-f", "--show", imagem], check=True, capture_output=True, text=True).stdout.strip()
+    try:
+        faz("sgdisk", "-n", "1:256:+100M", "-t", "1:0700", disco)
+    finally:
+        faz("losetup", "-d", disco)
+    with open(imagem, "r+b") as f:
+        f.seek(256 * 4096)
+        f.write(Path(parte).read_bytes())
 
 
 def enche(pasta):
@@ -205,13 +227,13 @@ def enche(pasta):
         f.write(b"fim depois do buraco\n")
 
 
-def disco_do_windows(t):
+def disco_do_windows(t, setor=512):
     """Um NTFS com pastas grandes, um arquivo em muitos pedacos, um com buracos e um comprimido."""
     imagem, pasta = f"{t}/windows.img", Path(t, "windows")
     pasta.mkdir()
     with open(imagem, "wb") as f:
         f.truncate(64 << 20)
-    faz("mkntfs", "-F", "-Q", "-p", "0", "-L", "Windows", imagem)
+    faz("mkntfs", "-s", str(setor), "-c", "4096", "-F", "-Q", "-p", "0", "-L", "Windows", imagem)
     faz("ntfs-3g", "-o", "compression", imagem, str(pasta))
     try:
         enche(pasta)
@@ -288,7 +310,7 @@ CASOS = {
     "dois controladores e aparelhos estranhos": ("none", [("kernel", "pyxel> "), ("placas", r"driver do Pyxel: USB 1\](.*\n)*  pendrive de 80 MB")] + LER_PENDRIVE + [(TECLADO, r"\n  Oi_7&/\?;\\5Ab\r")], SAIU),
     "SSD NVMe": ("std", [(None, "pyxel> "), ("placas", r"disco NVMe(.*\n)*  SSD NVMe de 80 MB")] + LER_SSD * 8 + [("prova memoria", "memoria certa|Pyxel parado")], SAIU + ["memoria certa"]),
     "SSD NVMe que le pouco por vez": ("none", [("kernel", "pyxel> ")] + LER_SSD, SAIU),
-    "SSD NVMe com pendrive": ("none", [("kernel", "pyxel> "), ("placas", r"  SSD NVMe de 80 MB\r\n  pendrive de 80 MB\r\npyxel")] + LER_SSD + LER_PENDRIVE, SAIU),
+    "SSD NVMe com pendrive": ("none", [("kernel", "pyxel> "), ("placas", r"  SSD NVMe de 80 MB\r\n  SSD NVMe de 80 MB\r\n  pendrive de 80 MB\r\npyxel")] + LER_SSD + LER_PENDRIVE, SAIU),
     "abre pelo SSD, sem mais nada": ("std", [(None, "pyxel> "), ("arquivos", "pasta  EFI"), ("mostra curto.txt", r"\nso isto\r"), ("rodar testa codigo7", "codigo 7"), ("reiniciar", "Reiniciando")], SAIU),
     "discos estragados": ("none", [("kernel", "pyxel> ")] + [(f"{c} ssd{n}/{a}", r"\n(.*\n)*pyxel> $") for n in range(1, ESTRAGOS + 1) for c, a in (("arquivos", ""), ("mostra", "um livro comprido.txt"), ("arquivos", "efi/boot"))]
                           + [("mostra curto.txt", r"\nso isto\r"), ("prova memoria", "memoria certa|Pyxel parado")], SAIU + ["memoria certa"]),
@@ -297,12 +319,12 @@ CASOS = {
     **{f"gravar em {k}": ("none", [("kernel", "pyxel> ")] + gravar("pendrive/" if "pendrive" in k else "") + [("create EFI/x.txt", "Nela eu nao mexo"), ("delete curto.txt", "so leio|protegido"), ("prova memoria", "memoria certa|Pyxel parado")], SAIU + ["memoria certa"]) for k in GRAVA},
     "gravar sem lugar": ("none", [("kernel", "pyxel> "), ("create nada.txt", "Nao ha onde gravar"), ("create folder nada", "Nao ha onde gravar"), ("delete EFI", "Nela eu nao mexo"), ("write curto.txt mais", "so leio|emprestada")], SAIU),
     **{f"exFAT em {k}": ("none", [("kernel", "pyxel> "), ("disks", r"\d  exFAT"), ("open pequeno.txt", r"\ncabe no registro\r"), ("open Users/Bruno/um documento comprido.txt", r"linha 2999 do livro\r\nfim do livr\?\r"),
-        ("list muitos", r"\n +266 .*arquivo numero"), ("open muitos/arquivo numero 398.txt", r"\nsou o 398\r"), ("open muitos/arquivo numero 399.txt", "Nao achei"), ("info partido.txt", r"2457600 bytes(.*\n)*.*com 600 linhas"), ("info buracos.txt", "3145749 bytes"), ("disks", r"\n +(\d)  FAT16"), ("copy partido.txt to @:partido.txt", "Copiado"), ("copy buracos.txt to @:buracos.txt", "Copiado"), ("copy Users to @:Users", "Copiado"), ("move muitos to @:mudou", "so leio"), ("copy muitos to @:muitos", "Copiado"), ("delete pequeno.txt", "so leio"), ("prova memoria", "memoria certa|Pyxel parado")], SAIU + ["memoria certa"]) for k in ("pendrive", "NVMe")},
+        ("list muitos", r"\n +266 .*arquivo numero"), ("open muitos/arquivo numero 398.txt", r"\nsou o 398\r"), ("open muitos/arquivo numero 399.txt", "Nao achei"), ("info partido.txt", r"2457600 bytes(.*\n)*.*com 600 linhas"), ("info buracos.txt", "3145749 bytes"), ("disks", r"\n +(\d)  FAT16"), ("copy partido.txt to @:partido.txt", "Copiado"), ("copy buracos.txt to @:buracos.txt", "Copiado"), ("copy Users to @:Users", "Copiado"), ("move muitos to @:mudou", "so leio"), ("copy muitos to @:muitos", "Copiado"), ("delete pequeno.txt", "so leio"), ("prova memoria", "memoria certa|Pyxel parado")], SAIU + ["memoria certa"]) for k in ("pendrive", "NVMe", "pendrive de setor 4096")},
     "discos exFAT estragados": ("none", [("kernel", "pyxel> "), ("disks", r"(.*\n)*pyxel> $")] + [(c.format(n), r"\n(.*\n)*pyxel> $") for n in range(2, ESTRAGADOS + 2) for c in ("list {}:", "list {}:/muitos", "info {}:/partido.txt", "info {}:/Users/Bruno/um documento comprido.txt")]
         + [("list 1:", "pasta  EFI"), ("prova memoria", "memoria certa|Pyxel parado")], SAIU + ["memoria certa"]),
     **{f"disco do Windows em {k}": ("none", [("kernel", "pyxel> "), ("disks", r"NTFS, do Windows"), ("open pequeno.txt", r"\ncabe no registro\r"), ("open Users/Bruno/um documento comprido.txt", r"linha 2999 do livro\r\nfim do livr\?\r"),
         ("list muitos", r"\n +266 .*arquivo numero"), ("open muitos/arquivo numero 398.txt", r"\nsou o 398\r"), ("open muitos/arquivo numero 399.txt", "Nao achei"), ("info partido.txt", r"2457600 bytes(.*\n)*.*com 600 linhas"), ("info buracos.txt", "3145749 bytes"), ("disks", r"\n +(\d)  FAT16"), ("copy partido.txt to @:partido.txt", "Copiado"), ("copy buracos.txt to @:buracos.txt", "Copiado"), ("copy Users to @:Users", "Copiado"), ("move muitos to @:mudou", "so leio"), ("copy muitos to @:muitos", "Copiado"),
-        ("open apertada/comprimido.txt", "Nao consegui"), ("delete pequeno.txt", "so leio"), *[(Depressa("find documento\reco letra por letra"), r"\n  letra por letra\r")] * 4, ("find documento", r"Um Documento(.*\n)*.*pyxel> $"), ("prova memoria", "memoria certa|Pyxel parado")], SAIU + ["memoria certa"]) for k in ("NVMe", "SATA")},
+        ("open apertada/comprimido.txt", "Nao consegui"), ("delete pequeno.txt", "so leio"), *[(Depressa("find documento\reco letra por letra"), r"\n  letra por letra\r")] * 4, ("find documento", r"Um Documento(.*\n)*.*pyxel> $"), ("prova memoria", "memoria certa|Pyxel parado")], SAIU + ["memoria certa"]) for k in ("NVMe", "SATA", "NVMe de setor 4096")},
     "discos do Windows estragados": ("none", [("kernel", "pyxel> "), ("disks", r"(.*\n)*pyxel> $")] + [(c.format(n), r"\n(.*\n)*pyxel> $") for n in range(2, ESTRAGADOS + 2) for c in ("list {}:", "list {}:/muitos", "info {}:/partido.txt", "info {}:/Users/Bruno/um documento comprido.txt")]
         + [("list 1:", "pasta  EFI"), ("prova memoria", "memoria certa|Pyxel parado")], SAIU + ["memoria certa"]),
     "terminal simples": ("std", [(None, "pyxel> "),
@@ -363,11 +385,13 @@ CASOS = {
     "reiniciar pela UEFI": ("std", [(None, "pyxel> "), ("prova uefi", "so pela UEFI"), ("reiniciar", "Reiniciando")], SAIU),
     "sem placa conhecida": ("std", [(None, "")], []),
     **{f"rede em {k}": ("std", [(None, "pyxel> ")] + ([("prova realtek", "driver das Realtek de 1 Gb"), ("prova memoria", "memoria certa")] if "1 Gb" in k else []) + [("rede", "Estamos na rede"), ("claude oi", r"Pronto\.\r"), ("claude", "voce> "), ("tudo bem?", r"Pronto\.\r"), ("sair", "pyxel> "), ("rede", "Estamos na rede")], SAIU)
-       for k in PLACAS if "sem placa" not in k},
+       for k in PLACAS if "placa conhecida" not in k and "outra" not in k},
     **{f"rede movimentada em {k}": ("std", [(None, "pyxel> "), ("rede", "Estamos na rede"), ("claude oi", r"Pronto\.\r"), ("claude", "voce> "), ("tudo bem?", r"Pronto\.\r"), ("novo", "Conversa nova(.*\n)*.*voce> "), ("demora", "pensando"), ("\x1b", "Cancelado"), ("sair", "pyxel> ")], SAIU)
-       for k in ("virtio", *PLACAS) if "sem placa" not in k and "Realtek de" not in k},
+       for k in ("virtio", *PLACAS) if "placa conhecida" not in k and "outra" not in k and "Realtek de" not in k},
     **{f"pacotes estragados em {k}": ("std", [(None, "pyxel> ")] + [(c, r"pyxel> $", (0, 60)) for c in ("rede", "claude oi") * 5] + [("CALA", ""), ("rede", "Estamos na rede"), ("claude oi", r"Pronto\.\r"), ("prova memoria", "memoria certa")], SAIU)
-       for k in ("virtio", *PLACAS) if "sem placa" not in k and "Realtek de" not in k},
+       for k in ("virtio", *PLACAS) if "placa conhecida" not in k and "outra" not in k and "Realtek de" not in k},
+    "FAT de setor 4096": ("none", [("kernel", "pyxel> "), ("disks", r"NVMe de 128 MB, so para leitura\r\n +\d  FAT(.*\n)*.*Pendrive de 128 MB, so para leitura\r\n +\d  FAT"), *[p for d in ("ssd", "pendrive") for p in ((f"open {d}/livro.txt", r"linha 2999 do livro\r\nfim do livr\?\r"), (f"list {d}/pasta", "Um nome bem comprido.txt"), (f"open {d}/pasta/Um nome bem comprido.txt", r"linha 2999 do livro\r"), (f"create {d}/novo.txt", "Nao ha onde gravar"), (f"delete {d}/livro.txt", "so leio"))]], SAIU),
+    "cabo na outra placa": ("none", [("kernel", "pyxel> "), (Monitor("set_link fora off"), ""), ("rede", "56(.*\n)*.*Estamos na rede"), (Monitor("set_link fora on"), ""), (Monitor("set_link rede off"), ""), ("rede", "57(.*\n)*.*Estamos na rede"), (Monitor("set_link rede on"), ""), ("rede", "Estamos na rede")], SAIU),
     "comandos antigos": ("none", [("sobre", "Nasceu em"), ("eco abc", "  abc"), ("kernel xyz", "pilha ou panico"), ("sair", "desligando")], []),
 }
 # Os mesmos passos, em um computador que so tem USB 2
@@ -762,8 +786,15 @@ def roda(nome):
         if copiado:
             iniciador(t, copiado)
             extras += ["-drive", f"if=none,id=copiado,format=raw,file={copiado}", "-device", "virtio-blk-pci,drive=copiado"]
+        g = ",logical_block_size=4096,physical_block_size=4096" if "4096" in nome else ""
+        if nome == "FAT de setor 4096":
+            disco_de_4096(t, f"{t}/a.img")
+            shutil.copy(f"{t}/a.img", f"{t}/b.img")
+            extras += ["-drive", f"if=none,id=a,format=raw,file={t}/a.img", "-device", "nvme,serial=4,drive=a" + g, "-device", "qemu-xhci,id=x", "-drive", f"if=none,id=b,format=raw,file={t}/b.img", "-device", "usb-bot,id=bot,bus=x.0", "-device", "scsi-hd,bus=bot.0,drive=b" + g]
+        if nome == "cabo na outra placa":
+            extras += ["-netdev", "user,id=fora", "-device", "e1000,netdev=fora,mac=52:54:00:12:34:57"]
         if "exFAT" in nome:
-            grande = disco_exfat(t)
+            grande = disco_exfat(t, 4096 if "4096" in nome else 512)
             if "estragados" in nome:
                 sorte, bom = random.Random(6), Path(grande).read_bytes()
                 dados = int.from_bytes(bom[88:92], "little") * 512
@@ -777,9 +808,9 @@ def roda(nome):
                     Path(t, f"ex{n}.img").write_bytes(ruim)
                     extras += ["-drive", f"if=none,id=ex{n},format=raw,file={t}/ex{n}.img", "-device", f"virtio-blk-pci,drive=ex{n}"]
             else:
-                extras += ["-drive", f"if=none,id=grande,format=raw,file={grande}", "-device"] + (["nvme,serial=3,drive=grande"] if "NVMe" in nome else ["qemu-xhci,id=x", "-device", "usb-storage,bus=x.0,drive=grande"])
+                extras += ["-drive", f"if=none,id=grande,format=raw,file={grande}", "-device"] + (["nvme,serial=3,drive=grande"] if "NVMe" in nome else ["qemu-xhci,id=x", "-device", *(["usb-bot,id=bot,bus=x.0", "-device", "scsi-hd,bus=bot.0,drive=grande" + g] if g else ["usb-storage,bus=x.0,drive=grande"])])
         if "do Windows" in nome:
-            windows = disco_do_windows(t)
+            windows = disco_do_windows(t, 4096 if "4096" in nome else 512)
             if "estragados" in nome:
                 sorte, bom = random.Random(5), Path(windows).read_bytes()
                 tabela = int.from_bytes(bom[48:56], "little") * 4096
@@ -793,7 +824,7 @@ def roda(nome):
                     Path(t, f"win{n}.img").write_bytes(ruim)
                     extras += ["-drive", f"if=none,id=win{n},format=raw,file={t}/win{n}.img", "-device", f"virtio-blk-pci,drive=win{n}"]
             else:
-                extras += ["-drive", f"if=none,id=windows,format=raw,file={windows}", "-device"] + (["nvme,serial=2,drive=windows"] if "NVMe" in nome else ["ich9-ahci,id=win", "-device", "ide-hd,bus=win.0,drive=windows"])
+                extras += ["-drive", f"if=none,id=windows,format=raw,file={windows}", "-device"] + (["nvme,serial=2,drive=windows" + g] if "NVMe" in nome else ["ich9-ahci,id=win", "-device", "ide-hd,bus=win.0,drive=windows"])
         # Como o disco principal esta ligado
         tipo = "virtio" if "antiga" in nome else next((k for k in ("IDE", "SATA", "NVMe") if k in nome and not any(p in nome for p in ("SSD", "Windows", "exFAT"))), "virtio")
         ligado = {"IDE": ["ide-hd,drive=disco"], "SATA": ["ich9-ahci,id=sata", "-device", "ide-hd,bus=sata.0,drive=disco"], "NVMe": ["nvme,serial=1,drive=disco"], "virtio": ["virtio-blk-pci,drive=disco"]}[tipo]
