@@ -235,9 +235,6 @@ impl Usb {
         }
         (self.modos, self.teclas) = (modos, *teclas);
     }
-
-    /// O teclado saiu: nada pode ficar apertado
-    pub fn solta_tudo(&self) { Usb { modos: self.modos, teclas: self.teclas }.chegou(&[0; 8]); }
 }
 
 /// Repete a tecla USB segurada. Chamada pelo timer.

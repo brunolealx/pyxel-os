@@ -22,6 +22,7 @@ Sistema operacional do Bruno, feito do zero em Rust (no_std, direto na UEFI).
 - v1.20 - copia, muda de lugar e apaga pastas inteiras
 - v1.21 - USB 2 (EHCI), o dos computadores de 2002 a 2012, com pendrives
 - v1.22 - o outro USB 1 (OHCI), o dos computadores AMD antigos, com pendrives
+- v1.23 - o USB 1 dos Intel e VIA (UHCI) completo, com pendrives, hubs e aparelhos que entram e saem
 
 Nasceu em 25/12/2026. Arquitetura: interface, serviços, kernel e drivers em Rust; Assembly só no baixo nível.
 
@@ -32,7 +33,7 @@ O kernel próprio fica em `src/kernel/` e é 100% Rust: nada de C, nem bibliotec
 - Em uma máquina virtual (QEMU, VirtualBox, VMware), ele assume sozinho quando sabe usar a tela e a placa de rede. Em um computador de verdade o Pyxel fica na UEFI, e o comando `kernel` passa para ele. Para ficar na UEFI na máquina virtual, segure `u` na abertura.
 - Aparelhos que ele conhece:
   - teclados e mouses, PS/2 e USB. A rodinha rola o texto, um clique em um item de uma lista abre ele, e um clique em um comando da ajuda escreve o nome dele
-  - USB 3 (xHCI) e USB 2 (EHCI, de 2002 a 2012), com pendrives e hubs, que podem entrar e sair com o Pyxel ligado. No USB 1 dos AMD (OHCI), a mesma coisa. No USB 1 dos Intel e VIA (UHCI), só teclados e mouses que já estavam ligados na abertura, direto no computador
+  - USB 3 (xHCI), USB 2 (EHCI) e USB 1 (UHCI e OHCI), ou seja, os quatro tipos de controlador USB dos PCs, de 1996 para cá. Com pendrives, teclados, mouses e hubs, que podem entrar e sair com o Pyxel ligado
   - rede virtio, Intel PRO/1000, Realtek 8139, NE2000 e AMD PCnet; ainda não o Wi-Fi
   - discos virtio, SATA (AHCI), NVMe e IDE, pendrives e leitores de CD, com FAT12, FAT16, FAT32, NTFS (o do Windows), exFAT (o dos pendrives grandes) e ISO 9660. ext4, APFS e outros ele só reconhece pelo nome.
   - ele só grava em pendrives e em discos virtio, com FAT, e nunca na pasta `EFI`, que liga o computador. Os discos de dentro (SATA, NVMe e IDE) são só para leitura: os drivers deles não têm ordem de escrever. Do NTFS ficam de fora os arquivos comprimidos ou com senha do Windows, e as partições com BitLocker.
