@@ -41,7 +41,7 @@ A lista de versões está no `README.md`, e o que cada uma mudou e testou, nos [
 
 ### Kernel próprio (`src/kernel/`)
 
-**Estado:** funciona no QEMU. Na v1.30, os 166 casos do `testes/kernel.py` e as 8.067 conferências do `testes/cripto.py` passaram.
+**Estado:** funciona no QEMU. Na v1.32, os 170 casos do `testes/kernel.py` e as 8.067 conferências do `testes/cripto.py` passaram.
 
 **Já faz:** memória, timer, teclado, mouse, janela, até 15 programas isolados, quatro tipos de USB, rede com cabo, download por HTTPS, leitura dos discos mais comuns, gravação em pendrive e disco virtio com FAT, e arquivos para os programas. A lista completa está no `README.md`.
 
