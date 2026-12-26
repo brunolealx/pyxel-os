@@ -6,7 +6,7 @@ Os casos de disco precisam do gdisk, do fdisk, do dosfstools, do mtools, do e2fs
 Os de baixar precisam do openssl. A criptografia tem um teste so dela: testes/cripto.py
 Com FOTOS=pasta, guarda la as fotos das telas. Com -v, mostra tudo. Outras palavras escolhem os casos.
 """
-import hashlib, hmac, json, os, random, re, select, shutil, socket, ssl, struct, subprocess, sys, tempfile, threading, time
+import copy, hashlib, hmac, json, os, random, re, select, shutil, socket, ssl, struct, subprocess, sys, tempfile, threading, time
 from datetime import datetime, timezone
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -159,6 +159,104 @@ def confere_gravado(imagem):
     if len([a for a in tudo if a]) != 2 * MUITOS + 10:
         erros.append(f"sobrou ou faltou: {tudo}")
     return erros
+
+
+def confere_inteiro(imagem):
+    """Nada estragado. Blocos perdidos e as copias da tabela diferentes sao o que uma queda de luz pode deixar."""
+    r = subprocess.run(["fsck.vfat", "-n", imagem], capture_output=True, text=True).stdout
+    if os.environ.get("FSCK"):
+        print(r)
+    pode = r"fsck\.fat |Free cluster summary|FATs differ|\s*Reclaimed \d+ unused clusters? |Leaving filesystem|.*: \d+ files, |  Using first FAT|  Auto-setting|\s*$"
+    ruim = [l for l in r.split("\n") if not re.match(pode, l)]
+    return [f"fsck: {ruim[:20]}"] if ruim else []
+
+
+class Gemeo:
+    """Mexe em arquivos ao acaso e guarda como tudo deveria ficar: pastas sao dicionarios, e arquivos sao bytes."""
+    NOMES = ["a", "B.txt", "b2.TXT", "notas da semana.txt", "Notas da Semana 2.txt", "notas da semana.bak", "um.dois.tres", "SEM FIM", "fotos", "Fotos de 2026", "x" * 60 + ".txt", "ab.c", "longo demais para caber em um pedaco so.md", "a to b.txt", ".oculto", "[c]+(1).txt"]
+
+    def __init__(self, sorte, quantos, limite=1 << 20):
+        self.limite, self.sorte, self.raiz, self.passos = limite, sorte, {}, [(Depressa("create folder caixa"), "Pasta criada em")]
+        for _ in range(quantos):
+            self.um()
+
+    def pastas(self, d=None, caminho=()):
+        d = self.raiz if d is None else d
+        return [(caminho, d)] + [p for n, v in d.items() if isinstance(v, dict) for p in self.pastas(v, caminho + (n,))]
+
+    def tudo(self):
+        return [(c, d, n) for c, d in self.pastas() for n in d]
+
+    @staticmethod
+    def igual(d, nome):
+        return next((n for n in d if n.lower() == nome.lower()), None)
+
+    def pede(self, comando, certo, foi):
+        self.passos.append((Depressa(comando), certo if foi else r"\n  .*(Ja existe|dentro dela mesma|Isso e uma pasta)"))
+        return foi
+
+    def tamanho(self, v):
+        return sum(4096 + self.tamanho(i) for i in v.values()) if isinstance(v, dict) else len(v) + 2048
+
+    def um(self):
+        s = self.sorte
+        diz = lambda *partes: '"' + "/".join(("caixa",) + sum(partes, ())) + '"'
+        caminho, pasta = s.choice(self.pastas())
+        nome = s.choice(self.NOMES)
+        ja = self.igual(pasta, nome)
+        cheio = self.tamanho(self.raiz) > self.limite
+        faz_o_que = s.choice(["pasta", "escreve", "escreve", "livro", "copia", "copia", "muda", "muda", "muda", "apaga"] + ["livro", "copia"] * (4 if self.limite > 1 << 20 else 0))
+        existe = self.tudo()
+        if cheio and faz_o_que in ("livro", "copia"):
+            faz_o_que = "apaga"
+        if faz_o_que == "pasta" and len(caminho) < 5:
+            if self.pede(f"create folder {diz(caminho, (nome,))}", "Pasta criada em", ja is None):
+                pasta[nome] = {}
+        elif faz_o_que == "escreve":
+            texto = f"linha {s.randrange(10 ** 6)} " + "z" * s.choice([0, 3, 90])
+            if self.pede(f"write {diz(caminho, (nome,))} {texto}", "Guardado em", not isinstance(pasta.get(ja), dict)):
+                antes = pasta.get(ja, b"")
+                pasta[ja or nome] = antes + b"\r\n" * bool(antes and not antes.endswith(b"\n")) + texto.strip().encode() + b"\r\n"
+        elif faz_o_que == "livro":
+            destino = pasta.get(ja)
+            dentro = isinstance(destino, dict)
+            onde, n = (destino, "Um livro comprido.txt") if dentro else (pasta, nome)
+            if self.pede(f'copy "um livro comprido.txt" to {diz(caminho, (nome,))}', "Copiado para", self.igual(onde, n) is None):
+                onde[n] = LIVRO.encode("latin-1")
+        elif faz_o_que in ("copia", "muda") and existe:
+            de, d, n = s.choice(existe)
+            v = d[n]
+            onde, final, novo = pasta, caminho, nome
+            if isinstance(pasta.get(ja), dict):
+                onde, final, novo = pasta[ja], caminho + (ja,), n
+            mesma = isinstance(v, dict) and final[:len(de) + 1] == de + (n,)
+            outro = self.igual(onde, novo)
+            muda = faz_o_que == "muda"
+            foi = not mesma and (outro is None or muda and onde is d and outro == n)
+            if self.pede(f"{'move' if muda else 'copy'} {diz(de, (n,))} to {diz(caminho, (nome,))}", "Agora esta em" if muda else "Copiado para", foi):
+                if muda:
+                    del d[n]
+                onde[novo] = v if muda else copy.deepcopy(v)
+        elif faz_o_que == "apaga" and existe:
+            de, d, n = s.choice(existe)
+            self.passos += [(Depressa(f"delete {diz(de, (n,))}"), "Escreva sim"), (Depressa("sim"), r"Apagado\.")]
+            del d[n]
+
+    def confere(self, imagem, t):
+        r = subprocess.run(["fsck.vfat", "-n", imagem], capture_output=True, text=True)
+        erros = [] if r.returncode == 0 and "differ" not in r.stdout and "eclaim" not in r.stdout else [f"fsck: {r.stdout}"]
+        faz("mcopy", "-s", "-n", "-i", imagem, "::/caixa", f"{t}/volta")
+        def le(p):
+            return {a.name: le(a) if a.is_dir() else a.read_bytes() for a in p.iterdir()}
+        veio = le(Path(t, "volta"))
+        def compara(a, b, onde):
+            for n in sorted(a.keys() | b.keys()):
+                if isinstance(a.get(n), dict) and isinstance(b.get(n), dict):
+                    compara(a[n], b[n], f"{onde}/{n}")
+                elif a.get(n) != b.get(n):
+                    erros.append(f"{onde}/{n}: devia ser {str(a.get(n))[:80]}, e {str(b.get(n))[:80]}")
+        compara(self.raiz, veio, "caixa")
+        return erros
 
 
 def disco_exfat(t, setor=512):
@@ -318,6 +416,11 @@ CASOS = {
     # Quatro vezes, porque a memoria do arquivo tem que voltar
     "programa enorme": ("none", [("kernel", "pyxel> "), ("memoria", r"\d+ MB livres")] + [("rodar enorme codigo7", "codigo 7")] * 4 + [("memoria", r"\d+ MB livres"), ("prova memoria", "memoria certa|Pyxel parado")], SAIU + ["memoria certa"]),
     **{f"gravar em {k}": ("none", [("kernel", "pyxel> ")] + gravar("pendrive/" if "pendrive" in k else "") + [("create EFI/x.txt", "Nela eu nao mexo"), ("delete curto.txt", "so leio|protegido"), ("prova memoria", "memoria certa|Pyxel parado")], SAIU + ["memoria certa"]) for k in GRAVA},
+    **{f"gravar ao acaso em {k}": ("none", [("kernel", "pyxel> ")], SAIU + ["memoria certa"]) for k in ("FAT12", "FAT16", "FAT32", "pendrive")},
+    # Sem parar quando enche: o que foi guardado tem que continuar perfeito
+    "gravar ate encher em FAT12": ("none", [("kernel", "pyxel> ")], SAIU + ["memoria certa", "espaco|cheio"]),
+    # O computador some no meio de uma gravacao. Pode sobrar espaco perdido, e nunca um arquivo estragado.
+    **{f"gravar e acabar a luz em {k}": ("none", [("kernel", "pyxel> ")], SAIU) for k in ("FAT12", "FAT32")},
     "gravar sem lugar": ("none", [("kernel", "pyxel> "), ("create nada.txt", "Nao ha onde gravar"), ("create folder nada", "Nao ha onde gravar"), ("delete EFI", "Nela eu nao mexo"), ("write curto.txt mais", "so leio|emprestada")], SAIU),
     **{f"exFAT em {k}": ("none", [("kernel", "pyxel> "), ("disks", r"\d  exFAT"), ("open pequeno.txt", r"\ncabe no registro\r"), ("open Users/Bruno/um documento comprido.txt", r"linha 2999 do livro\r\nfim do livr\?\r"),
         ("list muitos", r"\n +266 .*arquivo numero"), ("open muitos/arquivo numero 398.txt", r"\nsou o 398\r"), ("open muitos/arquivo numero 399.txt", "Nao achei"), ("info partido.txt", r"2457600 bytes(.*\n)*.*com 600 linhas"), ("info buracos.txt", "3145749 bytes"), ("disks", r"\n +(\d)  FAT16"), ("copy partido.txt to @:partido.txt", "Copiado"), ("copy buracos.txt to @:buracos.txt", "Copiado"), ("copy Users to @:Users", "Copiado"), ("move muitos to @:mudou", "so leio"), ("copy muitos to @:muitos", "Copiado"), ("delete pequeno.txt", "so leio"), ("prova memoria", "memoria certa|Pyxel parado")], SAIU + ["memoria certa"]) for k in ("pendrive", "NVMe", "pendrive de setor 4096")},
@@ -818,6 +921,19 @@ COM_ARQUIVOS = ("gravar", "SSD", "arquivos", "pendrive", "hubs", "tirar", "contr
 
 def roda(nome):
     video, passos, precisa = CASOS[nome]
+    gemeo, DEPOIS = None, ""
+    if "ate encher" in nome or "acabar a luz" in nome:
+        # Com o disco cheio, o que o gemeo espera ja nao vale: so importa cada comando terminar
+        feitos = Gemeo(random.Random(nome + os.environ.get("SORTE", "")), int(os.environ.get("QUANTOS", 250)), 20 << 20 if "encher" in nome else 1 << 20).passos
+        if "encher" in nome:
+            passos = passos + [(c, r"(pyxel> |nao\? )$") for c, _ in feitos] + [("nao", "pyxel> $"), ("prova memoria", "memoria certa|Pyxel parado")]
+        else:
+            corte = len(feitos) * 3 // 5
+            passos = passos + feitos[:corte] + [("LUZ", "")]
+            DEPOIS = "".join(c + "\r" for c, _ in feitos[corte:corte + 25])
+    if "gravar ao acaso" in nome:
+        gemeo = Gemeo(random.Random(nome + os.environ.get("SORTE", "")), int(os.environ.get("QUANTOS", 250)))
+        passos = passos + gemeo.passos + [("prova memoria", "memoria certa|Pyxel parado")]
     # Sozinho, o Pyxel entra direto no kernel; os outros casos pedem para ficar na UEFI
     sozinho = bool(passos) and passos[0][0] is None
     with tempfile.TemporaryDirectory() as t:
@@ -867,12 +983,15 @@ def roda(nome):
                 Path(t, f"ruim{n}.img").write_bytes(ruim)
                 extras += ["-drive", f"if=none,id=ruim{n},format=raw,file={t}/ruim{n}.img", "-device", f"virtio-blk-pci,drive=ruim{n}"]
         gravado = None
-        if "gravar em" in nome:
+        if re.search("gravar (.* )?em ", nome):
             tipo, gravado = GRAVA[nome.split("em ")[1]] if "do iniciador" not in nome else None, f"{t}/gravado.img"
             if tipo:
                 with open(gravado, "wb") as f:
                     f.truncate(tipo[-1] << 20)
                 faz("mkfs.vfat", *tipo[:-1], gravado)
+                if "encher" in nome:
+                    Path(t, "peso").write_bytes(b"p" * (3600 << 10))
+                    faz("mcopy", "-i", gravado, f"{t}/peso", "::/peso")
             else:
                 iniciador(t, gravado)
             extras += ["-drive", f"if=none,id=gravado,format=raw,file={gravado}", "-device"] + ([("usb-ehci" if "USB 2" in nome else "pci-ohci" if "AMD" in nome else "piix3-usb-uhci" if "Intel" in nome else "qemu-xhci") + ",id=x", "-device", "usb-storage,bus=x.0,drive=gravado"] if "pendrive" in nome else ["virtio-blk-pci,drive=gravado"])
@@ -1074,6 +1193,12 @@ def roda(nome):
                     elif isinstance(comando, Depressa):
                         q.stdin.write(f"{comando}\r".encode())
                         q.stdin.flush()
+                    elif comando == "LUZ":
+                        q.stdin.write(DEPOIS[:1900].encode())
+                        q.stdin.flush()
+                        time.sleep(random.Random(nome + os.environ.get("SORTE", "")).uniform(0, 1.2))
+                        q.kill()
+                        q.wait()
                     elif comando == "CALA":
                         cabo.anda = False
                         time.sleep(1)
@@ -1133,7 +1258,7 @@ def roda(nome):
                     if "fora da UEFI" in texto():
                         faltou.append("devia ter ficado na UEFI")
                 faltou += [p for p in precisa if not re.search(p, texto())]
-                if precisa and (q.poll() is not None) != (nome in DESLIGA):
+                if precisa and "a luz" not in nome and (q.poll() is not None) != (nome in DESLIGA):
                     faltou.append("desligou sozinha, ou nao desligou quando devia")
         finally:
             q.kill()
@@ -1152,7 +1277,7 @@ def roda(nome):
             faltou += [f"{n} baixado com erro" for n, c in certo.items() if ha(n) != c]
             faltou += [f"sobrou {n}" for n in ("cortado", "nada.txt", "devagar") if ha(n)]
         if gravado and not faltou:
-            faltou += confere_gravado(gravado)
+            faltou += gemeo.confere(gravado, t) if gemeo else confere_inteiro(gravado) if "encher" in nome or "a luz" in nome else confere_gravado(gravado)
         return nome, faltou, texto()
 
 

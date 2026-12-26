@@ -2,7 +2,7 @@
 
 A história, o estado e o rumo do projeto, para o Bruno e para qualquer Claude que comece sem ter visto as conversas. As regras de trabalho estão no [`CLAUDE.md`](../CLAUDE.md), e o que cada comando faz, no [`README.md`](../README.md).
 
-Retrato de 26/12/2026, com o Pyxel OS na v1.29 e o Pyxel Linux na 0.1.8. Se o `git log` mostrar versões mais novas, ele vale mais que este texto.
+Retrato de 26/12/2026, com o Pyxel OS na v1.30 e o Pyxel Linux na 0.1.8. Se o `git log` mostrar versões mais novas, ele vale mais que este texto.
 
 ## Em resumo
 
@@ -30,6 +30,7 @@ Tudo começou em 25/12/2026. As horas são as de Brasília.
 | 26/12, 2h a 9h | Terminal em português e inglês, gravação de arquivos, NTFS e exFAT, mouse, todos os tipos de USB, e rede com cabo das placas comuns (v1.16 a v1.28) |
 | 26/12, 9h | O Bruno abre a v1.28 pelo `Pyxel.exe`: o kernel assume sozinho e `placas` funciona, no QEMU |
 | 26/12, 9h06 a 9h50 | v1.29: internet segura (HTTPS), o comando `baixar` e arquivos para os programas |
+| 26/12, 10h | v1.30: comando comprido não perde letras, e testes de gravação ao acaso, com disco cheio e queda de luz |
 
 A lista de versões está no `README.md`, e o que cada uma mudou e testou, nos [PRs](https://github.com/brunolealx/pyxel-os/pulls?q=is%3Apr+is%3Amerged).
 
@@ -37,7 +38,7 @@ A lista de versões está no `README.md`, e o que cada uma mudou e testou, nos [
 
 ### Kernel próprio (`src/kernel/`)
 
-**Estado:** funciona no QEMU. Na v1.29, os 159 casos do `testes/kernel.py` e as 8.059 conferências do `testes/cripto.py` passaram.
+**Estado:** funciona no QEMU. Na v1.30, os 166 casos do `testes/kernel.py` e as 8.067 conferências do `testes/cripto.py` passaram.
 
 **Já faz:** memória, timer, teclado, mouse, janela, até 15 programas isolados, quatro tipos de USB, rede com cabo, download por HTTPS, leitura dos discos mais comuns, gravação em pendrive e disco virtio com FAT, e arquivos para os programas. A lista completa está no `README.md`.
 
@@ -48,7 +49,7 @@ A lista de versões está no `README.md`, e o que cada uma mudou e testou, nos [
 - O HTTPS é só TLS 1.3, sem AES-256 e sem conteúdo comprimido, com até 128 MB por arquivo. Não verifica se um certificado foi cancelado, e a validade tem 14 horas de folga, porque o relógio pode estar em qualquer fuso.
 - A criptografia foi escrita aqui e ninguém de fora a revisou. Pense nisso antes de passar um login por ela.
 - Falta uma conexão direta com um site só com as autoridades embutidas. No ambiente de testes, um intermediário troca os certificados. As correntes reais da Amazon e do Let's Encrypt foram conferidas fora da rede.
-- Não abre partições ext4 ou APFS, nem BitLocker. Não lê SATA com setor de 4096 bytes, nem SSD atrás de Intel RST/VMD.
+- Não abre partições ext4 ou APFS, nem BitLocker. Não lê SSD atrás de Intel RST/VMD. SATA com setor de 4096 bytes foi escrito na v1.30 sem teste, porque o QEMU não imita.
 - O QEMU não imita as Realtek de 1 Gb/s, as Intel de dentro dos computadores, hubs USB 2 e 3, nem controladores xHCI com contextos de 64 bytes. Essas partes seguem só a especificação.
 - Falta testar o x2APIC.
 
