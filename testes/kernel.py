@@ -590,12 +590,19 @@ CASOS = {
         ("start sinais-linux teimoso", "nao saio"), ("\x03", "nem assim"), ("\x03", r"sinais-linux parado\]\r\npyxel> $"),
         ("start sinais-linux estoura", r"has overflowed its stack(.*\n)*.*codigo 134\](.*\n)*pyxel> $"), ("start sinais-linux termina", r"codigo 143\](.*\n)*pyxel> $"),
         ("start sinais-linux lixo", r"sinais-linux (parado; o kernel continua|terminou com o codigo 139)\]\r\npyxel> $"), ("start ola", "Ola, Bruno!"), QUADROS], SAIU),
-    "programa Linux processos": ("none", [("kernel", "pyxel> "), ("programas", r"processos-linux  \(Linux\)(.*\n)*pyxel> "), QUADROS,
+    # O kernel guarda para reusar a memoria que ja pegou: uma rodada antes de medir
+    "programa Linux processos": ("none", [("kernel", "pyxel> "), ("programas", r"processos-linux  \(Linux\)(.*\n)*pyxel> "), ("start processos-linux", r"processos do Linux certos\r\npyxel> $"), QUADROS,
         ("start processos-linux", r"outros programas certos\r\nrecusas e roteiro certos\r\nconversa certa\r\ncopia certa\r\ncrescer certo\r\nesperas certas\r\nprocessos do Linux certos\r\npyxel> $"),
         ("start processos-linux espera", "esperando o filho"), ("\x03", r"processos-linux parado\]\r\npyxel> $"), ("abertos", "Nenhum programa"),
         ("start processos-linux larga", r"saio antes do filho\r\npyxel> $"), ("abertos", "Nenhum programa"),
         ("start processos-linux cru", "letra por letra"), (Depressa("a\x03\x1bq"), r"vieram \[97, 3, 27, 113\]\r\npyxel> $"),
         ("start ola", "Ola, Bruno!"), QUADROS, ("prova memoria", "memoria certa")], SAIU),
+    "programa Linux rede": ("none", [("kernel", "pyxel> "), ("start rede-linux", r"rede do Linux certa\r\npyxel> $"), QUADROS,
+        ("start rede-linux", r"^start rede-linux\r\nquatro conversas certas\r\nprazos e avisos certos\r\ncartas e vizinhos certos\r\nrede do Linux certa\r\npyxel> $"), QUADROS,
+        (Depressa("start rede-linux &\rstart rede-linux\r"), r"(rede do Linux certa[\s\S]*){2}"), ("eco os dois", r"\n  os dois\r"), ("abertos", "Nenhum programa"), ("start ola", "Ola, Bruno!"), ("prova memoria", "memoria certa")], SAIU),
+    "programa Linux na internet": ("none", [("kernel", "pyxel> "), ("start rede-linux fora @ECO", r"nameserver 10\.0\.2\.3\r\ntres conversas la fora certas\r\npyxel> $", (0, 60)), QUADROS,
+        ("start rede-linux nome pyxel.teste", r"pyxel.teste fica em \[10\.0\.2\.2\]\r\npyxel> $"), ("start rede-linux nome nada.teste", r"nao achei: .*\r\npyxel> $"),
+        ("start rede-linux fora @ECO", r"tres conversas la fora certas\r\npyxel> $", (0, 60)), QUADROS, ("prova memoria", "memoria certa")], SAIU),
     "programa Linux Ctrl+C": ("none", [("kernel", "pyxel> "), ("programas", r"ola-linux  \(Linux\)(.*\n)*pyxel> "), QUADROS,
         ("start testa-linux laco", "no laco"), ("\x03", r"testa-linux parado\]\r\npyxel> "),
         ("start testa-linux teclado", "teclado> "), ("\x03", r"testa-linux parado\]\r\npyxel> "),
@@ -845,6 +852,26 @@ def tomadas(problemas):
     return numero
 
 
+def eco_la_fora(problemas):
+    """Devolve tudo o que recebe, e fecha quando o Pyxel termina de mandar."""
+    porta = socket.create_server(("127.0.0.1", 0))
+
+    def conversa(c):
+        try:
+            with c:
+                while b := c.recv(65536):
+                    c.sendall(b)
+        except OSError as e:
+            problemas.append(f"eco la fora: {e}")
+
+    def atende():
+        while True:
+            threading.Thread(target=conversa, args=(porta.accept()[0],), daemon=True).start()
+
+    threading.Thread(target=atende, daemon=True).start()
+    return porta.getsockname()[1]
+
+
 def site_seguro(t):
     """Um site https de mentira, garantido por uma autoridade que so o disco de teste conhece. Devolve as portas: a do
     certo, a de um com o certificado de outro site, e a de um que ninguem garante."""
@@ -953,11 +980,16 @@ class Cabo:
         def pacote(p, marcas, respostas):
             d = p[:2] + marcas + b"\0\1" + len(respostas).to_bytes(2, "big") + bytes(4) + p[12:] + b"".join(respostas)
             u = b[36:38] + b[34:36] + (8 + len(d)).to_bytes(2, "big") + bytes(2) + d
-            return b[6:12] + b[:6] + b"\x08\0\x45\0" + (20 + len(u)).to_bytes(2, "big") + bytes(4) + b"\x40\x11\0\0" + b[30:34] + b[26:30] + u
+            ip = lambda soma: b"\x45\0" + (20 + len(u)).to_bytes(2, "big") + bytes(4) + b"\x40\x11" + soma + b[30:34] + b[26:30]
+            n = sum(struct.unpack(">10H", ip(bytes(2))))
+            n = (n & 0xFFFF) + (n >> 16)
+            return b[6:12] + b[:6] + b"\x08\0" + ip((0xFFFF - (n & 0xFFFF) - (n >> 16)).to_bytes(2, "big")) + u
         if b"mudo" in site:
             return []
         if b"pyxel" not in site:
             return [pacote(p, b"\x81\x83", [])]
+        if p[p.index(b"\0", 12) + 1:][:2] == b"\0\x1c":  # um endereco IPv6, que ele nao tem
+            return [pacote(p, b"\x81\x80", [])]
         return [pacote(bytes([p[0] ^ 1]) + p[1:], b"\x81\x80", [numero(b"\6\6\6\6")]), pacote(p, b"\x81\x80", [apelido, numero(b"\x0a\0\2\2")])]
 
     def estraga(self, b):
@@ -1256,6 +1288,8 @@ def roda(nome):
         # Como o disco principal esta ligado
         tipo = "virtio" if "antiga" in nome else next((k for k in ("IDE", "SATA", "NVMe") if k in nome and not any(p in nome for p in ("SSD", "Windows", "exFAT"))), "virtio")
         ligado = {"IDE": ["ide-hd,drive=disco"], "SATA": ["ich9-ahci,id=sata", "-device", "ide-hd,bus=sata.0,drive=disco"], "NVMe": ["nvme,serial=1,drive=disco"], "virtio": ["virtio-blk-pci,drive=disco"]}[tipo]
+        if "Linux na internet" in nome:
+            portas["@ECO"] = eco_la_fora(faltou)
         if "tomadas" in nome:
             portas["@TOMADAS"] = tomadas(faltou)
         if nome == "claude" or "rede em" in nome or "movimentada" in nome or "pacotes" in nome:
@@ -1289,7 +1323,7 @@ def roda(nome):
         if nome.startswith("por e tirar"):
             extras += [a for n in range(TROCAS + 1) for a in ("-drive", f"if=none,id=pen{n},readonly=on,{pendrive}")]
         shutil.copy(OVMF / "OVMF_VARS_4M.fd", f"{t}/vars.fd")
-        cabo = Cabo(t, nome) if "movimentada" in nome or "pacotes" in nome or nome == "baixar da internet" else None
+        cabo = Cabo(t, nome) if "movimentada" in nome or "pacotes" in nome or nome in ("baixar da internet", "programa Linux na internet") else None
         ligou, abriu = time.monotonic(), 0
         q = subprocess.Popen(
             ["qemu-system-x86_64", "-accel", "kvm", "-accel", "tcg", "-m", "5G" if "4 GB" in nome else "512", *(["-vga", video] if "x" not in video else ["-vga", "none", "-device", "VGA,edid=on,xres={},yres={}".format(*video.split("x"))]), "-display", "none",

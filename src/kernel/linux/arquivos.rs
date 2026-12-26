@@ -34,6 +34,9 @@ pub enum Tipo {
     Terminal, Nulo, Zero, Sorte, Pasta(usize), Arquivo(usize),
     /// De onde se le, e para onde se escreve. Um cano so tem um dos dois; uma conversa (socketpair), os dois.
     Cano(Option<Ponta>, Option<Ponta>), Conta(Ponta), Relogio(Ponta), Lista(Ponta),
+    /// Uma tomada da rede, e se ela e UDP
+    Rede(u64, bool),
+    Texto(Ponta),
 }
 
 impl Tipo {
@@ -158,7 +161,7 @@ pub(super) fn fecha_no_exec() { for n in 0..MAX_FD as u64 { if fd(n).is_ok_and(|
 
 /// Um arquivo do programa, para um exec. Devolve o no, que conta como em uso.
 pub(super) fn para_abrir(c: String) -> Resultado<usize> {
-    match adquire(c, 0)? { Tipo::Arquivo(i) => Ok(i), t => { if let Some(i) = t.no() { guardados::solta(i, false); } Err(EACCES) } }
+    match adquire(c, 0)? { Tipo::Arquivo(i) => Ok(i), t => { if let Some(i) = t.no() { guardados::solta(i, false); } else { espera::larga(t); } Err(EACCES) } }
 }
 
 pub(super) fn terminal(n: u64) -> Resultado<bool> { Ok(aberto(n)?.tipo == Tipo::Terminal) }
@@ -301,6 +304,12 @@ fn adquire(c: String, m: u64) -> Resultado<Tipo> {
         if m & PASTA != 0 { return Err(ENOTDIR); }
         return Ok(t);
     }
+    if let Some(s) = textos::le_texto(&c) {
+        if exclusivo { return Err(EEXIST); }
+        if escrita { return Err(EROFS); }
+        if m & PASTA != 0 { return Err(ENOTDIR); }
+        return espera::texto(s);
+    }
     if (escrita || cria) && !tarefas::atual().guarda { return Err(EROFS); }
     let i = if let Some(i) = guardados::procura(&c) {
         if exclusivo { return Err(EEXIST); }
@@ -338,7 +347,7 @@ fn abre(dir: u64, p: u64, m: u64) -> Resultado {
     match inclui(tipo, marcas, m & CLOEXEC != 0) {
         Ok(d) => tabela().fds[n] = Some(d),
         Err(e) => {
-            if let Some(i) = tipo.no() { guardados::solta(i, true); }
+            if let Some(i) = tipo.no() { guardados::solta(i, true); } else { espera::larga(tipo); }
             return Err(e);
         }
     }
@@ -356,6 +365,7 @@ fn busca(n: u64, onde: u64, de: u64) -> Resultado {
     let fim = match a.tipo {
         Tipo::Arquivo(i) => no(i)?.dados.len() as u64,
         Tipo::Pasta(_) => 0,
+        Tipo::Texto(p) => espera::tamanho(p),
         Tipo::Nulo | Tipo::Zero | Tipo::Sorte => return Ok(0),
         _ => return Err(ESPIPE),
     };
@@ -413,7 +423,7 @@ fn ftrunca(n: u64, tam: u64) -> Resultado {
 }
 
 // Guarde uma copia dos iovec: um readv pode escrever por cima deles.
-fn vetores(p: u64, tam: u64, vetor: bool, grava: bool, max: u64) -> Resultado {
+pub(super) fn vetores(p: u64, tam: u64, vetor: bool, grava: bool, max: u64) -> Resultado {
     let n = if vetor { tam } else { 1 };
     if n > 1024 { return Err(EINVAL); }
     if vetor { confere(p, n.checked_mul(16).ok_or(EINVAL)?, false).ok_or(EFAULT)?; }
@@ -437,11 +447,16 @@ fn transfere(n: u64, p: u64, tam: u64, grava: bool, vetor: bool, pos: Option<u64
     if a.marcas & 3 == if grava { 0 } else { 1 } { return Err(EBADF); }
     if let Tipo::Pasta(_) = a.tipo { return Err(EISDIR); }
     if pos.is_some_and(|v| v > i64::MAX as u64) { return Err(EINVAL); }
-    let especial = matches!(a.tipo, Tipo::Cano(..) | Tipo::Conta(_) | Tipo::Relogio(_) | Tipo::Lista(_));
+    let especial = matches!(a.tipo, Tipo::Cano(..) | Tipo::Conta(_) | Tipo::Relogio(_) | Tipo::Lista(_) | Tipo::Rede(..));
     if pos.is_some() && (especial || a.tipo == Tipo::Terminal) { return Err(ESPIPE); }
     let max = if matches!(a.tipo, Tipo::Arquivo(_)) { ARQUIVO_MAX as u64 } else if especial { LIMITE } else { MAX };
     let mut total = vetores(p, tam, vetor, grava, max)?;
     if total == 0 { return Ok(0); }
+    if let Tipo::Texto(t) = a.tipo {
+        let k = espera::le_texto(t, pos.unwrap_or(a.pos), total)?;
+        if pos.is_none() { aberto(n)?.pos += k; }
+        return Ok(k);
+    }
     if especial { return espera::transfere(a.tipo, a.marcas, total, grava); }
     let mut de = pos.unwrap_or(a.pos);
     if let Tipo::Arquivo(i) = a.tipo {
@@ -525,7 +540,7 @@ fn do_tipo(t: Tipo) -> Resultado<Item> {
         if n.c.is_empty() { a.links = 0; }
         return Ok(a);
     }
-    if let Some(modo) = match t { Tipo::Cano(Some(_), Some(_)) => Some(0o140777), Tipo::Cano(..) => Some(0o10600), Tipo::Conta(_) | Tipo::Relogio(_) | Tipo::Lista(_) => Some(0o600), _ => None } {
+    if let Some(modo) = match t { Tipo::Cano(Some(_), Some(_)) | Tipo::Rede(..) => Some(0o140777), Tipo::Texto(_) => Some(0o100444), Tipo::Cano(..) => Some(0o10600), Tipo::Conta(_) | Tipo::Relogio(_) | Tipo::Lista(_) => Some(0o600), _ => None } {
         return Ok(Item { modo, tam: 0, numero: 5, aparelho: 0, links: 1 });
     }
     let (numero, aparelho) = match t {
@@ -543,6 +558,7 @@ fn ve(dir: u64, p: u64, marcas: u64, escrita: bool) -> Resultado<Item> {
     let c = caminho(dir, p)?;
     if let Some(t) = dispositivo(&c)? { return do_tipo(t); }
     let ino = numero(&c);
+    if textos::existe(&c) { return if escrita { Err(EROFS) } else { do_tipo(Tipo::Texto(Ponta::NENHUMA)) }; }
     if c == "/dev" { return if escrita { Err(EROFS) } else { Ok(item(true, 0, ino)) }; }
     if !escrita {
         if let Some(i) = guardados::procura(&c) { return do_tipo(Tipo::Arquivo(i)); }
@@ -550,7 +566,7 @@ fn ve(dir: u64, p: u64, marcas: u64, escrita: bool) -> Resultado<Item> {
     if c == abre::EU && !escrita { return Ok(item(false, 0, ino)); }
     // Os programas instalados aparecem em /bin, sem poder ser mudados
     let instalado = abre::instalado(&c).map(abre::no_disco).transpose()?;
-    let virtual_ = matches!(c.as_str(), "/bin" | "/usr" | "/usr/bin");
+    let virtual_ = matches!(c.as_str(), "/bin" | "/usr" | "/usr/bin" | "/etc" | "/proc");
     let r = match pede(c, Ordem::Ver(escrita)) {
         Err(ENOENT) if virtual_ && !escrita => return Ok(item(true, 0, ino)),
         Err(ENOENT) if !escrita && instalado.is_some() => guardados::pede(Pedido::Instalado(instalado.ok_or(ENOENT)?)),
@@ -749,6 +765,10 @@ fn aplica(q: &Quadro) -> Resultado {
 }
 
 pub(super) fn executa(q: &Quadro) -> Resultado {
+    if matches!(q.rax, 2 | 257) {
+        let (dir, p) = if q.rax == 2 { (AT_FDCWD, q.rdi) } else { (q.rdi, q.rsi) };
+        if caminho(dir, p)? == textos::NOMES { rede::espera_rede(); }
+    }
     // Nunca segure a vez dos arquivos enquanto espera uma letra.
     if matches!(q.rax, 0 | 1 | 17..=20) && !matches!(aberto(q.rdi)?.tipo, Tipo::Arquivo(_)) {
         return aplica(q);

@@ -37,6 +37,7 @@ Sistema operacional do Bruno, feito do zero em Rust (no_std, direto na UEFI).
 - v1.35 - o Pyxel atende passo a passo: tudo por opções numeradas, uma pergunta por tela. `0` volta, `menu` vai para o começo, e os comandos digitados continuam valendo
 - v1.36 - programas de Linux ganham arquivos, threads e sinais: cada um guarda as coisas dele em `dados/NOME`, faz várias tarefas ao mesmo tempo, e pode tratar o Ctrl+C
 - v1.37 - um programa de Linux abre outros programas e conversa com eles, e pode ler o teclado letra por letra; a rede do kernel cuida de várias conexões ao mesmo tempo
+- v1.38 - programas de Linux entram na internet: acham sites pelo nome e abrem várias conexões ao mesmo tempo
 
 A história, o estado de cada parte, as decisões e os próximos passos estão no [dossiê](docs/DOSSIE.md). O [`CLAUDE.md`](CLAUDE.md) é a memória que o Claude Code lê ao abrir o projeto.
 

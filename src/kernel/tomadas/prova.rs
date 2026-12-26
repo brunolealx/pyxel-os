@@ -326,7 +326,7 @@ fn conversa(porta: Option<u16>) -> Resultado {
             } else {
                 match le(CLIENTE, a, &mut buf) {
                     Err(EAGAIN) => continue,
-                    r => confere!(r? == 0 && estado(CLIENTE, a)? & DESLIGOU != 0),
+                    r => confere!(r? == 0 && estado(CLIENTE, a)? & FECHOU != 0),
                 }
                 prontos[i] = true;
                 fecha(CLIENTE, a)?;
