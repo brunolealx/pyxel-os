@@ -4,7 +4,7 @@ use core::ptr::addr_of_mut;
 use crate::{agora, envia, espera, recebe, soma16, soma_com_enderecos, Placa, Sistema};
 
 #[derive(Clone, Copy)]
-pub struct Rede { pub placa: Placa, pub mac: [u8; 6], pub ip: [u8; 4], pub mascara: [u8; 4], pub gateway: [u8; 4] }
+pub struct Rede { pub placa: Placa, pub mac: [u8; 6], pub ip: [u8; 4], pub mascara: [u8; 4], pub gateway: [u8; 4], pub dns: [u8; 4] }
 
 const FIN: u8 = 0x01;
 const SYN: u8 = 0x02;
@@ -75,6 +75,12 @@ fn acha_mac(st: &Sistema, rede: &Rede, ip: &[u8; 4]) -> Option<[u8; 6]> {
     None
 }
 
+/// Por onde se chega em um endereco: ele mesmo, se for da mesma rede, ou o gateway
+pub fn caminho_ate(st: &Sistema, rede: &Rede, ip: [u8; 4]) -> Option<[u8; 6]> {
+    let perto = (0..4).all(|i| ip[i] & rede.mascara[i] == rede.ip[i] & rede.mascara[i]);
+    acha_mac(st, rede, &if perto { ip } else { rede.gateway })
+}
+
 fn soma_tcp(de: &[u8], para: &[u8], seg: &[u8]) -> u16 { soma_com_enderecos(6, de, para, seg) }
 
 impl Conexao {
@@ -82,9 +88,7 @@ impl Conexao {
         // joga fora o que chegou enquanto ninguem escutava
         let mut buf = [0u8; 1514];
         for _ in 0..256 { if recebe(rede.placa, &mut buf).is_none() { break; } }
-        let perto = (0..4).all(|i| ip[i] & rede.mascara[i] == rede.ip[i] & rede.mascara[i]);
-        let passo = if perto { ip } else { rede.gateway };
-        let la_mac = acha_mac(st, rede, &passo).ok_or(Falha::SemMaquina)?;
+        let la_mac = caminho_ate(st, rede, ip).ok_or(Falha::SemMaquina)?;
         // numero inicial e porta diferentes a cada conexao
         let sorte = unsafe { core::arch::x86_64::_rdtsc() };
         let seq = (sorte >> 6) as u32;
@@ -110,7 +114,8 @@ impl Conexao {
         Err(Falha::SemResposta)
     }
 
-    fn janela(&self) -> u16 { (GUARDA - self.guardados).min(8192) as u16 }
+    // Quanto o outro lado pode mandar sem esperar. A UEFI guarda poucos pacotes por vez.
+    fn janela(&self) -> u16 { (GUARDA - self.guardados).min(if let Placa::Kernel = self.rede.placa { 32768 } else { 8192 }) as u16 }
 
     fn segmento(&self, st: &Sistema, marcas: u8, dados: &[u8]) {
         let mut p = [0u8; CABECALHOS + 4 + PEDACO];
@@ -227,15 +232,20 @@ impl Conexao {
         true
     }
 
-    pub fn le(&mut self, st: &Sistema) -> Option<u8> {
-        if self.guardados == 0 { return None; }
+    pub fn le(&mut self, st: &Sistema) -> Option<u8> { let mut b = [0]; (self.le_varios(st, &mut b) == 1).then_some(b[0]) }
+
+    // O que ja chegou, ate encher `para`. Devolve quantos bytes.
+    pub fn le_varios(&mut self, st: &Sistema, para: &mut [u8]) -> usize {
+        let n = para.len().min(self.guardados);
         let cheia = self.janela() < 1460;
-        let b = recebido()[self.inicio];
-        self.inicio = (self.inicio + 1) % GUARDA;
-        self.guardados -= 1;
+        for b in &mut para[..n] {
+            *b = recebido()[self.inicio];
+            self.inicio = (self.inicio + 1) % GUARDA;
+        }
+        self.guardados -= n;
         // avisa que voltou a caber
         if cheia && self.janela() >= 1460 && self.estado == Estado::Aberta { self.segmento(st, ACK, &[]); }
-        Some(b)
+        n
     }
 
     pub fn fecha(self, st: &Sistema) {

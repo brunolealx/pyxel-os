@@ -3,7 +3,7 @@
 use alloc::{boxed::Box, collections::BTreeSet, string::String, vec, vec::Vec};
 use core::ptr::addr_of_mut;
 
-pub use grava::Feito;
+pub use grava::{nome_serve, Feito};
 
 use super::nvme::{self, Nvme};
 use super::pendrive::{self, Pendrive};
@@ -462,6 +462,14 @@ fn para_mexer(caminho: &str) -> Feito<(Fat, Arquivo, Arquivo)> {
     if a.lugar == (0, 0) { return Err("Isso e um disco inteiro."); }
     if a.protegido { return Err("Esse arquivo esta protegido contra mudancas."); }
     Ok((f, p, a))
+}
+
+/// Se da para criar isso, antes de ter o conteudo
+pub fn pode_criar(caminho: &str) -> Feito {
+    let (f, p, nome) = para_gravar(caminho)?;
+    f.aceita()?;
+    nome_serve(&nome)?;
+    nao_repete(&f, &p, &nome, None)
 }
 
 /// Cria um arquivo novo

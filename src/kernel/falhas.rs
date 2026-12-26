@@ -42,7 +42,7 @@ struct Ponteiro { limite: u16, base: u64 }
 #[repr(C)]
 pub struct Quadro {
     r15: u64, r14: u64, r13: u64, r12: u64, r11: u64, r10: u64, r9: u64, r8: u64,
-    rbp: u64, pub rdi: u64, pub rsi: u64, rdx: u64, rcx: u64, rbx: u64, pub rax: u64,
+    rbp: u64, pub rdi: u64, pub rsi: u64, pub rdx: u64, pub rcx: u64, rbx: u64, pub rax: u64,
     pub vetor: u64, erro: u64,
     pub rip: u64, cs: u64, rflags: u64, rsp: u64, ss: u64,
 }

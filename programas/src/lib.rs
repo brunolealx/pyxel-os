@@ -4,9 +4,10 @@
 use core::arch::asm;
 use core::fmt;
 
-fn chama(numero: u64, a: u64, b: u64) -> i64 {
+fn chama(numero: u64, a: u64, b: u64) -> i64 { chama4(numero, a, b, 0, 0) }
+fn chama4(numero: u64, a: u64, b: u64, c: u64, d: u64) -> i64 {
     let r;
-    unsafe { asm!("int 48", inlateout("rax") numero => r, in("rdi") a, in("rsi") b, options(nostack)); }
+    unsafe { asm!("int 48", inlateout("rax") numero => r, in("rdi") a, in("rsi") b, in("rdx") c, in("rcx") d, options(nostack)); }
     r
 }
 
@@ -33,6 +34,20 @@ pub fn memoria(bytes: usize) -> Option<&'static mut [u8]> {
     let p = chama(6, bytes as u64, 0);
     (p > 0).then(|| unsafe { core::slice::from_raw_parts_mut(p as *mut u8, bytes) })
 }
+
+// Os arquivos de um programa ficam na pasta `dados/NOME DELE` do disco, e continuam la depois de desligar. Ele so ve os seus.
+
+/// Le o comeco de um arquivo, ate encher `para`, e devolve o tamanho dele inteiro
+pub fn le_arquivo(nome: &str, para: &mut [u8]) -> Option<usize> {
+    usize::try_from(chama4(8, nome.as_ptr() as u64, nome.len() as u64, para.as_mut_ptr() as u64, para.len() as u64)).ok()
+}
+/// Cria o arquivo, ou troca tudo que havia nele. Falso se nao houver onde gravar.
+pub fn grava_arquivo(nome: &str, dados: &[u8]) -> bool {
+    chama4(9, nome.as_ptr() as u64, nome.len() as u64, dados.as_ptr() as u64, dados.len() as u64) == 0
+}
+pub fn apaga_arquivo(nome: &str) -> bool { chama(10, nome.as_ptr() as u64, nome.len() as u64) == 0 }
+/// Os nomes dos arquivos do programa, um por linha. Devolve o tamanho da lista inteira.
+pub fn arquivos(para: &mut [u8]) -> Option<usize> { usize::try_from(chama(11, para.as_mut_ptr() as u64, para.len() as u64)).ok() }
 
 /// Le uma linha do teclado, mostrando o que a pessoa digita
 pub fn linha(para: &mut [u8]) -> &str {

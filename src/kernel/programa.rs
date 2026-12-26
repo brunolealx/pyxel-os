@@ -6,7 +6,8 @@ use core::arch::asm;
 use super::falhas::Quadro;
 use super::memoria::{self, QUADRO};
 use super::paginas::{self, CODIGO, DADOS, ESCRITA};
-use super::tarefas::{self, Fim};
+use super::tarefas::{self, Espera, Fim};
+use super::guardados::{self, Pedido};
 use super::{disco, interrupcoes, janela};
 use crate::diz;
 
@@ -48,10 +49,12 @@ fn termina(fim: Fim) -> ! { tarefas::fecha_atual(fim) }
 fn janela_da_tarefa() { if tarefas::na_frente() { janela::cor(tarefas::atual().cor); } }
 
 // O endereco pode ser qualquer coisa: so le por onde o proprio programa poderia ler
-fn le_do_programa(de: u64, tam: u64) -> Option<Vec<u8>> {
-    if tam > 1 << 20 { return None; }
+fn le_do_programa(de: u64, tam: u64) -> Option<Vec<u8>> { le_ate(de, tam, 1 << 20) }
+fn le_ate(de: u64, tam: u64, max: usize) -> Option<Vec<u8>> {
+    if tam > max as u64 { return None; }
     let fim = de.checked_add(tam)?;
-    let (mut v, mut a) = (Vec::with_capacity(tam as usize), de);
+    let (mut v, mut a) = (Vec::new(), de);
+    v.try_reserve_exact(tam as usize).ok()?;
     while a < fim {
         let n = (QUADRO - a % QUADRO).min(fim - a);
         let p = paginas::do_usuario(a)?;
@@ -59,6 +62,31 @@ fn le_do_programa(de: u64, tam: u64) -> Option<Vec<u8>> {
         a += n;
     }
     Some(v)
+}
+
+// Escreve so onde o proprio programa poderia escrever
+fn poe_no_programa(para: u64, dados: &[u8]) -> Option<()> {
+    let fim = para.checked_add(dados.len() as u64)?;
+    if (para & !(QUADRO - 1)..fim).step_by(QUADRO as usize).any(|a| paginas::jeito_do_usuario(a).is_none_or(|j| j & ESCRITA == 0)) { return None; }
+    copia(para, dados)
+}
+
+// Pede ao terminal, que e quem mexe no disco, e espera. Nada do monte pode ficar nesta pilha enquanto isso.
+fn do_disco(pedido: Option<Pedido>) -> Option<Vec<u8>> {
+    let t = tarefas::atual();
+    t.resposta = None;
+    t.pedido = Some(pedido?);
+    tarefas::cede(Espera::Disco);
+    t.resposta.take()?
+}
+
+/// O nome de um arquivo do programa, que so pode estar na pasta dele
+fn nome_de_arquivo(de: u64, tam: u64) -> Option<String> { String::from_utf8(le_ate(de, tam, guardados::NOME_MAX)?).ok() }
+
+fn entrega(v: Option<Vec<u8>>, para: u64, cabe: u64) -> Option<u64> {
+    let v = v?;
+    poe_no_programa(para, &v[..v.len().min(cabe as usize)])?;
+    Some(v.len() as u64)
 }
 
 /// Poe memoria zerada na faixa do programa, sem gastar a reserva do kernel
@@ -78,7 +106,7 @@ fn da_memoria(inicio: u64, fim: u64, jeito: u64) -> Option<()> {
 pub fn chamada(q: &mut Quadro) {
     // Pode demorar: o timer e o teclado continuam
     unsafe { asm!("sti", options(nomem, nostack)); }
-    let (a, b) = (q.rdi, q.rsi);
+    let (a, b, c, d) = (q.rdi, q.rsi, q.rdx, q.rcx);
     q.rax = match q.rax {
         0 => termina(Fim::Saiu(a as u8)),
         1 => match le_do_programa(a, b) {
@@ -99,6 +127,10 @@ pub fn chamada(q: &mut Quadro) {
             janela_da_tarefa();
             0
         }
+        8 => entrega(do_disco(nome_de_arquivo(a, b).map(Pedido::Le)), c, d).unwrap_or(NAO),
+        9 => do_disco(nome_de_arquivo(a, b).and_then(|n| Some(Pedido::Grava(n, le_ate(c, d, guardados::ARQUIVO_MAX)?)))).map_or(NAO, |_| 0),
+        10 => do_disco(nome_de_arquivo(a, b).map(Pedido::Apaga)).map_or(NAO, |_| 0),
+        11 => entrega(do_disco(Some(Pedido::Lista)), a, b).unwrap_or(NAO),
         _ => NAO,
     };
     unsafe { asm!("cli", options(nomem, nostack)); }

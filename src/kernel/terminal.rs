@@ -4,10 +4,11 @@ use alloc::{format, string::String, vec, vec::Vec};
 use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 use super::formatos::{self, Driver, Tipo};
+use super::http::Endereco;
 use super::memoria::{self, Mapa};
 use super::provas::{self, Prova};
 use super::tarefas::{self, Fim};
-use super::{disco, energia, interrupcoes, janela, mb, modelo, pci, programa, rede, relogio, usb};
+use super::{disco, energia, internet, interrupcoes, janela, mb, modelo, pci, programa, rede, relogio, usb};
 use crate::claude::Conversa;
 use crate::{diz, escreve, Sistema};
 
@@ -19,7 +20,7 @@ const ACHADOS_MAX: usize = 50;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Faz {
-    Cria, Escreve, Copia, Move, Apaga, Abre, Comeca, Volta, Fecha, Lista, Programas, Abertos, Frente, Acha, Detalhes, Discos, Placas, Drivers, Rede, Claude, Pyxel,
+    Cria, Escreve, Copia, Move, Apaga, Abre, Comeca, Volta, Fecha, Lista, Programas, Abertos, Frente, Acha, Detalhes, Discos, Placas, Drivers, Rede, Baixa, Claude, Pyxel,
     Memoria, Tempo, Data, Historia, Eco, Limpa, Sobre, Prova, Ajuda, Reinicia, Desliga, Kernel,
 }
 use Faz::*;
@@ -28,7 +29,7 @@ struct Comando { faz: Faz, nomes: &'static [&'static str], uso: &'static str, oq
 const fn c(faz: Faz, nomes: &'static [&'static str], uso: &'static str, oque: &'static str, exemplo: &'static str) -> Comando { Comando { faz, nomes, uso, oque, exemplo } }
 
 // Os dois primeiros nomes sao os que a ajuda mostra: em ingles e em portugues
-const COMANDOS: [Comando; 33] = [
+const COMANDOS: [Comando; 34] = [
     c(Abre, &["open", "abrir", "abre", "ver", "mostra", "mostrar", "cat", "type", "cd", "entrar"], "X", "abre uma pasta, um arquivo ou um programa", "open programas"),
     c(Volta, &["back", "voltar", "volta"], "", "volta para a pasta de antes", "back"),
     c(Comeca, &["start", "iniciar", "inicia", "rodar", "roda", "run", "comecar", "executar"], "X", "comeca o programa X. Com & no fim, ele roda atras", "start \"adivinha\""),
@@ -49,6 +50,7 @@ const COMANDOS: [Comando; 33] = [
     c(Drivers, &["drivers", "driver"], "X", "reconhece drivers do Linux, do Windows e do Mac", "drivers e1000.ko"),
     c(Claude, &["claude", "perguntar"], "X", "conversa com o Claude", "claude o que e um kernel?"),
     c(Rede, &["net", "rede"], "", "testa a rede", "net"),
+    c(Baixa, &["download", "baixar", "baixa", "wget", "curl"], "X", "baixa um arquivo da internet para esta pasta", "download https://site.com/arquivo.txt"),
     c(Memoria, &["memory", "memoria"], "", "quanta memoria ha livre", "memory"),
     c(Data, &["date", "data", "hora", "time"], "", "o dia e a hora", "date"),
     c(Tempo, &["uptime", "tempo"], "", "ha quanto tempo o computador esta ligado", "uptime"),
@@ -64,7 +66,7 @@ const COMANDOS: [Comando; 33] = [
     c(Pyxel, &["pyxel", "oi", "bom", "boa", "tchau", "obrigado", "valeu"], "", "fala com o Pyxel", "pyxel quem e voce"),
     c(Kernel, &["kernel"], "", "voce ja esta nele", "kernel"),
 ];
-const NA_AJUDA: usize = 31;
+const NA_AJUDA: usize = 32;
 
 // Palavras que so ligam a frase: "quero abrir o programa conta"
 const ANTES: [&str; 14] = ["por", "favor", "please", "eu", "i", "quero", "want", "to", "pode", "can", "you", "me", "vamos", "pyxel,"];
@@ -448,6 +450,28 @@ impl Terminal {
         if conta(feito) { diz!("  {}: /{}", if muda { "Agora esta em" } else { "Copiado para" }, mostravel(&c)); }
     }
 
+    /// "https://site.com/a.txt", e se quiser "to nome.txt" ou "to pasta"
+    fn baixa(&mut self, resto: &str) {
+        let (dito, depois) = separa(jeitos(resto).find(|j| j.contains('.') && j.contains('/')).unwrap_or(resto));
+        if dito.is_empty() { diz!("  Diga o endereco, assim: download https://site.com/arquivo.txt"); return; }
+        let e = match Endereco::le(dito) { Ok(e) => e, Err(e) => { avisa!("{e}"); return; } };
+        let (p, para) = separa(depois);
+        let para = sem_aspas(if ["to", "para"].contains(&p) { para } else { depois });
+        // O nome vem do site: so letras que qualquer disco aceita
+        let do_site: String = e.arquivo().chars().map(|c| if c.is_ascii_alphanumeric() || "._-".contains(c) { c } else { '_' }).take(100).collect();
+        let c = match self.caminho(para) {
+            c if para.is_empty() || disco::acha(&c).is_some_and(|p| p.pasta) => format!("{c}/{do_site}"),
+            c => c,
+        };
+        let c = self.caminho(&format!("/{c}"));
+        // Melhor saber antes de baixar
+        if !conta(disco::pode_criar(&c)) { diz!("  Para dar outro nome: download {} to nome.txt", mostravel(dito)); return; }
+        match internet::baixa(&mut self.conversa.rede, &e) {
+            Ok(b) => if conta(disco::cria(&c, &b)) { diz!("  Guardado em /{}, com {} bytes", mostravel(&c), b.len()); },
+            Err(e) => { diz!(""); avisa!("{e}"); }
+        }
+    }
+
     fn apaga(&mut self, resto: &str) {
         if resto.is_empty() { diz!("  Diga qual, assim: delete notas.txt"); return; }
         let Some(c) = self.arquivo_dito(resto) else { return };
@@ -578,6 +602,7 @@ impl Terminal {
             Escreve => self.escreve(resto),
             Copia | Move => self.leva(resto, faz == Move),
             Apaga => self.apaga(resto),
+            Baixa => self.baixa(resto),
             Comeca => self.comeca(resto),
             Volta => self.volta(),
             Fecha => self.fecha(resto),
@@ -639,6 +664,7 @@ impl Terminal {
         // Sem um comando: um numero da lista, um programa ou um arquivo
         let (nome, resto) = separa(linha);
         if let Some(a) = self.numero(linha) { return self.abre_alvo(a); }
+        if nome.to_ascii_lowercase().starts_with("https://") { return self.baixa(linha); }
         if programa::acha(nome).is_some() { return self.comeca(linha); }
         let c = self.caminho(sem_aspas(linha));
         if !c.is_empty() && disco::acha(&c).is_some() { return self.abre_alvo(Alvo::Caminho(c)); }

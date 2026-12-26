@@ -28,6 +28,7 @@ Sistema operacional do Bruno, feito do zero em Rust (no_std, direto na UEFI).
 - v1.26 - a rede aguenta redes movimentadas e pacotes estragados: prazos pelo relógio, soma de verificação no DHCP, e a Realtek 8139 não fica mais muda quando a fila enche
 - v1.27 - desliga e reinicia também pela UEFI, para os computadores novos sem as portas antigas do ACPI, e aceita mapas de memória com trechos sobrepostos; digitar durante uma busca não perde mais letras
 - v1.28 - lê SSDs NVMe e HDs USB com setores de até 4096 bytes, e com mais de uma placa de rede fica com a que tem cabo
+- v1.29 - `baixar`: pega arquivos da internet por HTTPS, com DNS, TLS 1.3 e certificados próprios, e grava no disco; e os programas podem guardar arquivos
 
 Nasceu em 25/12/2026. Arquitetura: interface, serviços, kernel e drivers em Rust; Assembly só no baixo nível.
 
@@ -42,8 +43,13 @@ O kernel próprio fica em `src/kernel/` e é 100% Rust: nada de C, nem bibliotec
   - rede com cabo: virtio, Intel (PRO/100, PRO/1000 e as de 1 Gb/s de 2006 para cá, até a I219, a I210 e a I350), Realtek (8139 e as de 1 Gb/s, 8168 e 8169), NE2000 e AMD PCnet. As Realtek de 1 Gb/s e as Intel de dentro dos computadores (82566 a I219) ainda não foram testadas em uma placa de verdade, e o QEMU não imita nenhuma delas. Ainda não o Wi-Fi
   - discos virtio, SATA (AHCI), NVMe e IDE, pendrives e leitores de CD, com FAT12, FAT16, FAT32, NTFS (o do Windows), exFAT (o dos pendrives grandes) e ISO 9660. ext4, APFS e outros ele só reconhece pelo nome.
   - ele só grava em pendrives e em discos virtio, com FAT, e nunca na pasta `EFI`, que liga o computador. Os discos de dentro (SATA, NVMe e IDE) são só para leitura: os drivers deles não têm ordem de escrever. Do NTFS ficam de fora os arquivos comprimidos ou com senha do Windows, e as partições com BitLocker.
+- Baixa arquivos da internet por HTTPS, com tudo escrito aqui: DNS, TCP, TLS 1.3 (X25519, com ChaCha20-Poly1305 ou AES-128-GCM), a conferência dos certificados (RSA e ECDSA, P-256 e P-384) e HTTP/1.1.
+  - Confia em 58 autoridades, as maiores da lista da Mozilla (`testes/raizes.py` refaz a lista). Para aceitar outra, como a de uma empresa, ponha o certificado dela na pasta `certificados` do disco.
+  - Recusa sites sem HTTPS, os que só têm o TLS 1.2 ou mais antigo, e qualquer certificado que não confira. O relógio do computador precisa estar certo.
+  - Ainda não sabe se um certificado foi cancelado antes de vencer, não abre conteúdo comprimido, e guarda até 128 MB por arquivo.
+  - Esta criptografia passou nos testes contra o OpenSSL, mas ninguém de fora a revisou.
 - Reconhece drivers de outros sistemas postos na pasta `drivers` do disco: `.ko` do Linux, `.sys` e `.inf` do Windows, `.kext` do Mac. O comando `drivers` diz de quem é, que placas atende e se alguma está neste computador. Ele não roda esses drivers: cada um só funciona dentro do kernel para o qual foi feito.
-- Roda até 15 programas ao mesmo tempo, dos que vêm com o sistema ou da pasta `programas` do disco. Um programa só mexe na própria memória: se errar, só ele para. Como fazer um está em [`programas/`](programas/).
+- Roda até 15 programas ao mesmo tempo, dos que vêm com o sistema ou da pasta `programas` do disco. Um programa só mexe na própria memória: se errar, só ele para. Pode guardar arquivos, mas só na pasta `dados/NOME DELE` do disco. Como fazer um está em [`programas/`](programas/).
 
 ### O terminal
 
@@ -59,6 +65,7 @@ Escreva o que você quer, em português ou inglês. `help` mostra tudo, e `help 
 | `copy X to Y`, `copiar X para Y` | copia um arquivo, ou uma pasta com tudo dentro |
 | `rename X to Y`, `renomear X para Y` | muda o nome ou a pasta |
 | `delete X`, `apagar X` | apaga, depois de perguntar |
+| `download X`, `baixar X` | baixa o endereço `https://` X para esta pasta; `download X to Y` dá outro nome |
 | `close X`, `fechar X` | fecha o programa X; `close all` fecha todos |
 
 - Toda lista tem números: digite `2` para abrir o segundo item.
@@ -69,7 +76,7 @@ Escreva o que você quer, em português ou inglês. `help` mostra tudo, e `help 
 
 ### Compilar e testar
 
-Para compilar: `cargo build --release --target x86_64-unknown-uefi`. `python3 testes/kernel.py` testa tudo no QEMU, com uma ponte de mentira no lugar do Claude.
+Para compilar: `cargo build --release --target x86_64-unknown-uefi`. `python3 testes/kernel.py` testa tudo no QEMU, com uma ponte de mentira no lugar do Claude. `python3 testes/cripto.py` confere a criptografia e o HTTPS contra o OpenSSL, sem o QEMU.
 
 O iniciador para Windows é um programa separado, em [`iniciador/`](iniciador/); não faz parte do sistema.
 

@@ -3,9 +3,10 @@
 
 Compile antes: cargo build --release --target x86_64-unknown-uefi
 Os casos de disco precisam do gdisk, do fdisk, do dosfstools, do mtools, do e2fsprogs, do ntfs-3g, do exfatprogs, do exfat-fuse e do xorriso.
+Os de baixar precisam do openssl. A criptografia tem um teste so dela: testes/cripto.py
 Com FOTOS=pasta, guarda la as fotos das telas. Com -v, mostra tudo. Outras palavras escolhem os casos.
 """
-import hashlib, hmac, json, os, random, re, select, shutil, socket, struct, subprocess, sys, tempfile, threading, time
+import hashlib, hmac, json, os, random, re, select, shutil, socket, ssl, struct, subprocess, sys, tempfile, threading, time
 from datetime import datetime, timezone
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -377,6 +378,12 @@ CASOS = {
                                  ("\x03", r"testa parado\]"), ("abertos", r"1  testa .*rodando"), ("eco fim", r"\n  fim")], SAIU),
     "programas demais": ("none", [("kernel", "pyxel> ")] + [("rodar testa laco &", f"com o numero {n}\\]") for n in range(1, 16)] + [("rodar ola", "programas demais"), ("eco livre", r"\n  livre")]
                          + [(f"parar {n}", rf"\[{n} testa parado\]") for n in range(1, 16)] + [("rodar ola", "Ola, Bruno"), ("prova memoria", "memoria certa|Pyxel parado")], SAIU + ["memoria certa"]),
+    "programa com arquivos": ("none", [("kernel", "pyxel> "), ("memoria", r"\d+ MB livres"), RODA("arquivos", "arquivos certos"), RODA("arquivos", "arquivos certos"), ("rodar testa arquivos &", r"\[1 testa\] arquivos certos(.*\n)*.*terminou\]"),
+                               ("open dados/testa/um.txt", r"\noutro\r"), ("rodar testa grava", "gravando"), ("\x03", r"testa parado\]")] + [("rodar testa grava &", "rodando atras")] * 3
+                               + [("list dados/testa", "sempre.txt"), ("rodar testa certo", "tudo certo")] + [(f"parar {n}", rf"\[{n} testa parado\]") for n in (1, 2, 3)]
+                               + [("rodar adivinha", r"numero> $")] + [(str(n), r"(numero|pyxel)> $") for n in range(1, 101)] + [("start adivinha", r"O seu recorde e acertar em \d+\.(.*\n)*.*numero> "), ("\x03", r"adivinha parado\]"),
+                               ("memoria", r"\d+ MB livres"), ("prova memoria", "memoria certa|Pyxel parado")], SAIU + ["memoria certa", "E o novo recorde"]),
+    "programa sem disco": ("none", [("kernel", "pyxel> "), RODA("sem disco", r"\n  sem disco\r")], SAIU),
     "programa estragado": ("none", [("kernel", "pyxel> "), ("rodar curto.txt", "nao e um programa")] + [(f"rodar lixo{n}", r"\n(.*\n)*pyxel> ") for n in range(LIXOS)]
                            + [RODA("certo", "tudo certo"), ("prova memoria", "memoria certa|Pyxel parado")], SAIU + ["memoria certa"]),
     "placas": ("none", [("kernel", "pyxel> "), ("placas", r"disco virtio de \d+ MB")], SAIU + ["1af4:1000  rede", "1af4:1001  disco"]),
@@ -392,6 +399,16 @@ CASOS = {
        for k in ("virtio", *PLACAS) if "placa conhecida" not in k and "outra" not in k and "Realtek de" not in k},
     "FAT de setor 4096": ("none", [("kernel", "pyxel> "), ("disks", r"NVMe de 128 MB, so para leitura\r\n +\d  FAT(.*\n)*.*Pendrive de 128 MB, so para leitura\r\n +\d  FAT"), *[p for d in ("ssd", "pendrive") for p in ((f"open {d}/livro.txt", r"linha 2999 do livro\r\nfim do livr\?\r"), (f"list {d}/pasta", "Um nome bem comprido.txt"), (f"open {d}/pasta/Um nome bem comprido.txt", r"linha 2999 do livro\r"), (f"create {d}/novo.txt", "Nao ha onde gravar"), (f"delete {d}/livro.txt", "so leio"))]], SAIU),
     "cabo na outra placa": ("none", [("kernel", "pyxel> "), (Monitor("set_link fora off"), ""), ("rede", "56(.*\n)*.*Estamos na rede"), (Monitor("set_link fora on"), ""), (Monitor("set_link rede off"), ""), ("rede", "57(.*\n)*.*Estamos na rede"), (Monitor("set_link rede on"), ""), ("rede", "Estamos na rede")], SAIU),
+    "baixar da internet": ("std", [(None, "pyxel> "), ("baixar https://10.0.2.2:@BOM/livro.txt", "Guardado em /livro.txt, com"), ("open livro.txt", r"linha 2999 do livro\r"),
+        ("download https://10.0.2.2:@BOM/livro.txt", "Ja existe"), ("https://pyxel.teste:@BOM/grande.bin", r"pyxel.teste fica em 10\.0\.2\.2\r(.*\n)*.*certificado e mesmo de pyxel.teste(.*\n)*.*com 3000000 bytes"),
+        ("create folder baixados", "criada"), ("baixar https://pyxel.teste:@BOM/livro.txt para baixados", "Guardado em /baixados/livro.txt"), ('download "https://pyxel.teste:@BOM/livro.txt" to "outro nome.txt"', "Guardado em"),
+        ("download https://pyxel.teste:@BOM/pula to partes.txt", r"mandou ir para pyxel.teste(.*\n)*.*Guardado em /partes.txt"),
+        ("download https://pyxel.teste:@BOM/cortado", "caiu antes do fim"), ("download https://pyxel.teste:@BOM/nada.txt", "nao existe"), ("download https://pyxel.teste:@OUTRO/livro.txt to x", "e de outro site"),
+        ("download https://pyxel.teste:@FALSO/livro.txt to x", "Nao conheco quem garante"), ("download https://nada.teste/x", "Nao existe um site"), ("download https://mudo.teste/x", "nao respondeu"),
+        ("download http://pyxel.teste/x", "sem o s"), ("download https://pyxel.teste:1/x", "O site recusou"), ("download https://pyxel.teste:@BOM/devagar", "certificado e mesmo"), ("\x1b", "Cancelado"), ("baixar", "Diga o endereco"),
+        ("reiniciar", "Reiniciando")], SAIU + ["Aceitando tambem 1 da pasta"]),
+    **{f"baixar em {k}": ("none", [("kernel", "pyxel> ")] + ([("prova realtek", "driver das Realtek de 1 Gb")] if "1 Gb" in k else []) + [("download https://10.0.2.2:@BOM/grande.bin", "com 3000000 bytes", (0, 60)), ("prova memoria", "memoria certa")], SAIU)
+       for k in ("virtio", *PLACAS) if "placa conhecida" not in k and "outra" not in k},
     "comandos antigos": ("none", [("sobre", "Nasceu em"), ("eco abc", "  abc"), ("kernel xyz", "pilha ou panico"), ("sair", "desligando")], []),
 }
 # Os mesmos passos, em um computador que so tem USB 2
@@ -530,10 +547,64 @@ def ponte(pasta, problemas, nome):
     threading.Thread(target=atende, daemon=True).start()
 
 
+
+GRANDE = random.Random(9).randbytes(3_000_000)
+
+
+def site_seguro(t):
+    """Um site https de mentira, garantido por uma autoridade que so o disco de teste conhece. Devolve as portas: a do
+    certo, a de um com o certificado de outro site, e a de um que ninguem garante."""
+    pasta = Path(t, "disco/certificados")
+    pasta.mkdir()
+
+    def autoridade(nome, onde):
+        faz("openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-384", "-nodes", "-keyout", f"{t}/{nome}.key", "-out", str(onde), "-days", "30", "-subj", f"/CN={nome}", "-addext", "keyUsage=critical,keyCertSign")
+
+    def site(quem, onde, nomes, chave):
+        Path(t, "ext").write_text(f"subjectAltName={nomes}\nbasicConstraints=CA:FALSE\n")
+        faz("openssl", "req", "-newkey", *chave, "-nodes", "-keyout", f"{t}/site.key", "-out", f"{t}/site.csr", "-subj", "/CN=site")
+        faz("openssl", "x509", "-req", "-in", f"{t}/site.csr", "-CA", str(onde), "-CAkey", f"{t}/{quem}.key", "-CAcreateserial", "-days", "20", "-extfile", f"{t}/ext", "-out", f"{t}/site.crt")
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(f"{t}/site.crt", f"{t}/site.key")
+        porta = socket.create_server(("127.0.0.1", 0))
+
+        def responde(c):
+            try:
+                with ctx.wrap_socket(c, server_side=True) as s:
+                    pedido = b""
+                    while b"\r\n\r\n" not in pedido:
+                        pedido += s.recv(4096) or b"\r\n\r\n"
+                    caminho = pedido.split()[1].decode()
+                    ok = lambda b: b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n" % len(b) + b
+                    livro = LIVRO.encode("latin-1")
+                    if caminho == "/devagar":
+                        s.sendall(b"HTTP/1.1 200 OK\r\n\r\nola")
+                        s.recv(1)  # ate o Pyxel desistir
+                    s.sendall({"/livro.txt": ok(livro), "/grande.bin": ok(GRANDE), "/cortado": ok(livro)[:-9],
+                               "/pula": f"HTTP/1.1 302 x\r\nLocation: https://pyxel.teste:{porta.getsockname()[1]}/partes\r\n\r\n".encode(),
+                               "/partes": b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n" + b"".join(b"%x\r\n%s\r\n" % (len(p), p) for p in (livro[i:i + 999] for i in range(0, len(livro), 999))) + b"0\r\n\r\n",
+                               }.get(caminho, b"HTTP/1.1 404 x\r\n\r\n"))
+                    s.unwrap()
+            except (OSError, ssl.SSLError):
+                pass
+
+        def atende():
+            while True:
+                threading.Thread(target=responde, args=(porta.accept()[0],), daemon=True).start()
+        threading.Thread(target=atende, daemon=True).start()
+        return porta.getsockname()[1]
+    autoridade("Teste", pasta / "teste.pem")
+    autoridade("Falsa", f"{t}/falsa.pem")
+    (pasta / "lixo.pem").write_text("-----BEGIN CERTIFICATE-----\nMIIB\n")
+    ec = ["ec", "-pkeyopt", "ec_paramgen_curve:P-256"]
+    return {"@BOM": site("Teste", pasta / "teste.pem", "DNS:pyxel.teste,IP:10.0.2.2", ["rsa:2048"]), "@OUTRO": site("Teste", pasta / "teste.pem", "DNS:outro.teste", ec), "@FALSO": site("Falsa", f"{t}/falsa.pem", "DNS:pyxel.teste", ec)}
+
+
 class Cabo:
     """Fica no meio do cabo, entre a rede e a placa: passa tudo adiante, e poe junto o que uma rede de verdade tem (ou lixo)."""
 
     def __init__(self, t, nome):
+        self.nome = nome
         self.t, self.lixo, self.anda = t, "estragados" in nome, True
         self.sorte = random.Random(nome + os.environ.get('SORTE', ''))
         self.mac = bytes(6)
@@ -562,6 +633,10 @@ class Cabo:
                 b = s.recv(65536)
                 if s is self.lados["placa"]:
                     self.mac = b[6:12]
+                    if b[12:14] == b"\x08\0" and b[23] == 17 and b[36:38] == b"\0\x35":
+                        for r in self.nomes(b):
+                            self.manda("placa", r)
+                        continue
                     self.manda("rede", b)
                     continue
                 if self.lixo and self.anda:
@@ -573,6 +648,23 @@ class Cabo:
                     threading.Timer(1.6, self.manda, ("placa", b)).start()
                     continue
                 self.manda("placa", b)
+
+    def nomes(self, b):
+        """Faz o papel de quem sabe os nomes dos sites: antes da resposta certa, uma de quem nao viu a pergunta."""
+        p = b[42:]
+        site = p[12:p.index(b"\0", 12)]
+        apelido = b"\xc0\x0c\0\5\0\1\0\0\0\x3c\0\4\1x\xc0\x12"
+        numero = lambda ip: b"\xc0\x0c\0\1\0\1\0\0\0\x3c\0\4" + ip
+
+        def pacote(p, marcas, respostas):
+            d = p[:2] + marcas + b"\0\1" + len(respostas).to_bytes(2, "big") + bytes(4) + p[12:] + b"".join(respostas)
+            u = b[36:38] + b[34:36] + (8 + len(d)).to_bytes(2, "big") + bytes(2) + d
+            return b[6:12] + b[:6] + b"\x08\0\x45\0" + (20 + len(u)).to_bytes(2, "big") + bytes(4) + b"\x40\x11\0\0" + b[30:34] + b[26:30] + u
+        if b"mudo" in site:
+            return []
+        if b"pyxel" not in site:
+            return [pacote(p, b"\x81\x83", [])]
+        return [pacote(bytes([p[0] ^ 1]) + p[1:], b"\x81\x80", [numero(b"\6\6\6\6")]), pacote(p, b"\x81\x80", [apelido, numero(b"\x0a\0\2\2")])]
 
     def estraga(self, b):
         s, b = self.sorte, bytearray(b)
@@ -612,7 +704,7 @@ class Cabo:
 
     def enche(self):
         s = self.sorte
-        while True:
+        while "baixar" not in self.nome:
             time.sleep(0.002)
             for _ in range((4 if self.lixo else 12) if self.anda and any(self.mac) else 0):
                 if not self.lixo:
@@ -718,7 +810,7 @@ def drivers_falsos(pasta):
             (pasta / f"ruim{n}.{fim}").write_bytes(ruim)
 
 
-DESLIGA = {"desligar pela UEFI", "reiniciar pela UEFI", "reiniciar", "desligar", "abre pelo SSD, sem mais nada"}
+DESLIGA = {"desligar pela UEFI", "reiniciar pela UEFI", "reiniciar", "desligar", "abre pelo SSD, sem mais nada", "baixar da internet"}
 COM_ARQUIVOS = ("gravar", "SSD", "arquivos", "pendrive", "hubs", "tirar", "controladores")
 
 
@@ -782,6 +874,11 @@ def roda(nome):
             else:
                 iniciador(t, gravado)
             extras += ["-drive", f"if=none,id=gravado,format=raw,file={gravado}", "-device"] + ([("usb-ehci" if "USB 2" in nome else "pci-ohci" if "AMD" in nome else "piix3-usb-uhci" if "Intel" in nome else "qemu-xhci") + ",id=x", "-device", "usb-storage,bus=x.0,drive=gravado"] if "pendrive" in nome else ["virtio-blk-pci,drive=gravado"])
+        portas, baixado = {}, None
+        if "baixar" in nome or "com arquivos" in nome:
+            portas, baixado = site_seguro(t) if "baixar" in nome else {}, f"{t}/baixado.img"
+            iniciador(t, baixado)
+            extras += ["-drive", f"if=none,id=baixado,format=raw,file={baixado}", "-device", "virtio-blk-pci,drive=baixado"]
         copiado = f"{t}/copiado.img" if re.search("(Windows|exFAT) em", nome) else None
         if copiado:
             iniciador(t, copiado)
@@ -859,7 +956,7 @@ def roda(nome):
         if nome.startswith("por e tirar"):
             extras += [a for n in range(TROCAS + 1) for a in ("-drive", f"if=none,id=pen{n},readonly=on,{pendrive}")]
         shutil.copy(OVMF / "OVMF_VARS_4M.fd", f"{t}/vars.fd")
-        cabo = Cabo(t, nome) if "movimentada" in nome or "pacotes" in nome else None
+        cabo = Cabo(t, nome) if "movimentada" in nome or "pacotes" in nome or nome == "baixar da internet" else None
         ligou, abriu = time.monotonic(), 0
         q = subprocess.Popen(
             ["qemu-system-x86_64", "-accel", "kvm", "-accel", "tcg", "-m", "5G" if "4 GB" in nome else "512", *(["-vga", video] if "x" not in video else ["-vga", "none", "-device", "VGA,edid=on,xres={},yres={}".format(*video.split("x"))]), "-display", "none",
@@ -909,6 +1006,9 @@ def roda(nome):
                     # O numero do disco em que se pode gravar
                     if isinstance(comando, str) and "@:" in comando:
                         comando = comando.replace("@", re.findall(r"\n +(\d)  FAT16", texto())[-1])
+                    for k, v in portas.items():
+                        if isinstance(comando, str):
+                            comando = comando.replace(k, str(v))
                     desde = len(texto())
                     if isinstance(comando, Monitor):
                         with socket.socket(socket.AF_UNIX) as m:
@@ -1041,6 +1141,14 @@ def roda(nome):
             certo = {"partido.txt": b"".join(f"pedaco {n} ".encode().ljust(4095, b".") + b"\n" for n in range(600)), "buracos.txt": b"comeco\n".ljust(3 << 20, b"\0") + b"fim depois do buraco\n",
                      "Users/Bruno/Um Documento Comprido.txt": LIVRO.encode("latin-1"), "Users/Bruno/Lição de São João.txt": b"com acentos no nome\n", **{f"muitos/arquivo numero {n}.txt": f"sou o {n}\n".encode() for n in range(400) if n % 3}}
             faltou += [f"{n} copiado com erro" for n, c in certo.items() if subprocess.run(["mtype", "-i", copiado, f"::/{n}"], capture_output=True).stdout != c]
+        if baixado and not faltou:
+            livro = LIVRO.encode("latin-1")
+            certo = {"dados/testa/um.txt": b"outro", "dados/testa/sempre.txt": b"s" * 5000, "dados/testa/grande.bin": bytes((i * i >> 7) & 255 for i in range(1_500_000))} if "arquivos" in nome else {"grande.bin": GRANDE} if "em " in nome else {"livro.txt": livro, "grande.bin": GRANDE, "baixados/livro.txt": livro, "outro nome.txt": livro, "partes.txt": livro}
+            if (r := subprocess.run(["fsck.vfat", "-n", baixado], capture_output=True, text=True)).returncode or "eclaim" in r.stdout:
+                faltou.append(f"fsck: {r.stdout}")
+            ha = lambda n: subprocess.run(["mtype", "-i", baixado, f"::/{n}"], capture_output=True).stdout
+            faltou += [f"{n} baixado com erro" for n, c in certo.items() if ha(n) != c]
+            faltou += [f"sobrou {n}" for n in ("cortado", "nada.txt", "devagar") if ha(n)]
         if gravado and not faltou:
             faltou += confere_gravado(gravado)
         return nome, faltou, texto()
