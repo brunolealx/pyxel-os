@@ -265,6 +265,12 @@ impl Controle {
     }
 }
 
+// O controlador parou de responder
+fn perde(c: usize) {
+    com(c, |x| x.morto = true);
+    MUDOU.store(true, Relaxed);
+}
+
 /// Uma ordem ao controlador. Devolve a vaga de que ele falou.
 fn ordem(c: usize, a: u64, resto: u32) -> Result<u8, Erro> {
     let vivo = com(c, |x| {
@@ -279,7 +285,7 @@ fn ordem(c: usize, a: u64, resto: u32) -> Result<u8, Erro> {
         Some((CERTO, v)) => Ok(v),
         Some(_) => Err(Erro::Falhou),
         None => {
-            com(c, |x| x.morto = true);
+            perde(c);
             Err(Erro::Sumiu)
         }
     }
@@ -399,7 +405,7 @@ pub fn ve_porta(c: usize, p: u8) -> u32 {
     let v = porta(c, p);
     if v == u32::MAX {
         // A placa saiu do barramento
-        com(c, |x| x.morto = true);
+        perde(c);
         return 0;
     }
     if v & MUDANCAS != 0 { muda_porta(c, p, v & MUDANCAS); }

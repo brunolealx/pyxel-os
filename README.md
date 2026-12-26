@@ -14,6 +14,7 @@ Sistema operacional do Bruno, feito do zero em Rust (no_std, direto na UEFI).
 - v1.12 - USB: teclado, pendrive e hubs, que podem entrar e sair com o Pyxel ligado
 - v1.13 - sem o planeta no fundo
 - v1.14 - lê o SSD NVMe
+- v1.15 - revisão do kernel: funciona em computadores sem o timer antigo, e abre programas grandes
 
 Nasceu em 25/12/2026. Arquitetura: interface, serviços, kernel e drivers em Rust; Assembly só no baixo nível.
 
