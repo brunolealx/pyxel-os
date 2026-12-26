@@ -27,7 +27,7 @@ pub fn acha(todos: &mut Vec<Box<dyn Leitor>>) {
             if pega(porta + 7) == 0xFF { continue; } // nada ligado nessas portas
             manda(porta + 0x206, 2); // sem interrupcoes
             if c.pergunta(QUEM_E, &mut v).is_some() {
-                if let Some(t) = Tamanho::le(&v) { todos.push(Box::new(Ide { c, t })); }
+                if let Some(t) = Tamanho::le(&v).filter(|t| t.setor == SETOR) { todos.push(Box::new(Ide { c, t })); }
             // Um leitor de CD recusa a primeira pergunta, e deixa a marca dele nestas portas
             } else if pega(porta + 4) == 0x14 && pega(porta + 5) == 0xEB && c.pergunta(QUEM_E_CD, &mut v).is_some() {
                 todos.push(Box::new(Cd::novo(c)));
