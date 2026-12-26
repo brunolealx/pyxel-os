@@ -8,12 +8,11 @@ use super::pci::{self, Placa};
 use super::portas::{manda, manda16, manda32, pega16};
 use super::xhci::{dorme as espera, Canal};
 use super::usb::{self, Entrada};
-use super::{ate, memoria, mouse, teclado, Registros};
+use super::{ate, memoria, mouse, teclado};
 use crate::diz;
 
-/// Como o PCI chama este tipo de controlador, e o do USB 2
+/// Como o PCI chama este tipo de controlador
 pub const JEITO: u8 = 0x00;
-const EHCI: u8 = 0x20;
 
 const RELATO: usize = 16;
 const POR_PORTA: usize = 2; // um receptor sem fio e um teclado e um mouse
@@ -25,8 +24,6 @@ pub fn instala() {
     if antigos.is_empty() { return; }
     let mut todos = Vec::new();
     unsafe {
-        // O EHCI passa os teclados para o controlador mais antigo ao lado dele: tem que vir antes
-        for p in pci::placas().filter(|p| p.e_usb(EHCI)) { solta_ehci(&p); }
         for p in &antigos {
             let antes = todos.len();
             let certo = liga(p, &mut todos).is_some();
@@ -69,25 +66,6 @@ const FILAS: u32 = (PORTAS.len() * POR_PORTA) as u32;
 // Em dois quadros: a lista (um quadro inteiro), e depois uma fila para cada teclado, a de controle e os pedacos dela
 struct Uhci { p: u16, filas: u32 }
 struct Aparelho { pedaco: *mut Pedaco, fila: *mut u32, jeito: u32, ficha: u32, vez: u32, relato: u32, teclas: Entrada }
-
-/// O EHCI cuida so do USB rapido. Soltando as portas, os teclados voltam para o controlador ao lado dele.
-unsafe fn solta_ehci(p: &Placa) {
-    p.acorda();
-    let Some(base) = p.area(0) else { return };
-    let r = Registros::novos(base, 0x400);
-    let onde = (r.le(8) >> 8) as u8;
-    // O firmware pode ainda se achar dono dele
-    if onde >= 0x40 && p.le(onde) & 0xFF == 1 {
-        p.poe(onde, p.le(onde) | 1 << 24);
-        ate(1000, || p.le(onde) & 1 << 16 == 0);
-        p.poe(onde + 4, 0);
-    }
-    let o = Registros(base + (r.le(0) & 0xFF) as u64);
-    o.poe(0, o.le(0) & !1);
-    ate(100, || o.le(4) & 1 << 12 != 0);
-    o.poe(0x40, 0);
-    espera(100);
-}
 
 unsafe fn liga(placa: &Placa, teclados: &mut Vec<Aparelho>) -> Option<()> {
     placa.acorda();

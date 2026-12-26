@@ -92,14 +92,14 @@ unsafe fn poe64(a: u64, v: u64) {
 }
 
 /// Memoria que o controlador usa, zerada
-fn quadros(n: usize) -> Option<u64> {
+pub fn quadros(n: usize) -> Option<u64> {
     let q = memoria::pega(n)?;
     unsafe { (q as *mut u8).write_bytes(0, n * QUADRO as usize); }
     Some(q)
 }
 
 /// 64 KB que nao cruzam um multiplo de 64 KB, como o controlador exige
-fn quadros_grandes() -> Option<u64> {
+pub fn quadros_grandes() -> Option<u64> {
     const N: usize = GRANDE / QUADRO as usize;
     let q = memoria::pega(2 * N - 1)?;
     let a = q.next_multiple_of(GRANDE as u64);

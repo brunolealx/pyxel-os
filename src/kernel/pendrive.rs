@@ -3,7 +3,7 @@
 use super::disco::SETOR;
 use super::interrupcoes::agora;
 use super::usb::{self, Guardador};
-use super::xhci::{self, Erro, GRANDE};
+use super::controlador::{self, Erro, GRANDE};
 
 const ESTA_PRONTO: u8 = 0x00;
 const O_QUE_HOUVE: u8 = 0x03;
@@ -58,7 +58,7 @@ impl Pendrive {
             // 2 = nao esta pronto (0x3A: vazio), 6 = acabou de ligar
             let espera = match (v[2] & 15, v[12]) { (2, 0x3A) => false, (0 | 2 | 6, _) => true, _ => false };
             if !espera || agora() > fim { return None; }
-            xhci::dorme(50);
+            controlador::dorme(50);
         }
     }
 
@@ -91,26 +91,26 @@ impl Pendrive {
         (m[12], m[13], m[14]) = (if de.is_empty() { 0x80 } else { 0 }, self.parte, ordem.len() as u8);
         m[15..15 + ordem.len()].copy_from_slice(ordem);
         let r = (|| {
-            xhci::manda(c, v, fora, &m)?;
+            controlador::manda(c, v, fora, &m)?;
             let mut veio = 0;
             if !de.is_empty() {
-                match xhci::manda_muito(c, v, fora, de, PRAZO) {
+                match controlador::manda_muito(c, v, fora, de, PRAZO) {
                     Ok(n) => veio = n,
-                    Err(Erro::Recusou) => xhci::destrava(c, v, fora)?,
+                    Err(Erro::Recusou) => controlador::destrava(c, v, fora)?,
                     Err(e) => return Err(e),
                 }
             }
             if !para.is_empty() {
-                match xhci::recebe(c, v, dentro, para, PRAZO) {
+                match controlador::recebe(c, v, dentro, para, PRAZO) {
                     Ok(n) => veio = n,
                     // Sem dados para dar, ele trava o canal, mas ainda responde
-                    Err(Erro::Recusou) => xhci::destrava(c, v, dentro)?,
+                    Err(Erro::Recusou) => controlador::destrava(c, v, dentro)?,
                     Err(e) => return Err(e),
                 }
             }
             let mut r = [0; 13];
-            let n = match xhci::recebe(c, v, dentro, &mut r, PRAZO) {
-                Err(Erro::Recusou) => { xhci::destrava(c, v, dentro)?; xhci::recebe(c, v, dentro, &mut r, PRAZO)? }
+            let n = match controlador::recebe(c, v, dentro, &mut r, PRAZO) {
+                Err(Erro::Recusou) => { controlador::destrava(c, v, dentro)?; controlador::recebe(c, v, dentro, &mut r, PRAZO)? }
                 n => n?,
             };
             if n != 13 || r[..4] != RESPOSTA || r[4..8] != numero.to_le_bytes() || r[12] > 1 { return Err(Erro::Falhou); }
@@ -120,7 +120,7 @@ impl Pendrive {
             Ok(r) => r,
             // Perdeu o passo: recomeca a conversa do zero
             Err(Erro::Falhou | Erro::Recusou) => {
-                xhci::pede(c, v, 0x21, 0xFF, 0, self.de.parte as u16, &mut []).and_then(|_| xhci::destrava(c, v, dentro)).and_then(|_| xhci::destrava(c, v, fora))
+                controlador::pede(c, v, 0x21, 0xFF, 0, self.de.parte as u16, &mut []).and_then(|_| controlador::destrava(c, v, dentro)).and_then(|_| controlador::destrava(c, v, fora))
                     .map_or(Err(Erro::Sumiu), |_| Err(Erro::Falhou))
             }
             Err(e) => Err(e),

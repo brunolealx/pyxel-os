@@ -8,7 +8,9 @@ use core::ptr::{addr_of, addr_of_mut};
 use crate::{cor, print_str, tela, Handle, Sistema, SystemTable, AMARELO, BRANCO, CIANO, VERDE};
 
 mod apic;
+mod controlador;
 mod disco;
+mod ehci;
 mod energia;
 mod falhas;
 mod formatos;
