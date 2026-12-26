@@ -267,12 +267,6 @@ pub fn de_linux(pasta: &str) -> bool {
     })
 }
 
-/// O tamanho de um programa de Linux que esta em uma pasta
-pub fn instalado(pasta: &str) -> Option<usize> {
-    if !em_pasta(pasta) || !de_linux(pasta) { return None; }
-    Some(disco::acha(&format!("{pasta}/{}", casa::PROGRAMA))?.tam)
-}
-
 /// Um arquivo, ou a pasta de um programa
 pub fn le(caminho: &str) -> Option<Programa> {
     let c = caminho.trim_matches('/');

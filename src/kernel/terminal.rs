@@ -297,6 +297,8 @@ impl Terminal {
             };
             let Some(p) = achado else { continue };
             let nome = p.nome.clone();
+            // Se a ficha diz que e do Linux, quem confere o resto e o carregador
+            if p.linux && p.bytes.starts_with(b"\x7FELF") { return programa::roda(&mostravel(&nome), p, texto, atras); }
             return match formatos::identifica(&nome, &p.bytes) {
                 Tipo::Pyxel | Tipo::Desconhecido => programa::roda(&mostravel(&nome), p, texto, atras),
                 Tipo::Texto => { diz!("  Isso nao e um programa, e um texto. Para ler: open {}", mostravel(&nome)); }
