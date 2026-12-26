@@ -6,7 +6,7 @@ jobs:
   ensaio:
     runs-on: ubuntu-24.04
     timeout-minutes: 180
-    strategy: { fail-fast: false, matrix: { parte: [0, 1, 2, 3, 4, 5] } }
+    strategy: { fail-fast: false, matrix: { parte: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] } }
     steps:
       - uses: actions/checkout@v4
       - run: |
@@ -14,4 +14,4 @@ jobs:
           sudo apt-get install -yq qemu-system-x86 ovmf busybox-static
           rustup target add x86_64-unknown-uefi
           cargo build --release --locked --target x86_64-unknown-uefi
-      - run: sudo env "PATH=$PATH" LENTO=1 python3 -u testes/ensaio_claude.py 2 5
+      - run: sudo env "PATH=$PATH" LENTO=1 python3 -u testes/ensaio_claude.py 3 5
