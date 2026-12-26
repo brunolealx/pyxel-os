@@ -101,9 +101,6 @@ def main():
             res = [x for x in log.read_text("utf-8").split("\n") if x.startswith("RESULTADO")]
             bom = r is not None and "Resposta de mentira" in r and len(res) == len(CERTOS) and all(re.search(q, x) for q, x in zip(CERTOS, res))
             print(f"ligada {v + 1}, conversa {c + 1}: {'ok' if bom else 'FALHOU'} em {time.monotonic() - t:.0f} s", flush=True)
-            if not bom or (v, c) == (0, 0):
-                f = p.faz("memoria fita", r"\nfim da fita", 600) or p.txt; p.faz(None, r"pyxel> $", 60)
-                (AQUI / f"fita-{'boa' if bom else 'ruim'}-{v}-{c}.txt").write_text(f + "\n" + "\n".join(res), "utf-8")
             if not bom:
                 ruins += 1; print("\n".join(x[:400] for x in res)); print(p.txt[-3000:], flush=True); break
             m = p.faz("memoria quadros", r"(\d+) quadros livres\r\n[^\n]*pyxel> $", 240)

@@ -709,7 +709,6 @@ impl Terminal {
             Discos => self.discos(),
             Placas => placas(false),
             Drivers => self.drivers(resto),
-            Memoria if resto == "fita" => super::linux::arquivos::fita::mostra(),
             Memoria if resto == "quadros" => diz!("  {} quadros livres", memoria::livres()),
             Memoria => diz!("  {} MB livres", mb(memoria::livres())),
             Tempo => {

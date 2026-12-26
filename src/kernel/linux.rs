@@ -1,7 +1,7 @@
 // ABI Linux x86-64. Os fios (threads) ficam em `fios`, os sinais em `sinais`, os processos em `processos` e `abre`,
 // os canos e as esperas em `espera`, e o terminal em `teclas`.
 mod abre;
-pub mod arquivos;
+mod arquivos;
 pub mod elf;
 mod espera;
 mod teclas;

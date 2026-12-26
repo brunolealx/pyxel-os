@@ -702,7 +702,6 @@ fn ve(dir: u64, p: u64, marcas: u64, escrita: bool) -> Resultado<Item> {
 }
 
 fn informa(a: Item, p: u64, estendido: bool) -> Resultado {
-    fita::achou(a.numero, a.links, a.tam);
     let mut v = [0; 32];
     let blocos = a.tam.div_ceil(512);
     if estendido {
@@ -927,45 +926,8 @@ pub(super) fn executa(q: &Quadro) -> Resultado {
     if matches!(q.rax, 0 | 1 | 17..=20 | 295 | 296 | 327 | 328) && !matches!(aberto(q.rdi)?.tipo, Tipo::Arquivo(_)) {
         return aplica(q);
     }
-    let antes = interrupcoes::agora();
     guardados::entra();
-    let quem = tarefas::atual().numero;
-    let texto = fita::pedido(q);
     let r = aplica(q);
-    fita::poe(antes, quem, texto, &r);
-    guardados::sai(quem);
+    guardados::sai(tarefas::atual().numero);
     r
-}
-
-// SO NO RAMO DE TESTE: o que os programas pediram dos arquivos
-pub mod fita {
-    use super::*;
-    static mut FITA: alloc::collections::VecDeque<String> = alloc::collections::VecDeque::new();
-    static mut ACHOU: (u64, u64, u64) = (0, 0, 0);
-    fn fita() -> &'static mut alloc::collections::VecDeque<String> { unsafe { &mut *core::ptr::addr_of_mut!(FITA) } }
-    pub fn achou(ino: u64, links: u64, tam: u64) { unsafe { ACHOU = (ino, links, tam); } }
-    fn nome(p: u64) -> String {
-        let mut v = Vec::new();
-        let mut b = [0u8; 1];
-        while v.len() < 200 && le_em(p + v.len() as u64, &mut b).is_some() && b[0] != 0 { v.push(b[0]); }
-        String::from_utf8_lossy(&v).into_owned()
-    }
-    pub fn pedido(q: &Quadro) -> String {
-        achou(0, 0, 0);
-        let (a, b, c, d) = (q.rdi, q.rsi, q.rdx, q.r10);
-        match q.rax {
-            2 | 4 | 6 | 21 | 76 | 80 | 83 | 84 | 87 | 89 | 137 => format!("{} {:?} {b:#x}", q.rax, nome(a)),
-            82 => format!("82 {:?} {:?}", nome(a), nome(b)),
-            264 | 316 => format!("{} {} {:?} {} {:?}", q.rax, a as i32, nome(b), c as i32, nome(d)),
-            257 | 258 | 262 | 263 | 267 | 269 | 280 | 332 | 439 => format!("{} {} {:?} {c:#x} {d:#x}", q.rax, a as i32, nome(b)),
-            n => format!("{n} {:#x} {b:#x} {c:#x}", a),
-        }
-    }
-    pub fn poe(antes: u64, quem: u64, texto: String, r: &Resultado) {
-        let a = unsafe { ACHOU };
-        let extra = if a.1 != 0 { format!(" ino={:x} links={} tam={}", a.0, a.1, a.2) } else { String::new() };
-        if fita().len() >= 12000 { fita().pop_front(); }
-        fita().push_back(format!("{antes}-{} p{} n{quem} {texto} = {r:?}{extra}", interrupcoes::agora(), tarefas::programa().numero));
-    }
-    pub fn mostra() { for l in fita().iter() { diz!("{l}"); } diz!("fim da fita"); *fita() = Default::default(); }
 }
