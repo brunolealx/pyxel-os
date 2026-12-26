@@ -20,7 +20,7 @@ const PEDIDO: [u8; 4] = *b"USBC";
 const RESPOSTA: [u8; 4] = *b"USBS";
 const PRAZO: u64 = 20_000; // um HD externo pode ter que comecar a girar
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct Pendrive { de: Guardador, parte: u8, pub setor: usize, pub setores: u64 }
 
 impl Pendrive {
@@ -63,14 +63,29 @@ impl Pendrive {
         }
     }
 
+    // Perguntar o que houve tambem limpa o aviso. Ha dois formatos de resposta.
+    fn motivo(&self) -> Result<u8, Erro> {
+        let mut v = [0; 18];
+        let n = self.ordem(&[O_QUE_HOUVE, 0, 0, 0, 18, 0], &mut v)?;
+        match v[0] & 0x7F {
+            0x70 | 0x71 if n >= 3 => Ok(v[2] & 15),
+            0x72 | 0x73 if n >= 2 => Ok(v[1] & 15),
+            _ => Err(Erro::Falhou),
+        }
+    }
+
     /// Uma ordem, com novas tentativas se o aparelho reclamar
     fn tenta(&self, ordem: &[u8], para: &mut [u8]) -> Option<usize> {
         for _ in 0..3 {
             match self.ordem(ordem, para) {
                 Ok(n) => return Some(n),
                 Err(Erro::Sumiu) => return None,
-                // Perguntar o que houve tambem limpa a reclamacao
-                Err(_) => { let _ = self.ordem(&[O_QUE_HOUVE, 0, 0, 0, 18, 0], &mut [0; 18]); }
+                Err(e) => match self.motivo() {
+                    Err(Erro::Sumiu) => return None,
+                    // Alguns gravam na hora e nao conhecem TERMINA. Um aviso passageiro (6) pede nova tentativa.
+                    Ok(5) if ordem[0] == TERMINA && matches!(e, Erro::Recusou) => return Some(0),
+                    _ => {}
+                }
             }
         }
         None
@@ -148,15 +163,13 @@ impl Pendrive {
                     Err(Erro::Sumiu) => return None,
                     _ => {
                         // 7 = protegido contra gravacao: insistir nao adianta
-                        let mut v = [0; 18];
-                        if self.ordem(&[O_QUE_HOUVE, 0, 0, 0, 18, 0], &mut v).is_ok() && v[2] & 15 == 7 { return None; }
+                        if matches!(self.motivo(), Ok(7) | Err(Erro::Sumiu)) { return None; }
                     }
                 }
             }
             if !foi { return None; }
         }
-        // Alguns nao conhecem esta ordem, e gravam na hora
-        let _ = self.tenta(&[TERMINA, 0, 0, 0, 0, 0, 0, 0, 0, 0], &mut []);
+        self.tenta(&[TERMINA, 0, 0, 0, 0, 0, 0, 0, 0, 0], &mut [])?;
         Some(())
     }
 }

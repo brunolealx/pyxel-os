@@ -85,6 +85,13 @@ fn separa(s: &str) -> (&str, &str) {
 
 fn sem_aspas(s: &str) -> &str { if s.starts_with(['"', '\'']) { separa(s).0 } else { s } }
 
+// Guarda as aspas ate decidir se e nome ou numero da lista.
+fn separa_dito(s: &str) -> (&str, &str) {
+    let s = s.trim();
+    let (_, resto) = separa(s);
+    (s[..s.len() - resto.len()].trim(), resto)
+}
+
 /// O proprio texto, e depois ele sem as palavras de ligacao da frente, uma a uma
 fn jeitos(s: &str) -> impl Iterator<Item = &str> {
     core::iter::successors(Some(s), |s| {
@@ -118,7 +125,7 @@ fn parecido<'a>(palavra: &str, opcoes: impl Iterator<Item = &'a str>) -> Option<
 
 // A fonte da tela so tem ASCII
 fn mostravel(s: &str) -> String { s.chars().map(|c| match c { '\t' => ' ', ' '..='~' => c, _ => '?' }).collect() }
-fn entre_aspas(s: &str) -> String { if s.contains(' ') { format!("\"{s}\"") } else { String::from(s) } }
+fn entre_aspas(s: &str) -> String { if s.contains(' ') || s.parse::<usize>().is_ok() { format!("\"{s}\"") } else { String::from(s) } }
 
 fn aviso(texto: core::fmt::Arguments) {
     janela::cor(janela::AMARELO);
@@ -264,9 +271,10 @@ impl Terminal {
         let (resto, atras) = match resto.strip_suffix('&') { Some(r) => (r.trim(), true), None => (resto, false) };
         if resto.is_empty() { diz!("  Diga qual, assim: start ola"); self.programas(); return; }
         for j in jeitos(resto) {
-            let (nome, texto) = separa(j);
+            let (dito, texto) = separa_dito(j);
+            let nome = sem_aspas(dito);
             if nome.eq_ignore_ascii_case("claude") { return self.faz(Claude, texto, "claude"); }
-            let (nome, arquivo) = match self.numero(nome) {
+            let (nome, arquivo) = match self.numero(dito) {
                 Some(Alvo::Programa(p)) => { let b = programa::acha(&p); (p, b) }
                 Some(Alvo::Caminho(c)) => { let b = programa::le(&c); (String::from(c.rsplit('/').next().unwrap_or(&c)), b) }
                 Some(a) => return self.abre_alvo(a),
@@ -300,8 +308,8 @@ impl Terminal {
         let abertos: Vec<(usize, String)> = tarefas::abertas().map(|t| (t.0, String::from(t.1))).collect();
         if abertos.is_empty() { diz!("  Nenhum programa aberto."); return None; }
         let mut serve: Vec<usize> = Vec::new();
-        for j in jeitos(dito).map(sem_aspas) {
-            serve = abertos.iter().filter(|(i, n)| j.is_empty() || j.parse() == Ok(*i) || n.eq_ignore_ascii_case(j)).map(|a| a.0).collect();
+        for j in jeitos(dito) {
+            serve = abertos.iter().filter(|(i, n)| j.is_empty() || j.parse() == Ok(*i) || n.eq_ignore_ascii_case(sem_aspas(j))).map(|a| a.0).collect();
             if !serve.is_empty() { break; }
         }
         if let [um] = serve[..] { return Some(um); }
@@ -391,27 +399,39 @@ impl Terminal {
     /// Onde acaba o nome e comeca o texto, em `write minha lista.txt comprar pao`: no nome mais comprido que exista
     /// ou, em um arquivo novo, na primeira palavra com um ponto no meio
     fn nome_e_texto<'a>(&self, dito: &'a str) -> (&'a str, &'a str) {
-        if dito.starts_with(['"', '\'']) { return separa(dito); }
+        let (nome, texto) = separa_dito(dito);
+        if dito.starts_with(['"', '\'']) { return (nome, texto); }
         let corta = |i: usize| (&dito[..i], dito[i..].trim());
         let fins: Vec<usize> = dito.match_indices(' ').map(|m| m.0).chain([dito.len()]).take(12).collect();
         if let Some(&i) = fins.iter().rev().find(|&&i| disco::acha(&self.caminho(&dito[..i])).is_some_and(|a| !a.pasta)) { return corta(i); }
+        // So depois: `2 coisas.txt` pode ser um arquivo, e nao o numero 2 da lista
+        if matches!(self.numero(nome), Some(Alvo::Caminho(_))) { return (nome, texto); }
         let tem_ponto = |p: &str| p.trim_matches('.').contains('.');
         fins.iter().find(|&&i| tem_ponto(dito[..i].rsplit(' ').next().unwrap_or(""))).map_or_else(|| separa(dito), |&i| corta(i))
     }
 
     fn escreve(&mut self, resto: &str) {
-        let (nome, texto) = self.nome_e_texto(resto);
+        let (dito, texto) = self.nome_e_texto(resto);
+        let nome = sem_aspas(dito);
         if nome.is_empty() { diz!("  Diga em qual, assim: write notas.txt comprar pao"); return; }
-        let c = match self.numero(nome) { Some(Alvo::Caminho(c)) => c, _ => self.caminho(nome) };
-        let ja = disco::acha(&c);
-        let mut tudo = match &ja {
-            Some(a) if a.pasta => { avisa!("Isso e uma pasta."); return; }
-            Some(_) => match disco::le(&c, ARQUIVO_MAX) {
-                Some((b, tam)) if b.len() == tam && (b.is_empty() || matches!(formatos::identifica(nome, &b), Tipo::Texto)) => b,
-                _ => { avisa!("Esse arquivo nao e um texto que eu possa mudar."); return; }
-            },
-            None => Vec::new(),
+        let c = match self.numero(dito) { Some(Alvo::Caminho(c)) => c, _ => self.caminho(nome) };
+        let ja = match disco::para_escrever(&c) { Ok(l) => l, Err(e) => { avisa!("{e}"); return; } };
+        let feito = if let Some(l) = ja {
+            if l.item.pasta { avisa!("Isso e uma pasta."); return; }
+            let Some(b) = l.le(ARQUIVO_MAX).filter(|b| b.is_empty() || matches!(formatos::identifica(&l.item.nome, b), Tipo::Texto)) else {
+                avisa!("Esse arquivo nao e um texto que eu possa mudar."); return;
+            };
+            let Some(tudo) = self.linhas(b, texto) else { return };
+            l.troca(&c, &tudo)
+        } else {
+            let l = match disco::pode_criar(&c) { Ok(l) => l, Err(e) => { avisa!("{e}"); return; } };
+            let Some(tudo) = self.linhas(Vec::new(), texto) else { return };
+            l.cria(&c, &tudo)
         };
+        if conta(feito) { diz!("  Guardado em /{}", mostravel(&c)); }
+    }
+
+    fn linhas(&mut self, mut tudo: Vec<u8>, texto: &str) -> Option<Vec<u8>> {
         if !tudo.is_empty() && !tudo.ends_with(b"\n") { tudo.extend(b"\r\n"); }
         let mut linhas = 0;
         if texto.is_empty() {
@@ -419,13 +439,13 @@ impl Terminal {
             loop {
                 let l = self.pergunta_algo("  | ");
                 if l.is_empty() { break; }
-                if l.trim() == "cancelar" { diz!("  Nada foi guardado."); return; }
+                if l.trim() == "cancelar" { diz!("  Nada foi guardado."); return None; }
                 tudo.extend(l.bytes().chain(*b"\r\n"));
                 linhas += 1;
             }
         } else { tudo.extend(sem_aspas(texto).bytes().chain(*b"\r\n")); linhas = 1; }
-        if linhas == 0 { diz!("  Nada foi guardado."); return; }
-        if conta(if ja.is_some() { disco::troca(&c, &tudo) } else { disco::cria(&c, &tudo) }) { diz!("  Guardado em /{}", mostravel(&c)); }
+        if linhas == 0 { diz!("  Nada foi guardado."); return None; }
+        Some(tudo)
     }
 
     /// Copia ou muda de lugar: "X to Y", "X para Y", ou so os dois nomes
@@ -433,17 +453,16 @@ impl Terminal {
         const EXEMPLO: &str = "  Diga assim: copy notas.txt to pendrive  ou  rename notas.txt to ideias.txt";
         let meio = if resto.starts_with(['"', '\'']) { None } else { [" to ", " para "].iter().filter_map(|m| resto.find(m).map(|i| (i, m.len()))).min() };
         let (de, para) = match meio { Some((i, n)) => (resto[..i].trim(), resto[i + n..].trim()), None => {
-            let (a, b) = separa(resto);
-            let (p, depois) = separa(b);
+            let (a, b) = separa_dito(resto);
+            let (p, depois) = separa_dito(b);
             (a, if !depois.is_empty() && ["to", "para"].contains(&p) { depois } else { b })
         } };
-        let para = sem_aspas(para);
-        if de.is_empty() || para.is_empty() { diz!("{EXEMPLO}"); return; }
+        if sem_aspas(de).is_empty() || sem_aspas(para).is_empty() { diz!("{EXEMPLO}"); return; }
         let Some(de) = self.arquivo_dito(de) else { return };
         let Some(a) = disco::acha(&de) else { return };
         // "para a pasta fotos": se for uma pasta que existe, vai para dentro dela
         let dentro = jeitos(para).map(|j| self.caminho(sem_aspas(j))).find(|c| disco::acha(c).is_some_and(|p| p.pasta));
-        let c = match dentro { Some(p) => format!("{p}/{}", a.nome), None => self.caminho(para) };
+        let c = match dentro { Some(p) => format!("{p}/{}", a.nome), None => self.caminho(sem_aspas(para)) };
         let ja = disco::acha(&c).is_some();
         let feito = if muda { disco::muda(&de, &c) } else { disco::copia(&de, &c) };
         if a.pasta && !ja && feito.is_err() && disco::acha(&c).is_some_and(|p| p.pasta) { diz!("  Parei no meio: uma parte ja esta em /{}", mostravel(&c)); }
@@ -465,9 +484,9 @@ impl Terminal {
         };
         let c = self.caminho(&format!("/{c}"));
         // Melhor saber antes de baixar
-        if !conta(disco::pode_criar(&c)) { diz!("  Para dar outro nome: download {} to nome.txt", mostravel(dito)); return; }
+        let l = match disco::pode_criar(&c) { Ok(l) => l, Err(e) => { avisa!("{e}"); diz!("  Para dar outro nome: download {} to nome.txt", mostravel(dito)); return; } };
         match internet::baixa(&mut self.conversa.rede, &e) {
-            Ok(b) => if conta(disco::cria(&c, &b)) { diz!("  Guardado em /{}, com {} bytes", mostravel(&c), b.len()); },
+            Ok(b) => if conta(l.cria(&c, &b)) { diz!("  Guardado em /{}, com {} bytes", mostravel(&c), b.len()); },
             Err(e) => { diz!(""); avisa!("{e}"); }
         }
     }
@@ -475,13 +494,13 @@ impl Terminal {
     fn apaga(&mut self, resto: &str) {
         if resto.is_empty() { diz!("  Diga qual, assim: delete notas.txt"); return; }
         let Some(c) = self.arquivo_dito(resto) else { return };
-        let Some(a) = disco::acha(&c) else { return };
-        let n = match disco::quantas_dentro(&c) { Ok(n) => n, Err(e) => { avisa!("{e}"); return; } };
+        let l = match disco::para_mexer(&c) { Ok(l) => l, Err(e) => { avisa!("{e}"); return; } };
+        let n = match l.quantas_dentro() { Ok(n) => n, Err(e) => { avisa!("{e}"); return; } };
         let junto = match n { 0 => String::new(), 1 => String::from(", com 1 coisa dentro,"), n => format!(", com {n} coisas dentro,") };
-        avisa!("Apagar {} /{}{junto} para sempre? Escreva sim para confirmar.", if a.pasta { "a pasta" } else { "o arquivo" }, mostravel(&c));
+        avisa!("Apagar {} /{}{junto} para sempre? Escreva sim para confirmar.", if l.item.pasta { "a pasta" } else { "o arquivo" }, mostravel(&c));
         let resposta = self.pergunta_algo("  sim ou nao? ");
         if !["sim", "s", "yes", "y"].iter().any(|s| s.eq_ignore_ascii_case(resposta.trim())) { diz!("  Nao apaguei."); return; }
-        if conta(disco::apaga(&c)) {
+        if conta(l.apaga(&c, n)) {
             diz!("  Apagado.");
             self.lista.clear();
         }
