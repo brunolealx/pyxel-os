@@ -617,6 +617,8 @@ CASOS = {
         ("start busybox sh -c 'echo oi > /tmp/a; cat /tmp/a; wc -c < /tmp/a; rm /tmp/a; ls /tmp; echo fim $?'", r"\noi\r\n3\r\nfim 0\r\npyxel> $"),
         ("start busybox sh -c 'f=$(mktemp); seq 40 > $f; tail -n 1 $f; grep -c 1 $f; rm $f; id -un; nada; echo $?'", r"\n40\r\n13\r\npessoa\r\n.*nada: not found\r\n127\r\npyxel> $"),
         ("start busybox sh -c 'seq 3 > /tmp/a; seq 4 | diff /tmp/a /dev/stdin; echo certo > /dev/stderr; cat /dev/fd/0 < /tmp/a'", r"\n\+4\r\ncerto\r\n1\r\n2\r\n3\r\npyxel> $"),
+        # Um programa com pecas, aberto por outro que nao tem as pecas dele
+        ("start busybox sh -c '/bin/ola-pecas um'", r"\na peca abre\r\nOla do Linux, soma 15\r\narg /bin/ola-pecas\r\narg um\r\npyxel> $"),
         ("start busybox sh", r"\$ .*$"), ("cd /tmp", r"/tmp \$ .*$"), ("echo vai && sleep 60", r"\nvai\r"), ("\x03", r"/tmp \$ .*$"), ("exit 0", r"pyxel> $"),
         ("start ola", "Ola, Bruno!"), QUADROS, ("prova memoria", "memoria certa")], SAIU),
     "prova do pacote e do QR": ("none", [("kernel", "pyxel> "), QUADROS, ("test pacote", "pacote certo, com 1968 estragos"), ("test qr", "QR code certo"), QUADROS,

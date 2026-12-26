@@ -130,7 +130,12 @@ fn prepara(dir: u64, p: u64, args: u64, ambiente: u64) -> Resultado<()> {
         busca()?;
         if conteudo()?.dados.starts_with(b"#!") { return Err(ENOEXEC); }
     }
-    if let Some(c) = quem_carrega(&conteudo()?.dados) { abrindo().carregador = Some(acha(c)?.0); }
+    if let Some(c) = quem_carrega(&conteudo()?.dados) {
+        // O carregador que veio com o programa novo vale mais que o de quem chama, que pode nem ter um
+        let c = arquivos::resolve(c)?;
+        let dele = if abrindo().origem.is_empty() { Err(ENOENT) } else { arquivos::que_veio_com(&abrindo().origem, &c) };
+        abrindo().carregador = Some(match dele { Err(ENOENT) => acha(&c)?, r => r? }.0);
+    }
     Ok(())
 }
 
