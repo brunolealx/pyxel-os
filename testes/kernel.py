@@ -4,7 +4,8 @@
 Compile antes: cargo build --release --target x86_64-unknown-uefi
 Os casos de disco precisam do gdisk, do fdisk, do dosfstools, do mtools, do e2fsprogs, do ntfs-3g, do exfatprogs, do exfat-fuse e do xorriso.
 Os de baixar precisam do openssl. A criptografia tem um teste so dela: testes/cripto.py
-Com FOTOS=pasta, guarda la as fotos das telas. Com -v, mostra tudo. Outras palavras escolhem os casos.
+Com FOTOS=pasta, guarda la as fotos das telas. Com -v, mostra tudo. Outras palavras escolhem os casos,
+e =NOME escolhe so o que tem esse nome inteiro. Com --de-novo, o que falhar roda outra vez, sozinho.
 """
 import copy, hashlib, hmac, json, os, random, re, select, shutil, socket, ssl, struct, subprocess, sys, tempfile, threading, time
 from datetime import datetime, timezone
@@ -1183,7 +1184,7 @@ def roda(nome):
                                     x, y = max(x - 100, 0), max(y - 100, 0)
                             time.sleep(0.2)
                             if os.environ.get("FOTOS"):
-                                pede(f"screendump {Path(os.environ['FOTOS']).resolve()}/{nome.replace(' ', '-')}-{comando[0]}-{faz_la}.ppm", 0.7)
+                                pede(f"screendump {Path(os.environ['FOTOS']).resolve()}/{na_foto(nome)}-{comando[0]}-{faz_la}.ppm", 0.7)
                             if faz_la == "clique":
                                 pede("mouse_button 1", 0.1)
                                 pede("mouse_button 0", 0.1)
@@ -1191,7 +1192,7 @@ def roda(nome):
                                 for v in (1, 1, 1, -1):
                                     pede(f"mouse_move 0 0 {v}", 0.1)
                                 if os.environ.get("FOTOS"):
-                                    pede(f"screendump {Path(os.environ['FOTOS']).resolve()}/{nome.replace(' ', '-')}-rolou.ppm", 0.7)
+                                    pede(f"screendump {Path(os.environ['FOTOS']).resolve()}/{na_foto(nome)}-rolou.ppm", 0.7)
                     elif isinstance(comando, list):
                         with socket.socket(socket.AF_UNIX) as m:
                             m.connect(f"{t}/monitor")
@@ -1274,7 +1275,7 @@ def roda(nome):
                         time.sleep(0.7)
                     foto = Foto(f"{t}/foto.ppm")
                     if os.environ.get("FOTOS"):
-                        shutil.copy(f"{t}/foto.ppm", Path(os.environ["FOTOS"], nome.replace(" ", "-") + ".ppm"))
+                        shutil.copy(f"{t}/foto.ppm", Path(os.environ["FOTOS"], na_foto(nome) + ".ppm"))
                     problemas = confere_tela(foto, momento, texto(), "limpar" in [p[0] for p in passos if isinstance(p[0], str)])
                     # Parado por um erro, o relogio tambem para
                     faltou += [p for p in problemas if not (parada and "relogio errado" in p)]
@@ -1322,6 +1323,11 @@ def so_rust():
     return outros + [p for p in pacotes if p not in ("meu-so", "pyxel-nucleo")]
 
 
+def na_foto(nome):
+    """O nome do caso, como nome de arquivo."""
+    return nome.replace(" ", "-").replace("/", "-")
+
+
 def main():
     if not EFI.exists():
         sys.exit(__doc__)
@@ -1334,14 +1340,23 @@ def main():
     with tempfile.TemporaryDirectory() as t:
         faz("rustc", "--edition", "2021", "-o", f"{t}/mouse", str(RAIZ / "testes/mouse.rs"))
         faz(f"{t}/mouse")
-    casos = [c for c in CASOS if any(a in c for a in sys.argv[1:] if a != "-v")] or list(CASOS)
+    casos = [c for c in CASOS if any(a == f"={c}" or a in c for a in sys.argv[1:] if a[:1] != "-")] or list(CASOS)
+    de_novo = []
     with ThreadPoolExecutor(min(8, (os.cpu_count() or 2) // 2)) as p:
         for nome, faltou, texto in p.map(roda, casos):
             print(f"{'FALHOU' if faltou else 'ok    '} {nome}")
             if faltou or "-v" in sys.argv:
                 print("   faltou:", faltou)
                 print("   | " + texto[-2500:].replace("\r", "").replace("\n", "\n   | "))
-            falhou |= bool(faltou)
+            if faltou and "--de-novo" in sys.argv:
+                de_novo.append(nome)
+            else:
+                falhou |= bool(faltou)
+    # Em um computador lento e ocupado, a rede de mentira perde pacotes demais. Sozinho, o caso tem que passar duas vezes seguidas.
+    for nome in de_novo:
+        faltou = roda(nome)[1] or roda(nome)[1]
+        print(f"{'FALHOU DE NOVO' if faltou else '::warning::falhou, e sozinho passou duas vezes:'} {nome} {faltou or ''}")
+        falhou |= bool(faltou)
     sys.exit(falhou)
 
 
