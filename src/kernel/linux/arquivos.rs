@@ -213,6 +213,16 @@ fn olha_junto(c: &str) -> Resultado<(String, bool, usize)> {
 /// O arquivo, e a pasta do programa de onde ele veio
 pub(super) fn que_veio_junto(c: &str) -> Resultado<(Rc<Imagem>, String)> {
     let (onde, e_pasta, _) = olha_junto(c)?;
+    traz_junto(onde, e_pasta)
+}
+/// O mesmo, so na pasta de um certo programa
+pub(super) fn que_veio_com(programa: &str, c: &str) -> Resultado<(Rc<Imagem>, String)> {
+    let mut onde = copia(programa)?;
+    onde.try_reserve(c.len()).map_err(|_| ENOMEM)?;
+    onde.push_str(c);
+    match guardados::pede(Pedido::Olha(copia(&onde)?))? { Resposta::Item(pasta, _) => traz_junto(onde, pasta), _ => Err(EIO) }
+}
+fn traz_junto(onde: String, e_pasta: bool) -> Resultado<(Rc<Imagem>, String)> {
     let pasta = copia(&onde[..onde.bytes().enumerate().filter(|b| b.1 == b'/').nth(1).map_or(onde.len(), |b| b.0)])?;
     if let Some(i) = elf::procura(&onde) { return Ok((i, pasta)); }
     if e_pasta { return Err(EACCES); }
