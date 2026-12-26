@@ -4,6 +4,7 @@ use core::arch::asm;
 use core::arch::x86_64::__cpuid;
 use core::ptr::addr_of;
 
+use super::interrupcoes;
 use super::memoria::{self, Mapa, QUADRO};
 use crate::tela;
 
@@ -192,6 +193,28 @@ pub unsafe fn limpa_usuario() {
     esquece();
     if antiga & EXISTE != 0 { solta(antiga & ENDERECO, 3); }
     assert!(DO_USUARIO == 0, "o programa ficou com memoria");
+}
+
+/// Faz algo com um mapa como o que a UEFI deixou: toda a memoria no lugar, e o codigo dela podendo executar.
+///
+/// # Safety
+/// So para chamar o que e da UEFI. Enquanto isso, nada fica protegido.
+pub unsafe fn como_a_uefi(mapa: &Mapa, faz: impl FnOnce()) {
+    let raiz = nova();
+    for t in mapa.trechos() { mapeia(raiz, t.inicio, t.fim, EXISTE | ESCREVE); }
+    for (t, e_placa) in mapa.da_uefi_viva() { mapeia(raiz, t.inicio, t.fim, EXISTE | ESCREVE | if e_placa { PLACA } else { 0 }); }
+    interrupcoes::sem_interrupcoes(|| {
+        let (antes, cr4): (u64, u64);
+        asm!("mov {}, cr3", "mov {}, cr4", out(reg) antes, out(reg) cr4, options(nostack));
+        let mut topo = raiz;
+        if cr4 & 1 << 12 != 0 {
+            topo = nova();
+            *(topo as *mut u64) = raiz | EXISTE | ESCREVE;
+        }
+        asm!("mov cr3, {}", in(reg) topo, options(nostack));
+        faz();
+        asm!("mov cr3, {}", in(reg) antes, options(nostack));
+    });
 }
 
 /// Monta as tabelas e passa a usa-las.
