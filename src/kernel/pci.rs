@@ -63,6 +63,9 @@ impl Placa {
         }).filter(move |c| c.1 == id).map(|c| c.0)
     }
 
+    /// Controlador USB 3, o unico tipo que `xhci` sabe usar
+    pub fn e_xhci(&self) -> bool { self.le(8) >> 8 == 0x0C_0330 }
+
     pub fn nome(&self) -> &'static str {
         match (self.classe, self.tipo) {
             (1, 1) => "disco IDE",
@@ -74,7 +77,7 @@ impl Placa {
             (4, _) => "som",
             (6, 0) => "processador",
             (6, _) => "ponte",
-            (0x0C, 3) => "USB",
+            (0x0C, 3) => if self.e_xhci() { "USB" } else { "USB antigo, que ainda nao sei usar" },
             _ => "outra",
         }
     }

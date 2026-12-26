@@ -17,6 +17,7 @@ mod memoria;
 mod monte;
 mod paginas;
 mod pci;
+mod pendrive;
 mod portas;
 mod programa;
 mod provas;
@@ -25,7 +26,9 @@ pub mod serial;
 mod tarefas;
 mod teclado;
 mod terminal;
+mod usb;
 pub mod virtio;
+mod xhci;
 
 use provas::Prova;
 
@@ -208,6 +211,7 @@ unsafe extern "sysv64" fn assume(partida: *const Partida) -> ! {
     } else {
         diz!("[kernel] o timer nao respondeu: sem contagem de tempo");
     }
+    usb::instala();
     diz!("Pyxel no comando.");
     prova.roda(&mapa);
     terminal::abre(&mapa)

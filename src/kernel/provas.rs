@@ -110,7 +110,7 @@ fn quadros() {
 struct Alinhado(u8);
 
 fn reaproveita() {
-    let (_, uso) = monte::estado();
+    let (antes, uso) = monte::estado();
     let mut sorte = 0x2545_F491_4F6C_DD1Du64;
     let mut vivos: Vec<Vec<u8>> = Vec::with_capacity(64);
     for i in 0..20_000u32 {
@@ -134,8 +134,8 @@ fn reaproveita() {
     let frase: String = format!("{}-{}", "py", "xel");
     assert!(frase == "py-xel");
     drop(frase);
-    // Com tudo devolvido, os pedacos tem que ter se juntado; o terminal ainda guarda a linha dele
+    // Com tudo devolvido, os pedacos tem que ter se juntado. O monte pode ter crescido em outros lugares.
     let (buracos, agora) = monte::estado();
-    assert!(agora == uso && buracos <= 4, "{buracos} buracos, {uso} bytes em uso antes e {agora} depois");
+    assert!(agora == uso && buracos <= antes + 3, "{buracos} buracos, {antes} antes, {uso} bytes em uso antes e {agora} depois");
     diz!("[prova] monte de volta ao que era, em {buracos} buracos");
 }

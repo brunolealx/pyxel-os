@@ -8,7 +8,7 @@ use core::ptr::{addr_of, addr_of_mut};
 use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed};
 
 use super::paginas::{self, Espaco};
-use super::{falhas, interrupcoes, janela};
+use super::{falhas, interrupcoes, janela, usb};
 use crate::{diz, escreve};
 
 const TERMINAL: usize = 0;
@@ -85,6 +85,7 @@ static GASTO: AtomicU64 = AtomicU64::new(0);
 
 fn tarefa(i: usize) -> &'static mut Tarefa { unsafe { &mut *addr_of_mut!(TAREFAS[i]) } }
 pub fn atual() -> &'static mut Tarefa { tarefa(ATUAL.load(Relaxed)) }
+pub fn no_terminal() -> bool { ATUAL.load(Relaxed) == TERMINAL }
 pub fn na_frente() -> bool { ATUAL.load(Relaxed) == FRENTE.load(Relaxed) }
 
 // `troca` guarda uma tarefa na pilha dela e retoma a outra. Uma nova comeca por `pyxel_comeca`, com a
@@ -137,21 +138,22 @@ pub fn confere_vez() {
 
 /// Deixa as outras tarefas rodarem, e volta quando chegar a vez desta e o que ela espera tiver acontecido
 pub fn cede(espera: Espera) {
-    let marcas: u64;
-    unsafe { asm!("pushfq", "pop {}", "cli", out(reg) marcas); }
-    atual().espera = espera;
-    despacha();
-    if marcas & 1 << 9 != 0 { unsafe { asm!("sti", options(nomem, nostack)); } }
+    interrupcoes::sem_interrupcoes(|| {
+        atual().espera = espera;
+        despacha();
+    });
 }
 
 fn pronta(i: usize) -> bool {
     let t = tarefa(i);
     let frente = FRENTE.load(Relaxed) == i;
+    // Quem cuida do USB e o terminal, mesmo com um programa na frente
+    let chamado = i == TERMINAL && usb::mudou();
     t.viva && match t.espera {
         Espera::Nada => true,
         Espera::Ate(fim) => interrupcoes::agora() >= fim,
-        Espera::Letra => frente && interrupcoes::tem_letra(),
-        Espera::Frente => frente,
+        Espera::Letra => chamado || frente && interrupcoes::tem_letra(),
+        Espera::Frente => chamado || frente,
     }
 }
 
@@ -166,7 +168,8 @@ fn despacha() {
         if interrupcoes::batendo() {
             unsafe { asm!("sti", "hlt", "cli", options(nomem, nostack)); }
         } else {
-            // Sem timer, nada acordaria o processador
+            // Sem timer, nada acordaria o processador, nem olharia o USB
+            usb::tique();
             unsafe { asm!("sti", "pause", "cli", options(nomem, nostack)); }
         }
     };
@@ -315,7 +318,10 @@ pub fn leva_para_frente(i: usize) {
     escreve!("{linha}");
     drop(linha);
     FRENTE.store(i, Relaxed);
-    cede(Espera::Frente);
+    while !na_frente() {
+        cede(Espera::Frente);
+        usb::cuida();
+    }
 }
 
 pub fn aberto(i: usize) -> bool { (1..MAX).contains(&i) && tarefa(i).viva }

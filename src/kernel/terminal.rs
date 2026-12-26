@@ -4,7 +4,7 @@ use alloc::string::String;
 use super::memoria::{self, Mapa};
 use super::provas::{self, Prova};
 use super::tarefas::{self, Fim};
-use super::{disco, energia, interrupcoes, janela, mb, pci, programa};
+use super::{disco, energia, interrupcoes, janela, mb, pci, programa, usb};
 use crate::claude::Conversa;
 use crate::{diz, escreve, Sistema};
 
@@ -38,6 +38,7 @@ fn ajuda() {
     diz!("  frente N     traz para a frente o programa de numero N");
     diz!("  parar N      para o programa de numero N");
     diz!("  arquivos X   mostra o que ha na pasta X do disco");
+    diz!("               No pendrive: arquivos pendrive/X");
     diz!("  mostra X     mostra o texto do arquivo X");
     diz!("  placas       o que ha dentro do computador");
     diz!("  memoria      quanto ha livre");
@@ -52,7 +53,7 @@ fn ajuda() {
 
 fn arquivos(pasta: &str) {
     let Some(mut lista) = disco::lista(pasta) else {
-        diz!("  Nao achei essa pasta em um disco que eu saiba ler (virtio ou IDE, com FAT16 ou FAT32).");
+        diz!("  Nao achei essa pasta em um disco que eu saiba ler (virtio, IDE ou pendrive, com FAT16 ou FAT32).");
         return;
     };
     lista.sort_by(|a, b| (!a.pasta, &a.nome).cmp(&(!b.pasta, &b.nome)));
@@ -98,7 +99,8 @@ fn escolhido(numero: &str) -> Option<usize> {
 
 fn placas() {
     for p in pci::placas() { diz!("  {:04x}:{:04x}  {}", p.marca, p.modelo, p.nome()); }
-    for (tipo, setores) in disco::tamanhos() { diz!("  disco {tipo} de {} MB", setores >> 11); }
+    for (nome, velocidade) in usb::ligados() { diz!("  no USB: {nome} ({velocidade})"); }
+    for d in disco::discos() { diz!("  {} de {} MB", d.nome(), d.setores() >> 11); }
 }
 
 pub fn abre(mapa: &Mapa) -> ! {
