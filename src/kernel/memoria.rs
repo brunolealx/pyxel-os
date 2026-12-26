@@ -152,4 +152,6 @@ pub fn pega(n: usize) -> Option<u64> {
 
 pub fn devolve(inicio: u64, n: usize) { quadros().marca((inicio / QUADRO) as usize, n, false); }
 
+/// Todos os quadros que o mapa da memoria alcanca
+pub fn total() -> usize { quadros().total }
 pub fn livres() -> usize { quadros().livres }

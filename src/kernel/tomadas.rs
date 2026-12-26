@@ -6,7 +6,7 @@ use core::ptr::addr_of_mut;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 
 use super::interrupcoes::{agora, ligadas};
-use super::{rede, sorte};
+use super::{rede, sorte, tarefas};
 use crate::{sha::hmac, soma16, soma_com_enderecos, tcp::Rede, Sistema};
 
 pub mod prova;
@@ -59,6 +59,8 @@ pub const LER: u16 = 1;
 pub const ESCREVER: u16 = 4;
 pub const ERRO: u16 = 8;
 pub const DESLIGOU: u16 = 16;
+/// So o outro lado parou de mandar
+pub const FECHOU: u16 = 0x2000;
 
 #[derive(PartialEq, Clone, Copy)]
 enum Fase { Livre, Escuta(usize), Abrindo, Respondendo, Aberta, Tempo, Fim, Falhou(i64) }
@@ -87,6 +89,8 @@ struct Tomada {
     // So o aceita tira da fila do pai. Depois do fecha, so a pilha ainda a ve.
     pai: u64, orfa_ate: u64, erro: i64, sem_ler: bool, sem_escrever: bool,
     tcp: Tcp, udp: bool, chegam: VecDeque<Datagrama>, saem: VecDeque<Datagrama>,
+    // Quantos datagramas ja vieram, e os prazos de leitura e escrita que o dono pediu, em ms
+    vieram: u64, prazos: [u64; 2],
 }
 
 #[derive(Clone, Copy, Default)]
@@ -104,6 +108,7 @@ static mut PILHA: Pilha = Pilha {
 fn pilha() -> &'static mut Pilha { unsafe { &mut *addr_of_mut!(PILHA) } }
 
 static PEDIDO: AtomicBool = AtomicBool::new(false);
+static QUER: AtomicBool = AtomicBool::new(false);
 static CUIDANDO: AtomicBool = AtomicBool::new(false);
 static PROXIMA: AtomicU64 = AtomicU64::new(u64::MAX);
 
@@ -116,6 +121,9 @@ pub fn prepara() {
 pub fn rede() -> Option<Rede> { pilha().rede }
 pub fn dns() -> Option<Ip> { rede().map(|r| r.dns).filter(|&ip| ip != QUALQUER) }
 pub fn ha_pedido() -> bool { PEDIDO.load(Relaxed) && !rede::em_uso() }
+/// Liga a rede mesmo sem nenhuma tomada. Acaba quando ela ligar ou desistir.
+pub fn quer_rede() { QUER.store(true, Relaxed); PEDIDO.store(true, Relaxed); }
+pub fn querendo() -> bool { QUER.load(Relaxed) }
 pub fn na_hora() -> bool {
     let proxima = PROXIMA.load(Relaxed);
     proxima != u64::MAX && !rede::ligando() && !CUIDANDO.load(Relaxed) && agora() >= proxima
@@ -123,7 +131,7 @@ pub fn na_hora() -> bool {
 
 pub fn atende() {
     if ha_pedido() {
-        if pilha().todas.iter().any(Tomada::usa_rede) { crate::liga_rede(&Sistema::Kernel, false); }
+        if QUER.load(Relaxed) || pilha().todas.iter().any(Tomada::usa_rede) { crate::liga_rede(&Sistema::Kernel, false); }
         else { PEDIDO.store(false, Relaxed); }
     }
     cuida();
@@ -138,6 +146,8 @@ pub fn esquece() {
 pub fn configura(r: Option<Rede>) {
     let p = pilha();
     PEDIDO.store(false, Relaxed);
+    QUER.store(false, Relaxed);
+    tarefas::mudou();
     p.rede = r.filter(|r| externo(r.ip));
     p.vizinhos.fill(Vizinho::default());
     for t in &mut p.todas {
@@ -172,7 +182,7 @@ impl Pilha {
         self.todas.push(Tomada {
             numero: self.numero, dono, daqui: (QUALQUER, 0), de_la: (QUALQUER, 0), fase: Fase::Livre,
             pai: 0, orfa_ate: 0, erro: 0, sem_ler: false, sem_escrever: false,
-            tcp: Tcp::default(), udp, chegam: VecDeque::new(), saem: VecDeque::new(),
+            tcp: Tcp::default(), udp, chegam: VecDeque::new(), saem: VecDeque::new(), vieram: 0, prazos: [0; 2],
         });
         if i == 0 { PROXIMA.store(0, Relaxed); }
         Ok(i)
@@ -302,10 +312,33 @@ pub fn estado(dono: u64, n: u64) -> Resultado<u16> {
             if t.sem_ler || t.tcp.recebeu_fin || t.tcp.entrada.prontos != 0 || !t.chegam.is_empty() { bits |= LER; }
             let cabe = if t.udp { t.saem.len() < DATAGRAMAS } else { t.fase == Fase::Aberta && t.tcp.saida.len() < ENVIO };
             if cabe && !t.sem_escrever { bits |= ESCREVER; }
-            if t.tcp.recebeu_fin || t.sem_escrever && t.sem_ler { bits |= DESLIGOU; }
+            if t.tcp.recebeu_fin { bits |= FECHOU; }
+            if (t.tcp.recebeu_fin || t.sem_ler) && t.sem_escrever { bits |= DESLIGOU; }
         }
     }
     Ok(bits)
+}
+
+/// Numeros que mudam quando chega algo novo para ler, ou quando abre espaco para escrever
+pub fn marca(dono: u64, n: u64) -> Resultado<(u64, u64)> {
+    let p = pilha();
+    let t = &p.todas[p.indice(dono, n)?];
+    let fase = match t.fase {
+        Fase::Escuta(_) => return Ok((p.todas.iter().filter(|f| pronta(f, n)).fold(1 << 63, |s, f| s + f.numero), 1)),
+        Fase::Livre => 0, Fase::Abrindo => 1, Fase::Aberta | Fase::Respondendo => 2, Fase::Tempo | Fase::Fim => 3, Fase::Falhou(_) => 4,
+    };
+    let ponto = 1 << 63 | fase << 40 | (t.sem_ler as u64) << 44 | (t.sem_escrever as u64) << 45 | (t.tcp.recebeu_fin as u64) << 46;
+    if t.udp { return Ok((ponto + t.vieram, ponto + t.saem.len() as u64)); }
+    Ok((ponto + t.tcp.esperado as u64, ponto + t.tcp.base as u64))
+}
+
+pub fn prazos(dono: u64, n: u64) -> Resultado<&'static mut [u64; 2]> { Ok(&mut acha(dono, n)?.prazos) }
+pub fn escutando(dono: u64, n: u64) -> Resultado<bool> { Ok(matches!(acha(dono, n)?.fase, Fase::Escuta(_))) }
+
+/// O ultimo descritor dela fechou. Quem chama e o kernel, que ja sabe que o numero e certo.
+pub fn larga(n: u64) {
+    let dono = pilha().todas.iter().find(|t| t.numero == n).map(|t| t.dono);
+    if let Some(d) = dono { let _ = fecha(d, n); }
 }
 
 fn datagrama(endereco: Endereco, dados: &[u8]) -> Resultado<Datagrama> {
@@ -369,6 +402,26 @@ pub fn le_de(dono: u64, n: u64, para: &mut [u8]) -> Resultado<(usize, Ip, u16)> 
     Ok((tam, ip, porta))
 }
 
+/// Para o recv: o que cabe, e quanto era. `espia` deixa tudo como estava.
+pub fn recebe_de(dono: u64, n: u64, para: &mut [u8], espia: bool) -> Resultado<(usize, Endereco)> {
+    let t = acha(dono, n)?;
+    if !espia { return if t.udp { le_de(dono, n, para).map(|(k, ip, porta)| (k, (ip, porta))) } else { le(dono, n, para).map(|k| (k, (QUALQUER, 0))) }; }
+    if t.udp {
+        if let (Some(d), false) = (t.chegam.front(), t.sem_ler) {
+            let k = d.dados.len().min(para.len());
+            para[..k].copy_from_slice(&d.dados[..k]);
+            return Ok((k, d.endereco));
+        }
+    } else if t.tcp.entrada.prontos != 0 && !t.sem_ler {
+        let e = &t.tcp.entrada;
+        let k = e.prontos.min(para.len());
+        for (i, b) in para[..k].iter_mut().enumerate() { *b = e.bytes[(e.inicio + i) % RECEPCAO]; }
+        return Ok((k, (QUALQUER, 0)));
+    }
+    // Nada guardado: a resposta e a mesma de uma leitura
+    if t.udp { le_de(dono, n, para).map(|(k, ip, porta)| (k, (ip, porta))) } else { le(dono, n, para).map(|k| (k, (QUALQUER, 0))) }
+}
+
 pub fn le(dono: u64, n: u64, para: &mut [u8]) -> Resultado<usize> {
     let t = acha(dono, n)?;
     if t.udp { return le_de(dono, n, para).map(|r| r.0); }
@@ -397,6 +450,7 @@ impl Tomada {
     fn falha(&mut self, e: i64) {
         self.fase = Fase::Falhou(e);
         self.erro = e;
+        tarefas::mudou();
         self.tcp.saida = VecDeque::new();
         self.saem = VecDeque::new();
     }
@@ -881,7 +935,7 @@ impl Pilha {
             if curto(t, 4) as usize != t.len() || curto(t, 6) == 0 { return false; }
             let Some(a) = self.todas.iter_mut().find(|a| a.udp && destino(a) && (a.de_la.1 == 0 || a.de_la == de)) else { return false };
             if !a.sem_ler && a.chegam.len() < DATAGRAMAS && !matches!(a.fase, Fase::Falhou(_)) {
-                if let Some(d) = a.chegam.try_reserve(1).ok().and_then(|_| datagrama(de, &t[8..]).ok()) { a.chegam.push_back(d); }
+                if let Some(d) = a.chegam.try_reserve(1).ok().and_then(|_| datagrama(de, &t[8..]).ok()) { a.chegam.push_back(d); a.vieram += 1; }
                 else { a.erro = ENOMEM; }
             }
             return true;
@@ -966,7 +1020,7 @@ impl Pilha {
         if self.rede.is_some() && !rede::em_uso() {
             for _ in 0..96 {
                 let Some(n) = rede::tira(&mut p) else { break };
-                self.recebe(&p[..n], false, agora);
+                if self.recebe(&p[..n], false, agora) { tarefas::mudou(); }
             }
         }
         // Uma vez para cada uma. Nem um cabo cheio nem um MSS de um byte
@@ -976,6 +1030,7 @@ impl Pilha {
             let i = self.proxima % self.todas.len();
             self.proxima = i + 1;
             if self.sai(i, &mut p, agora) {
+                tarefas::mudou();
                 paradas = 0;
                 // A maioria das placas so guarda oito envios por vez.
                 if p[30] != 127 { no_cabo += 1; if no_cabo == 8 { break; } }
@@ -989,7 +1044,9 @@ impl Pilha {
 
 pub fn recebeu(pacote: &[u8]) -> bool {
     let p = pilha();
-    !p.todas.is_empty() && p.recebe(pacote, false, agora())
+    let foi = !p.todas.is_empty() && p.recebe(pacote, false, agora());
+    if foi { tarefas::mudou(); }
+    foi
 }
 
 pub fn cuida() {

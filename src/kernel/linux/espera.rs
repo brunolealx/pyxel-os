@@ -1,6 +1,7 @@
 // O que nao e arquivo e tem um descritor: canos, contadores (eventfd), relogios (timerfd) e listas de espera (epoll).
 // E as chamadas que esperam por varios descritores: poll, select e epoll_wait.
 use super::*;
+use crate::kernel::tomadas;
 use super::arquivos::{aberto, com_vez, inclui, numero_de, Tipo, CLOEXEC, NAO_ESPERA};
 use core::ptr::addr_of_mut;
 
@@ -21,15 +22,17 @@ pub const DESLIGOU: u16 = 16;
 /// Uma coisa da lista. A serie nunca se repete: quem dormiu percebe se a vaga ja e de outra.
 #[derive(Clone, Copy, PartialEq)]
 pub struct Ponta { i: usize, serie: u64 }
+impl Ponta { pub const NENHUMA: Self = Self { i: usize::MAX, serie: 0 }; }
 
 struct Vigiado { fd: u64, serie: u64, indice: usize, eventos: u32, dado: u64, visto: (u64, u64), calado: bool }
 
 enum Coisa {
     // Um anel. `lidos` e `escritos` contam as mudancas, para quem so quer saber das novas.
-    Cano { dados: Vec<u8>, inicio: usize, tem: usize, leitores: usize, escritores: usize, lidos: u64, escritos: u64 },
+    Cano { dados: Vec<u8>, inicio: usize, tem: usize, leitores: usize, escritores: usize, lidos: u64, escritos: u64, desligado: bool },
     Conta { valor: u64, um: bool, mudou: u64 },
     Relogio { vence: u64, cada: u64, id: u64, mudou: u64 },
     Lista(Vec<Vigiado>),
+    Texto(Vec<u8>),
 }
 
 static mut COISAS: Vec<Option<(u64, Coisa)>> = Vec::new();
@@ -61,7 +64,7 @@ fn cano() -> Resultado<Ponta> {
     let mut dados = Vec::new();
     dados.try_reserve_exact(CANO).map_err(|_| ENOMEM)?;
     dados.resize(CANO, 0);
-    nova(Coisa::Cano { dados, inicio: 0, tem: 0, leitores: 1, escritores: 1, lidos: 0, escritos: 0 })
+    nova(Coisa::Cano { dados, inicio: 0, tem: 0, leitores: 1, escritores: 1, lidos: 0, escritos: 0, desligado: false })
 }
 
 /// A ultima abertura desta ponta foi fechada
@@ -75,7 +78,8 @@ pub fn larga(t: Tipo) {
                 if *leitores + *escritores == 0 { tira(p); }
             }
         }
-        Tipo::Conta(p) | Tipo::Relogio(p) | Tipo::Lista(p) => tira(p),
+        Tipo::Conta(p) | Tipo::Relogio(p) | Tipo::Lista(p) | Tipo::Texto(p) => tira(p),
+        Tipo::Rede(n, _) => super::rede::larga(n),
         _ => return,
     }
     tarefas::mudou();
@@ -111,7 +115,26 @@ pub fn socketpair(familia: u64, tipo: u64, protocolo: u64, onde: u64) -> Resulta
     })
 }
 
-fn so_um_fd(t: Tipo, marcas: u64) -> Resultado {
+/// O shutdown de uma conversa: o que ja foi mandado ainda chega
+pub fn desliga(t: Tipo, leitura: bool, escrita: bool) -> Resultado {
+    let Tipo::Cano(Some(le), Some(manda)) = t else { return Err(EINVAL) };
+    for (p, sim) in [(le, leitura), (manda, escrita)] {
+        if let (true, Coisa::Cano { desligado, lidos, escritos, .. }) = (sim, coisa(p)?) { *desligado = true; *lidos += 1; *escritos += 1; }
+    }
+    tarefas::mudou();
+    Ok(0)
+}
+
+/// Um arquivo que so existe na memoria
+pub fn texto(s: String) -> Resultado<Tipo> { Ok(Tipo::Texto(nova(Coisa::Texto(s.into_bytes()))?)) }
+pub fn tamanho(p: Ponta) -> u64 { match coisa(p) { Ok(Coisa::Texto(v)) => v.len() as u64, _ => 0 } }
+pub fn le_texto(p: Ponta, pos: u64, total: u64) -> Resultado {
+    let Coisa::Texto(v) = coisa(p)? else { return Err(EIO) };
+    let v = v.get(pos.min(v.len() as u64) as usize..).unwrap_or(&[]);
+    espalha(&v[..v.len().min(total as usize)])
+}
+
+pub fn so_um_fd(t: Tipo, marcas: u64) -> Resultado {
     let d = inclui(t, marcas & NAO_ESPERA | 2, marcas & CLOEXEC != 0).inspect_err(|_| larga(t))?;
     numero_de(d)
 }
@@ -160,7 +183,10 @@ pub fn timerfd_ve(fd: u64, p: u64) -> Resultado {
 }
 
 /// Ler ou escrever em uma dessas coisas. Os pedacos ja estao conferidos em `fio().vetores`.
-pub fn transfere(tipo: Tipo, marcas: u64, total: u64, grava: bool) -> Resultado {
+pub fn transfere(tipo: Tipo, marcas: u64, total: u64, grava: bool) -> Resultado { transfere_quieto(tipo, marcas, total, grava, false) }
+
+/// `quieto`: escrever para quem ja foi so devolve o erro, sem o SIGPIPE
+pub fn transfere_quieto(tipo: Tipo, marcas: u64, total: u64, grava: bool, quieto: bool) -> Resultado {
     let espera = marcas & NAO_ESPERA == 0;
     let cede = |v| {
         if !espera { return Err(EAGAIN); }
@@ -169,21 +195,23 @@ pub fn transfere(tipo: Tipo, marcas: u64, total: u64, grava: bool) -> Resultado 
         Ok(())
     };
     match tipo {
+        Tipo::Rede(n, udp) if grava => super::rede::manda(n, udp, marcas, total, None, quieto),
+        Tipo::Rede(n, udp) => super::rede::recebe(n, udp, marcas, total, false, false).map(|r| r.0),
         Tipo::Cano(le, escreve) => {
             let p = if grava { escreve } else { le }.ok_or(EBADF)?;
             let mut feito = 0;
             loop {
                 let v = tarefas::versao();
-                let Coisa::Cano { dados, inicio, tem, leitores, escritores, lidos, escritos } = coisa(p)? else { return Err(EIO) };
-                if grava && *leitores == 0 {
+                let Coisa::Cano { dados, inicio, tem, leitores, escritores, lidos, escritos, desligado } = coisa(p)? else { return Err(EIO) };
+                if grava && (*leitores == 0 || *desligado) {
                     if feito != 0 { return Ok(feito); }
-                    sinais::para_mim(13);
+                    if !quieto { sinais::para_mim(13); }
                     return Err(EPIPE);
                 }
                 let livre = (CANO - *tem) as u64;
                 let n = if !grava { *tem as u64 } else if total <= INTEIRO && livre < total { 0 } else { livre }.min(total - feito);
                 if n == 0 {
-                    if !grava && *escritores == 0 { return Ok(0); }
+                    if !grava && (*escritores == 0 || *desligado) { return Ok(feito); }
                     match cede(v) { Err(_) if feito != 0 => return Ok(feito), r => r? }
                     continue;
                 }
@@ -260,8 +288,11 @@ fn nos_pedacos(pula: u64, total: u64, mut faz: impl FnMut(u64, usize, usize) -> 
     }
     Ok(feito)
 }
-fn junta(b: &mut [u8]) -> Resultado { let n = b.len() as u64; nos_pedacos(0, n, |a, i, k| { le_em(a, &mut b[i..i + k]).ok_or(EFAULT)?; Ok(k) }) }
-fn espalha(b: &[u8]) -> Resultado { nos_pedacos(0, b.len() as u64, |a, i, k| { poe(a, &b[i..i + k])?; Ok(k) }) }
+fn junta(b: &mut [u8]) -> Resultado { junta_de(0, b) }
+fn espalha(b: &[u8]) -> Resultado { espalha_de(0, b) }
+/// Do programa para `b`, e o contrario, a partir do byte `pula` dos pedacos
+pub fn junta_de(pula: u64, b: &mut [u8]) -> Resultado { let n = b.len() as u64; nos_pedacos(pula, n, |a, i, k| { le_em(a, &mut b[i..i + k]).ok_or(EFAULT)?; Ok(k) }) }
+pub fn espalha_de(pula: u64, b: &[u8]) -> Resultado { nos_pedacos(pula, b.len() as u64, |a, i, k| { poe(a, &b[i..i + k])?; Ok(k) }) }
 
 /// Como esta uma abertura: os bits do poll, a conta de mudancas de cada lado, e quando ela muda sozinha.
 /// E o unico lugar que sabe isso, para poll, select e epoll.
@@ -275,17 +306,22 @@ fn pronto(t: Tipo, marcas: u64) -> (u16, (u64, u64), u64) {
         }
         Tipo::Cano(le, escreve) => {
             let (mut b, mut l, mut e) = (0, 0, 0);
-            if let Some(Ok(Coisa::Cano { tem, escritores, escritos, .. })) = le.map(coisa) {
+            if let Some(Ok(Coisa::Cano { tem, escritores, escritos, desligado, .. })) = le.map(coisa) {
                 if *tem != 0 { b |= LER; }
+                if *desligado { b |= LER | FECHOU as u16; }
                 if *escritores == 0 { b |= DESLIGOU; if escreve.is_some() { b |= LER; } }
                 l = *escritos + 1;
             }
-            if let Some(Ok(Coisa::Cano { tem, leitores, lidos, .. })) = escreve.map(coisa) {
-                if CANO - *tem >= INTEIRO as usize { b |= ESCREVER; }
+            if let Some(Ok(Coisa::Cano { tem, leitores, lidos, desligado, .. })) = escreve.map(coisa) {
+                if CANO - *tem >= INTEIRO as usize || *desligado { b |= ESCREVER; }
                 if *leitores == 0 { b |= if le.is_some() { DESLIGOU } else { ERRO }; }
                 e = *lidos + 1;
             }
             (b, (l, e), nunca)
+        }
+        Tipo::Rede(n, _) => {
+            let d = super::rede::dono();
+            match (tomadas::estado(d, n), tomadas::marca(d, n)) { (Ok(b), Ok(m)) => (b, m, nunca), _ => (ERRO, (0, 0), nunca) }
         }
         Tipo::Conta(p) => match coisa(p) {
             Ok(Coisa::Conta { valor, mudou, .. }) => (if *valor != 0 { LER } else { 0 } | if *valor < u64::MAX - 1 { ESCREVER } else { 0 }, (*mudou + 1, *mudou + 1), nunca),

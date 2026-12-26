@@ -18,6 +18,8 @@ use super::{interrupcoes, janela, relogio, sorte};
 use crate::{diz, sha::hmac};
 
 mod fios;
+mod rede;
+mod textos;
 pub(super) mod processos;
 pub mod sinais;
 
@@ -512,7 +514,7 @@ fn uname(p: u64) -> Resultado {
 
 fn falta(n: u64) -> Resultado {
     let nome = match n {
-        41 => " socket", 158 => " arch_prctl", _ => "",
+        158 => " arch_prctl", _ => "",
     };
     // Limita o registro de numeros inventados para nao esgotar o monte.
     let v = &mut estado().avisos;
@@ -550,6 +552,21 @@ fn executa(q: &Quadro) -> Resultado {
         22 => espera::pipe(a, 0),
         293 => espera::pipe(a, b),
         53 => espera::socketpair(a, b, c, d),
+        41 => rede::socket(a, b, c),
+        42 => rede::connect(a, b, c),
+        43 => rede::accept(a, b, c, 0),
+        288 => rede::accept(a, b, c, d),
+        44 => rede::sendto(q),
+        45 => rede::recvfrom(q),
+        46 => rede::sendmsg(a, b, c),
+        47 => rede::recvmsg(a, b, c),
+        48 => rede::shutdown(a, b),
+        49 => rede::bind(a, b, c),
+        50 => rede::listen(a, b),
+        51 | 52 => rede::nome(a, b, c, q.rax == 52),
+        54 => rede::opcao(a, b, c, d, q.r8),
+        55 => rede::ve_opcao(a, b, c, d, q.r8),
+        307 => rede::sendmmsg(a, b, c, d),
         284 => espera::eventfd(a, 0),
         290 => espera::eventfd(a, b),
         283 => espera::timerfd(a, b),
