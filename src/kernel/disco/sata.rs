@@ -41,7 +41,7 @@ const LE: u8 = 0xC8;
 const LE_48: u8 = 0x25;
 const PACOTE: u8 = 0xA0;
 
-const MAX: usize = 128; // setores por pedido
+const MAX: usize = 128; // setores do kernel por pedido
 // Em um quadro: a lista de pedidos, as respostas e a tabela do unico pedido. Os dados vem depois.
 const ONDE_RESPOSTAS: u64 = 1024;
 const ONDE_TABELA: u64 = 2048;
@@ -151,11 +151,13 @@ impl Porta {
 
 impl Leitor for Sata {
     fn tipo(&self) -> &'static str { "SATA" }
+    fn setor(&self) -> usize { self.t.setor }
     fn setores(&self) -> u64 { self.t.setores }
 
     fn le(&mut self, setor: u64, para: &mut [u8]) -> Option<()> {
+        let um = self.t.setor;
         for (i, parte) in para.chunks_mut(MAX * SETOR).enumerate() {
-            self.p.pede(if self.t.usa_48 { LE_48 } else { LE }, setor + (i * MAX) as u64, parte.len() / SETOR, None, parte)?;
+            self.p.pede(if self.t.usa_48 { LE_48 } else { LE }, setor + (i * MAX * SETOR / um) as u64, parte.len() / um, None, parte)?;
         }
         Some(())
     }

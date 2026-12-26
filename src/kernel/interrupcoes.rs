@@ -46,7 +46,8 @@ pub fn mede_ciclos(bs: &BootServices) {
 }
 
 // Quem poe e uma interrupcao, ou o kernel com elas desligadas; quem tira e o kernel
-const FILA_TAM: usize = 256;
+// Bem mais que uma linha inteira: colar um texto, ou digitar durante um trabalho demorado, nao pode perder letras
+const FILA_TAM: usize = 2048;
 static FILA: [AtomicU8; FILA_TAM] = [const { AtomicU8::new(0) }; FILA_TAM];
 static POSTAS: AtomicUsize = AtomicUsize::new(0);
 static TIRADAS: AtomicUsize = AtomicUsize::new(0);

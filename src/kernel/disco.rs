@@ -99,15 +99,15 @@ pub fn driver(p: &super::pci::Placa) -> Option<&'static str> {
 }
 
 /// O tamanho de um disco IDE ou SATA, na resposta de quem ele e
-struct Tamanho { setores: u64, usa_48: bool }
+struct Tamanho { setor: usize, setores: u64, usa_48: bool }
 impl Tamanho {
     fn le(v: &[u8; SETOR]) -> Option<Self> {
         let palavra = |i: usize| n16(v, i * 2) as u64;
-        // Setor logico de outro tamanho ainda nao
-        if palavra(106) & 0xD000 == 0x5000 && palavra(117) | palavra(118) << 16 != 256 { return None; }
+        // So os de setor maior que o comum dizem o tamanho dele, em palavras
+        let setor = if palavra(106) & 0xD000 == 0x5000 { (palavra(117) | palavra(118) << 16) as usize * 2 } else { SETOR };
         let usa_48 = palavra(83) & 1 << 10 != 0;
         let setores = if usa_48 { (0..4).map(|i| palavra(100 + i) << (16 * i)).sum() } else { palavra(60) | palavra(61) << 16 };
-        (setores != 0).then_some(Tamanho { setores, usa_48 })
+        (setores != 0 && setor_serve(setor)).then_some(Tamanho { setor, setores, usa_48 })
     }
 }
 
