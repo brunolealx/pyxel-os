@@ -118,7 +118,6 @@ impl Pendrive {
         for (i, parte) in para.chunks_mut(GRANDE).enumerate() {
             let s = setor + (i * (GRANDE / SETOR)) as u64;
             let n = (parte.len() / SETOR) as u32;
-            if s.checked_add(n as u64)? > self.setores { return None; }
             let (s8, n4) = (s.to_be_bytes(), n.to_be_bytes());
             let veio = if s >> 32 == 0 {
                 self.tenta(&[LE, 0, s8[4], s8[5], s8[6], s8[7], 0, n4[2], n4[3], 0], parte)?

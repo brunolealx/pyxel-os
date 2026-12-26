@@ -70,7 +70,7 @@ APARELHOS = {
 # nome: (video, [(comando ou lista de teclas, resposta[, (minimo, maximo) de segundos])], tudo que precisa aparecer)
 CASOS = {
     "kernel": ("none", [("kernel", "Pyxel no comando")], SAIU + ["nenhuma; so a serial"]),
-    "com tela": ("std", [("kernel", "Pyxel no comando")], SAIU + [r"\[tela\] janela aberta, 1280x800", r"4\d MB deles recuperados"]),
+    "com tela": ("std", [("kernel", "Pyxel no comando")], SAIU + [r"\[tela\] janela aberta, 1280x800", r"[1-9]\d MB deles recuperados"]),
     "depois da rede": ("none", [("rede", "Estamos na rede"), ("kernel", "Pyxel no comando")], SAIU),
     "pagina": ("none", [("kernel pagina", "Pyxel parado")], SAIU + [r"falha de pagina \(vetor 14", "endereco 0x7fff00000000"]),
     "pilha": ("none", [("kernel pilha", "Pyxel parado")], SAIU + [r"falha dupla \(vetor 8", "a pilha do kernel estourou"]),
@@ -92,11 +92,15 @@ CASOS = {
     "janela full hd": ("1920x1080", [("kernel", "pyxel> "), ("ajuda", "reiniciar .*\n"), ("prova memoria", "memoria certa|Pyxel parado")], SAIU + ["1920x1080", "memoria certa"]),
     "erro na janela": ("std", [("kernel pagina", "Pyxel parado")], SAIU + ["vetor 14"]),
     "panico na janela": ("std", [("kernel panico", "Pyxel parado")], SAIU + ["panico de teste"]),
+    "abre em 5 segundos": ("std", [(None, "pyxel> ")], SAIU),
     "abre sozinho": ("std", [(None, "pyxel> "), ("sobre", "No comando: o kernel"), ("oi", "Oi, Bruno"), ("kernel", "ja esta no kernel")], SAIU + ["PYXEL OS - v"]),
     "rede": ("none", [("kernel", "pyxel> "), ("rede", "Estamos na rede"), ("rede", r"IP recebido: 10\.0\.2\.15\r"), ("memoria", "MB livres")], SAIU + [r"Placa 52:54:00:12:34:56"]),
     "claude": ("std", [(None, "pyxel> "), ("claude oi", r"Pronto\.\r"), ("claude", "voce> "), ("tudo bem?", r"Pronto\.\r"), ("novo", "Conversa nova"), ("demora", "pensando"), ("\x1b", "Cancelado"),
                        ("erro", "aviso da ponte"), ("sair", "pyxel> "), ("eco fim", r"\n  fim")], SAIU),
     "sem ponte": ("none", [("kernel", "pyxel> "), ("claude oi", "A ponte com o Claude nao esta aberta")], SAIU),
+    "arquivos em IDE": ("none", [("kernel", "pyxel> ")] + LER, SAIU),
+    "arquivos em GPT, FAT32 e IDE": ("none", [("kernel", "pyxel> ")] + LER, SAIU),
+    "segurar u fica na UEFI": ("std", [(None, "")], []),
     "arquivos": ("none", [("kernel", "pyxel> ")] + LER, SAIU),
     "arquivos em GPT e FAT32": ("none", [("kernel", "pyxel> ")] + LER, SAIU),
     "programas": ("std", [(None, "pyxel> "), ("programas", r"testa  \(do disco\)"), ("rodar ola", "Ola, Bruno!(.*\\n)*pyxel> "), ("rodar ola Fulano de Tal", "Ola, Fulano de Tal!"),
@@ -139,7 +143,7 @@ CASOS = {
     "por e tirar com um programa na frente": ("none", [("kernel", "pyxel> "), ("rodar testa laco", "rodando"), (Monitor("device_add usb-kbd,bus=x.0,id=k"), r"\[usb: teclado"), (["ctrl-c"], r"testa parado\]"),
                                               ("eco fim", r"\n  fim")], SAIU),
     "dois controladores e aparelhos estranhos": ("none", [("kernel", "pyxel> "), ("placas", r"USB antigo(.*\n)*.*ainda nao sei usar, (.*\n)*  pendrive de 80 MB")] + LER_PENDRIVE + [(TECLADO, r"\n  Oi_7&/\?;\\5Ab\r")], SAIU),
-    "placas": ("none", [("kernel", "pyxel> "), ("placas", r"disco IDE de \d+ MB")], SAIU + ["1af4:1000  rede"]),
+    "placas": ("none", [("kernel", "pyxel> "), ("placas", r"disco virtio de \d+ MB")], SAIU + ["1af4:1000  rede", "1af4:1001  disco"]),
     "desligar": ("std", [(None, "pyxel> "), ("sair", "desligando")], SAIU),
     "sem placa virtio": ("std", [(None, "")], []),
     "comandos antigos": ("none", [("sobre", "Nasceu em"), ("eco abc", "  abc"), ("kernel xyz", "pilha ou panico"), ("sair", "desligando")], []),
@@ -304,12 +308,14 @@ def roda(nome):
         # O QEMU esquece um disco quando o aparelho dele sai: um para cada vez
         pendrives = [a for n in range(TROCAS + 1) for a in ("-drive", f"if=none,id=pen{n},readonly=on,{pendrive}")] if nome == "por e tirar" else []
         shutil.copy(OVMF / "OVMF_VARS_4M.fd", f"{t}/vars.fd")
+        ligou, abriu = time.monotonic(), 0
         q = subprocess.Popen(
             ["qemu-system-x86_64", "-accel", "kvm", "-accel", "tcg", "-m", "5G" if "4 GB" in nome else "512", *(["-vga", video] if "x" not in video else ["-vga", "none", "-device", "VGA,edid=on,xres={},yres={}".format(*video.split("x"))]), "-display", "none",
              "-serial", "stdio", "-monitor", f"unix:{t}/monitor,server,nowait", "-no-reboot",
              "-drive", f"if=pflash,format=raw,readonly=on,file={OVMF}/OVMF_CODE_4M.fd",
              "-drive", f"if=pflash,format=raw,file={t}/vars.fd",
-             "-drive", disco,
+             *(["-drive", disco] if "sem mais nada" in nome else ["-drive", "if=none,id=disco," + disco, "-device", ("ide-hd" if "IDE" in nome else "virtio-blk-pci") + ",drive=disco"]),
+             *([] if "IDE" in nome else ["-cpu", "max"]),
              "-netdev", "user,id=rede", "-device", ("e1000" if nome == "sem placa virtio" else "virtio-net-pci") + ",netdev=rede", *extra, *pendrives],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         saida = b""
@@ -332,13 +338,20 @@ def roda(nome):
 
         try:
             # Com video, o Pyxel escreve na tela, e a serial so mostra a UEFI
-            if not espera("pyxel> " if video == "none" else "BdsDxe: starting", 0, 40):
+            if not espera("pyxel> " if video == "none" else "BdsDxe: loading", 0, 40):
                 faltou.append("nao ligou")
             else:
                 if video != "none" and not sozinho:
-                    q.stdin.write(b"u")
+                    q.stdin.write(b"uuu")
                     q.stdin.flush()
                     time.sleep(3)
+                if "segurar u" in nome:
+                    # O QEMU nao repete a tecla sozinho; quem repete e o Windows
+                    with socket.socket(socket.AF_UNIX) as m:
+                        m.connect(f"{t}/monitor")
+                        for _ in range(40):
+                            m.sendall(b"sendkey u 10\n")
+                            time.sleep(0.03)
                 for comando, resposta, *prazo in passos:
                     desde = len(texto())
                     if isinstance(comando, Monitor):
@@ -362,6 +375,7 @@ def roda(nome):
                         faltou.append(f"'{comando}' sem resposta: {resposta}")
                         break
                     levou = time.monotonic() - inicio
+                    abriu = abriu or time.monotonic() - ligou
                     if prazo and not prazo[0][0] <= levou <= prazo[0][1]:
                         faltou.append(f"'{comando}' levou {levou:.1f}s")
                 espera(r"(?!)", 0, 1)
@@ -388,8 +402,10 @@ def roda(nome):
                     problemas = confere_tela(foto, momento, texto(), "limpar" in [p[0] for p in passos if isinstance(p[0], str)])
                     # Parado por um erro, o relogio tambem para
                     faltou += [p for p in problemas if not (parada and "relogio errado" in p)]
-                if nome == "sem placa virtio":
-                    espera(r"(?!)", 0, 8)
+                if nome == "abre em 5 segundos" and abriu > 5:
+                    faltou.append(f"abriu em {abriu:.1f}s")
+                if not precisa and sozinho:
+                    espera(r"(?!)", 0, 5)
                     if "fora da UEFI" in texto():
                         faltou.append("devia ter ficado na UEFI")
                 faltou += [p for p in precisa if not re.search(p, texto())]

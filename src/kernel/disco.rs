@@ -1,7 +1,8 @@
-// Discos IDE e pendrives, e os arquivos das particoes FAT16 e FAT32 deles. Tudo so para leitura:
-// nao existe aqui, nem em `pendrive`, nenhuma ordem que escreva no disco.
+// Discos, e os arquivos das particoes FAT16 e FAT32 deles. O driver dos discos IDE fica aqui. Tudo
+// so para leitura: nao existe aqui, nem em `bloco` ou `pendrive`, nenhuma ordem que escreva no disco.
 use alloc::{string::String, vec, vec::Vec};
 
+use super::bloco;
 use super::interrupcoes::agora;
 use super::pendrive::Pendrive;
 use super::portas::{manda, pega, pega16};
@@ -70,7 +71,6 @@ impl Ide {
         for (i, parte) in para.chunks_mut(128 * SETOR).enumerate() {
             let s = setor + i as u64 * 128;
             let n = parte.len() / SETOR;
-            if s.checked_add(n as u64)? > self.setores { return None; }
             unsafe {
                 let r = self.porta;
                 if self.usa_48 {
@@ -93,16 +93,21 @@ impl Ide {
 }
 
 #[derive(Clone, Copy)]
-pub enum Disco { Ide(Ide), Pendrive(Pendrive) }
+pub enum Disco { Virtio, Ide(Ide), Pendrive(Pendrive) }
 
 impl Disco {
+    pub fn nome(&self) -> &'static str { match self { Disco::Virtio => "disco virtio", Disco::Ide(_) => "disco IDE", Disco::Pendrive(_) => "pendrive" } }
+
+    pub fn setores(&self) -> u64 { match self { Disco::Virtio => bloco::setores().unwrap_or(0), Disco::Ide(d) => d.setores, Disco::Pendrive(d) => d.setores } }
+
     fn le(&self, setor: u64, para: &mut [u8]) -> Option<()> {
-        match self { Disco::Ide(d) => d.le(setor, para), Disco::Pendrive(d) => d.le(setor, para) }
+        if setor.checked_add((para.len() / SETOR) as u64)? > self.setores() { return None; }
+        match self {
+            Disco::Virtio => para.chunks_mut(bloco::MAX * SETOR).enumerate().try_for_each(|(i, p)| bloco::le(setor + (i * bloco::MAX) as u64, p)),
+            Disco::Ide(d) => d.le(setor, para),
+            Disco::Pendrive(d) => d.le(setor, para),
+        }
     }
-
-    pub fn nome(&self) -> &'static str { match self { Disco::Ide(_) => "disco IDE", Disco::Pendrive(_) => "pendrive" } }
-
-    pub fn setores(&self) -> u64 { match self { Disco::Ide(d) => d.setores, Disco::Pendrive(d) => d.setores } }
 }
 
 fn n16(b: &[u8], i: usize) -> u32 { u16::from_le_bytes([b[i], b[i + 1]]) as u32 }
@@ -223,8 +228,8 @@ fn particoes(d: &Disco) -> Vec<u64> {
 }
 
 pub fn discos() -> impl Iterator<Item = Disco> {
-    let ide = [(0x1F0, 0), (0x1F0, 1), (0x170, 0), (0x170, 1)].into_iter().filter_map(|(p, s)| Ide::acha(p, s));
-    ide.map(Disco::Ide).chain(super::pendrive::todos().map(Disco::Pendrive))
+    let ides = [(0x1F0, 0), (0x1F0, 1), (0x170, 0), (0x170, 1)].into_iter().filter_map(|(p, s)| Ide::acha(p, s));
+    bloco::setores().map(|_| Disco::Virtio).into_iter().chain(ides.map(Disco::Ide)).chain(super::pendrive::todos().map(Disco::Pendrive))
 }
 
 // `pendrive/pasta`, ou `pendrive2/pasta` para o segundo: qual deles, e o resto do caminho

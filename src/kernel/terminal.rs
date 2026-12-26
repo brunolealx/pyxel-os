@@ -53,7 +53,7 @@ fn ajuda() {
 
 fn arquivos(pasta: &str) {
     let Some(mut lista) = disco::lista(pasta) else {
-        diz!("  Nao achei essa pasta em um disco que eu saiba ler (IDE ou pendrive, com FAT16 ou FAT32).");
+        diz!("  Nao achei essa pasta em um disco que eu saiba ler (virtio, IDE ou pendrive, com FAT16 ou FAT32).");
         return;
     };
     lista.sort_by(|a, b| (!a.pasta, &a.nome).cmp(&(!b.pasta, &b.nome)));

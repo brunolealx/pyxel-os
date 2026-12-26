@@ -178,7 +178,9 @@ fn abrir_qemu() -> Result<(), String> {
     let mut processo = Command::new(programa)
         .args(["-name", "Pyxel OS", "-m", "512", "-drive"])
         .arg(format!("if=pflash,format=raw,readonly=on,file={}", firmware.display()))
-        .args(["-drive", &format!("format=raw,file=fat:rw:{PENDRIVE}")])
+        // Com um disco IDE, o firmware demora quase 3 segundos a mais para abrir.
+        .args(["-drive", &format!("if=none,id=disco,format=raw,file=fat:rw:{PENDRIVE}")])
+        .args(["-device", "virtio-blk-pci,drive=disco", "-cpu", "max"])
         .args(["-netdev", "user,id=net0", "-device", "virtio-net-pci,netdev=net0"])
         // Sem isto o QEMU entrega a hora em UTC, e nao a do PC.
         .args(["-rtc", "base=localtime"])
