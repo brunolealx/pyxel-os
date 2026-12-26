@@ -1,236 +1,228 @@
-// Controlador UHCI: o primeiro USB, de 1996, e o dos teclados e mouses em quase todo computador Intel e VIA ate 2010.
-// So os ligados direto no computador, e que ja estavam la na abertura.
-use alloc::{vec, vec::Vec};
-use core::ptr::{addr_of_mut, copy_nonoverlapping};
-use core::sync::atomic::{fence, AtomicBool, Ordering::{Acquire, Release, SeqCst}};
+// Controlador UHCI: o primeiro USB, de 1996, e o USB 1 dos computadores Intel e VIA ate 2010. E o mais simples:
+// a cada milissegundo ele percorre uma lista, e cada pedaco dela e um pacote so.
+use alloc::boxed::Box;
+use core::sync::atomic::{fence, Ordering::SeqCst};
 
-use super::pci::{self, Placa};
+use super::filas::{baixos, le32, poe32, Motor, Pedaco, Quem, Saude, Tipo, AVISOS, CHEIA, DADOS};
+use super::interrupcoes::ate;
+use super::pci::Placa;
 use super::portas::{manda, manda16, manda32, pega16};
-use super::xhci::{dorme as espera, Canal};
-use super::usb::{self, Entrada};
-use super::{ate, memoria, mouse, teclado};
-use crate::diz;
+use super::xhci::{dorme, Erro, GRANDE, LENTA, LIGADO, TROCOU};
 
 /// Como o PCI chama este tipo de controlador
 pub const JEITO: u8 = 0x00;
 
-const RELATO: usize = 16;
-const POR_PORTA: usize = 2; // um receptor sem fio e um teclado e um mouse
-static mut TECLADOS: Vec<Aparelho> = Vec::new();
-static PRONTOS: AtomicBool = AtomicBool::new(false);
-
-/// Se ha algum destes no computador
-pub fn ha() -> bool { PRONTOS.load(Acquire) }
-
-pub fn instala() {
-    let antigos: Vec<Placa> = pci::placas().filter(|p| p.e_usb(JEITO)).collect();
-    if antigos.is_empty() { return; }
-    let mut todos = Vec::new();
-    unsafe {
-        for p in &antigos {
-            let antes = todos.len();
-            let certo = liga(p, &mut todos).is_some();
-            diz!("[usb] controlador antigo {:04x}:{:04x} {}", p.marca, p.modelo, if certo { "ligado" } else { "nao respondeu" });
-            for a in &todos[antes..] { diz!("  [usb: {}]", a.teclas.nome()); }
-        }
-        *addr_of_mut!(TECLADOS) = todos;
-    }
-    PRONTOS.store(true, Release);
-}
-
 const ORDEM: u16 = 0;
 const ESTADO: u16 = 2;
-const AVISOS: u16 = 4;
+const NAO_AVISA: u16 = 4;
 const QUADRO_N: u16 = 6;
 const LISTA: u16 = 8;
 const RITMO: u16 = 0x0C;
-const PORTAS: [u16; 2] = [0x10, 0x12];
+const PORTAS: u16 = 0x10;
 
-const LIGADO: u16 = 1;
-const PRONTA: u16 = 4;
-const MUDANCAS: u16 = 0x0A;
+const TEM: u16 = 1;
+const MUDOU_A_LIGACAO: u16 = 2;
+const HABILITADA: u16 = 4;
+const MUDANCAS: u16 = 0x0A; // escrever 1 apaga
 const LENTO: u16 = 1 << 8;
 const REINICIA: u16 = 1 << 9;
 
 const FIM: u32 = 1;
 const E_FILA: u32 = 2;
-const EM_ORDEM: u32 = 4; // um pedaco logo depois do outro
+const EM_ORDEM: u32 = 4; // um pedaco logo depois do outro, sem esperar o proximo milissegundo
 
-const ANDANDO: u32 = 1 << 23;
-const ERROS: u32 = 0x76 << 16; // travou, erro da placa, barulho, sem resposta, bit perdido
-const PEDIDO: u32 = 0x2D;
-const VEM: u32 = 0x69;
-const VAI: u32 = 0xE1;
+const ATIVO: u32 = 1 << 23;
+const TRAVOU: u32 = 1 << 22;
+const ERROS: u32 = 0x36 << 16; // erro da placa, barulho, sem resposta, bit perdido
+const TRES_VEZES: u32 = 3 << 27;
+const PARA_SE_CURTO: u32 = 1 << 29;
 
-type Pedaco = [u32; 8]; // so os 4 primeiros sao do controlador
-const PEDACOS: usize = 100;
-const FILAS: u32 = (PORTAS.len() * POR_PORTA) as u32;
+const PEDACO: u64 = 0x40;
+// O pior caso: uma transferencia grande em pacotes de 8 bytes
+const PEDACOS: usize = GRANDE / 8 + 8;
 
-// Em dois quadros: a lista (um quadro inteiro), e depois uma fila para cada teclado, a de controle e os pedacos dela
-struct Uhci { p: u16, filas: u32 }
-struct Aparelho { pedaco: *mut Pedaco, fila: *mut u32, jeito: u32, ficha: u32, vez: u32, relato: u32, teclas: Entrada }
-
-unsafe fn liga(placa: &Placa, teclados: &mut Vec<Aparelho>) -> Option<()> {
+pub unsafe fn liga(placa: &Placa) -> Option<&'static dyn Motor> {
     placa.acorda();
     let p = placa.portas(4)?;
     placa.poe(0xC0, 0x8F00); // o firmware para de fingir que o teclado e PS/2
     manda16(p + ORDEM, 4);
-    espera(20);
+    dorme(20);
     manda16(p + ORDEM, 0);
     manda16(p + ORDEM, 2);
-    if !ate(100, || pega16(p + ORDEM) & 2 == 0) { return None; }
+    ate(100, || (pega16(p + ORDEM) & 2 == 0).then_some(()))?;
 
-    let base = memoria::pega(3).filter(|a| a + 0x3000 < 1 << 32)? as u32;
-    (base as *mut u8).write_bytes(0, 0x3000);
-    let filas = base + 0x1000;
-    // Uma fila leva a outra, e a ultima e a de controle
-    for i in 0..=FILAS { ((filas + i * 16) as *mut [u32; 2]).write_volatile([if i < FILAS { filas + (i + 1) * 16 | E_FILA } else { FIM }, FIM]); }
-    for i in 0..1024 { (base as *mut u32).add(i).write_volatile(filas | E_FILA); }
+    let (lista, fila, obra) = (baixos(1)?, baixos(1)?, baixos((PEDACOS * 16).div_ceil(4096))?);
+    // Todo milissegundo termina na fila das conversas
+    poe32(fila, FIM);
+    poe32(fila + 4, FIM);
+    for i in 0..1024 { poe32(lista + i * 4, fila as u32 | E_FILA); }
     fence(SeqCst);
-    manda16(p + AVISOS, 0);
+    manda16(p + NAO_AVISA, 0);
     manda16(p + QUADRO_N, 0);
-    manda32(p + LISTA, base);
+    manda32(p + LISTA, lista as u32);
     manda(p + RITMO, 0x40);
     manda16(p + ESTADO, 0x3F);
     manda16(p + ORDEM, 1 | 1 << 6 | 1 << 7);
-    let u = Uhci { p, filas };
-    espera(100);
-    let antes = teclados.len();
-    for i in 0..PORTAS.len() { teclados.extend(u.conhece(i)); }
-    // Sem teclados ele nao tem o que fazer, e assim nao mexe mais na memoria
-    if teclados.len() == antes { manda16(p + ORDEM, 0); }
-    Some(())
+    let u = Uhci { p, lista, fila, obra };
+    ate(100, || (!u.quebrou()).then_some(()))?;
+    dorme(100);
+    Some(Box::leak(Box::new(u)))
 }
+
+fn onde_fica(p: u8) -> u16 { PORTAS + (p as u16 - 1) * 2 }
+
+/// As duas palavras do meio de um pedaco: o estado dele, e com quem fala
+fn com_quem(q: &Quem, tipo: Tipo, vez: u32, tam: usize) -> [u32; 2] {
+    let (nome, curto) = match tipo { Tipo::Prepara => (0x2D, 0), Tipo::Vai => (0xE1, 0), Tipo::Vem => (0x69, PARA_SE_CURTO) };
+    [ATIVO | TRES_VEZES | curto | (q.lento() as u32) << 26, (tam as u32).wrapping_sub(1) << 21 | vez << 19 | (q.canal as u32) << 15 | (q.numero as u32) << 8 | nome]
+}
+
+// Quantos bytes passaram, que ele conta menos um
+fn passou(estado: u32) -> usize { (estado as usize + 1) & 0x7FF }
+
+unsafe fn escreve_pedaco(onde: u64, proximo: u32, quem: [u32; 2], dados: u64) {
+    poe32(onde, proximo);
+    poe32(onde + 8, quem[1]);
+    poe32(onde + 12, dados as u32);
+    poe32(onde + 4, quem[0]);
+}
+
+// `fila` e a das conversas, e `obra` os pedacos dela
+struct Uhci { p: u16, lista: u64, fila: u64, obra: u64 }
 
 impl Uhci {
-    unsafe fn conhece(&self, i: usize) -> Vec<Aparelho> { self.tenta(i).unwrap_or_default() }
+    // Tambem se ele parou sozinho
+    fn quebrou(&self) -> bool { matches!(unsafe { pega16(self.p + ESTADO) }, v if v == u16::MAX || v & 0x38 != 0) }
 
-    unsafe fn tenta(&self, i: usize) -> Option<Vec<Aparelho>> {
-        let porta = self.p + PORTAS[i];
-        if pega16(porta) & LIGADO == 0 { return None; }
-        manda16(porta, REINICIA);
-        espera(50);
-        manda16(porta, 0);
-        espera(1);
-        manda16(porta, PRONTA | MUDANCAS);
-        espera(20);
-        if pega16(porta) & PRONTA == 0 { return None; }
-        let lento = if pega16(porta) & LENTO != 0 { 1 << 26 } else { 0 };
-        let mut f = Falando { fila: self.filas + FILAS * 16, pedacos: self.filas + 0x80, dados: self.filas + 0x1000, lento, endereco: 0, tam: 8 };
-        let mut d = [0; 8];
-        f.descreve(APARELHO, &mut d)?;
-        if !matches!(d[7], 8 | 16 | 32 | 64) { return None; }
-        let endereco = i as u32 + 1;
-        f.controla([0, 5, endereco as u8, 0, 0, 0, 0, 0], &mut [])?;
-        espera(5);
-        (f.endereco, f.tam) = (endereco, d[7] as usize);
-        Some(f.apresenta()?.into_iter().enumerate().map(|(k, (e_teclado, a))| {
-            let qual = (i * POR_PORTA + k) as u32;
-            let mut t = Aparelho {
-                // Lugares fixos, longe do que a apresentacao usa
-                pedaco: (self.filas + 0x1E00 + qual * 32) as *mut Pedaco, fila: (self.filas + qual * 16 + 4) as *mut u32,
-                jeito: lento | 3 << 27 | 1 << 29, ficha: (RELATO as u32).min(a.pacote as u32) - 1 << 21 | (a.endereco as u32 & 15) << 15 | endereco << 8 | VEM,
-                vez: 0, relato: self.filas + 0x1F00 + qual * 16,
-                teclas: if e_teclado { Entrada::Teclado(teclado::Usb::default()) } else { Entrada::Mouse(mouse::Usb::novo(mouse::Formato::SIMPLES)) },
-            };
-            t.pergunta();
-            t
-        }).collect())
+    fn proximo_milissegundo(&self) -> Option<()> {
+        let agora = || unsafe { pega16(self.p + QUADRO_N) };
+        let antes = agora();
+        ate(200, || (agora() != antes).then_some(()))
+    }
+
+    // Uma a cada `AVISOS` entradas da lista, para os aparelhos nao ficarem todos no mesmo milissegundo
+    fn entradas(&self, v: u8) -> impl Iterator<Item = u64> {
+        let lista = self.lista;
+        (0..1024).filter(move |i| i % AVISOS == v as u64 % AVISOS).map(move |i| lista + i * 4)
     }
 }
 
-struct Falando { fila: u32, pedacos: u32, dados: u32, lento: u32, endereco: u32, tam: usize }
-const DESCRICAO: u8 = 6;
-const APARELHO: u8 = 1;
-const CONFIGURACAO: u8 = 2;
+impl Motor for Uhci {
+    fn portas(&self) -> u8 { 2 }
+    fn por_pedaco(&self) -> usize { GRANDE } // separa em pacotes aqui mesmo
 
-impl Falando {
-    unsafe fn descreve(&mut self, tipo: u8, para: &mut [u8]) -> Option<()> {
-        let tam = para.len() as u16;
-        self.controla([0x80, DESCRICAO, 0, tipo, 0, 0, tam as u8, (tam >> 8) as u8], para)
+    // Ele nao avisa que uma porta mudou: tem que olhar as duas
+    fn saude(&self) -> Saude {
+        if self.quebrou() { return Saude::Quebrou; }
+        if (1..=2).any(|p| unsafe { pega16(self.p + onde_fica(p)) } & MUDOU_A_LIGACAO != 0) { Saude::PortaMudou } else { Saude::Bem }
     }
 
-    /// Deixa os teclados e mouses do aparelho no jeito simples, e diz por onde cada um fala
-    unsafe fn apresenta(&mut self) -> Option<Vec<(bool, Canal)>> {
-        let mut inicio = [0; 9];
-        self.descreve(CONFIGURACAO, &mut inicio)?;
-        let tam = u16::from_le_bytes([inicio[2], inicio[3]]) as usize;
-        let mut tudo = vec![0; tam.clamp(9, (PEDACOS - 2) * self.tam)];
-        self.descreve(CONFIGURACAO, &mut tudo)?;
-        let mut partes = usb::entradas_em(&tudo);
-        partes.truncate(POR_PORTA);
-        if partes.is_empty() { return None; }
-        self.controla([0, 9, inicio[5], 0, 0, 0, 0, 0], &mut [])?;
-        for (_, parte, _) in &partes {
-            // O formato simples, que todos sabem; e sem repetir a mesma coisa a toa
-            let _ = self.controla([0x21, 0x0B, 0, 0, *parte, 0, 0, 0], &mut []);
-            let _ = self.controla([0x21, 0x0A, 0, 0, *parte, 0, 0, 0], &mut []);
-        }
-        Some(partes.into_iter().map(|p| (p.0, p.2)).collect())
+    fn ve_porta(&self, p: u8) -> u32 {
+        let onde = self.p + onde_fica(p);
+        let v = unsafe { pega16(onde) };
+        if v & MUDANCAS != 0 { unsafe { manda16(onde, v & (HABILITADA | MUDANCAS)); } }
+        (if v & TEM != 0 { LIGADO } else { 0 }) | if v & MUDOU_A_LIGACAO != 0 { TROCOU } else { 0 }
     }
 
-    // Um pedido de 8 bytes; os dados vao ou vem, conforme o proprio pedido
-    unsafe fn controla(&mut self, pedido: [u8; 8], dados: &mut [u8]) -> Option<()> {
-        let vem = pedido[0] & 0x80 != 0;
-        // O pedido fica depois dos dados
-        let onde_pedido = self.dados + 0xD00;
-        (onde_pedido as *mut [u8; 8]).write_volatile(pedido);
-        if !vem { copy_nonoverlapping(dados.as_ptr(), self.dados as *mut u8, dados.len()); }
-        let partes = dados.len().div_ceil(self.tam);
-        if partes + 2 > PEDACOS { return None; }
-        let pedacos = self.pedacos as *mut Pedaco;
-        let poe = |i: usize, tipo: u32, tam: usize, vez: usize, onde: u32| {
-            let prox = if i == partes + 1 { FIM } else { self.pedacos + (i as u32 + 1) * 32 | EM_ORDEM };
-            let ficha = (tam as u32).wrapping_sub(1) << 21 | (vez as u32 & 1) << 19 | self.endereco << 8 | tipo;
-            pedacos.add(i).write_volatile([prox, ANDANDO | 3 << 27 | self.lento, ficha, onde, 0, 0, 0, 0]);
-        };
-        poe(0, PEDIDO, 8, 0, onde_pedido);
-        for i in 0..partes {
-            let feito = i * self.tam;
-            poe(i + 1, if vem { VEM } else { VAI }, self.tam.min(dados.len() - feito), i + 1, self.dados + feito as u32);
-        }
-        poe(partes + 1, if vem && partes > 0 { VAI } else { VEM }, 0, 1, 0);
-        fence(SeqCst);
-        let fila = (self.fila + 4) as *mut u32;
-        fila.write_volatile(self.pedacos);
-        let estado = |i: usize| (pedacos.add(i) as *const u32).add(1).read_volatile();
-        let certo = ate(1000, || (0..partes + 2).any(|i| estado(i) & ERROS != 0) || estado(partes + 1) & ANDANDO == 0)
-            && (0..partes + 2).all(|i| estado(i) & (ERROS | ANDANDO) == 0);
-        fila.write_volatile(FIM);
-        espera(2); // ate o controlador passar para a proxima volta
-        if !certo { return None; }
-        if vem { copy_nonoverlapping(self.dados as *const u8, dados.as_mut_ptr(), dados.len()); }
-        Some(())
-    }
-}
-
-impl Aparelho {
-    unsafe fn pergunta(&mut self) {
-        self.pedaco.write_volatile([FIM, ANDANDO | self.jeito, self.ficha | self.vez << 19, self.relato, 0, 0, 0, 0]);
-        fence(SeqCst);
-        self.fila.write_volatile(self.pedaco as u32);
-    }
-}
-
-/// O timer bateu. Nao espera nem pede memoria.
-pub fn atende() {
-    if !PRONTOS.load(Acquire) { return; }
-    for t in unsafe { (*addr_of_mut!(TECLADOS)).iter_mut() } {
+    fn acorda_porta(&self, p: u8) -> Option<u8> {
+        let onde = self.p + onde_fica(p);
         unsafe {
-            let estado = (t.pedaco as *const u32).add(1).read_volatile();
-            if t.jeito == 0 || estado & ANDANDO != 0 { continue; }
-            fence(SeqCst);
-            if estado & ERROS & !(1 << 19) != 0 {
-                // O mais comum e terem tirado o teclado: ele fica quieto, com tudo solto
-                t.teclas.solta_tudo();
-                t.jeito = 0;
-                continue;
+            if pega16(onde) & TEM == 0 { return None; }
+            manda16(onde, REINICIA);
+            dorme(50);
+            manda16(onde, 0);
+            dorme(1);
+            manda16(onde, HABILITADA | MUDANCAS);
+            dorme(20);
+            let v = pega16(onde);
+            (v & HABILITADA != 0).then_some(if v & LENTO != 0 { LENTA } else { CHEIA })
+        }
+    }
+
+    fn conversa(&self, quem: &Quem, vez: u32, pedacos: &[Pedaco], ms: u64) -> Option<Result<(usize, u32), Erro>> {
+        let (pacote, pedido) = (quem.pacote.max(8) as usize, quem.canal == 0);
+        let onde = |i: usize| self.obra + i as u64 * 16;
+        let total: usize = pedacos.iter().map(|p| p.tam.div_ceil(pacote).max(1)).sum();
+        if total > PEDACOS { return Some(Err(Erro::Falhou)); }
+        // Os lentos vao um por milissegundo, para sobrar tempo aos outros
+        let em_ordem = if quem.lento() { 0 } else { EM_ORDEM };
+        let mut i = 0;
+        for p in pedacos {
+            for k in 0..p.tam.div_ceil(pacote).max(1) {
+                let feito = k * pacote;
+                let tam = pacote.min(p.tam - feito);
+                // Em um pedido, quem abre e a vez zero, e quem fecha e sempre a um
+                let v = if !pedido { vez as usize + i } else if i + 1 == total { 1 } else { i };
+                unsafe { escreve_pedaco(onde(i), if i + 1 == total { FIM } else { onde(i + 1) as u32 | em_ordem }, com_quem(quem, p.tipo, v as u32 & 1, tam), p.dados + feito as u64); }
+                i += 1;
             }
-            // Quantos bytes vieram, menos um
-            let n = (estado as usize + 1 & 0x7FF).min(RELATO);
-            t.teclas.chegou(&(t.relato as *const [u8; RELATO]).read_volatile()[..n]);
-            t.vez ^= 1;
-            t.pergunta();
+        }
+        fence(SeqCst);
+        unsafe { poe32(self.fila + 4, self.obra as u32); }
+
+        let (mut feitos, mut bytes) = (0, 0);
+        let fim = ate(ms, || {
+            while feitos < total {
+                let (estado, ficha) = unsafe { (le32(onde(feitos) + 4), le32(onde(feitos) + 8)) };
+                if estado & ATIVO != 0 { return if self.quebrou() { Some(Err(Erro::Sumiu)) } else { None }; }
+                if estado & TRAVOU != 0 { return Some(Err(if estado & ERROS == 0 { Erro::Recusou } else { Erro::Falhou })); }
+                if estado & ERROS & !(0x6 << 16) != 0 { return Some(Err(Erro::Falhou)); }
+                let (n, cabia) = (passou(estado), passou(ficha >> 21));
+                feitos += 1;
+                if !pedido || feitos > 1 { bytes += n; }
+                if n < cabia {
+                    // Veio menos: ele para ali. Em um pedido, falta o fecho.
+                    if !pedido || feitos >= total { return Some(Ok(())); }
+                    feitos = total - 1;
+                    unsafe { poe32(self.fila + 4, onde(feitos) as u32); }
+                }
+            }
+            Some(Ok(()))
+        });
+        // Ele pode estar no meio da fila, e escrever nela mais uma vez
+        for _ in 0..if let Some(Ok(())) = fim { 1 } else { 2 } {
+            unsafe { poe32(self.fila + 4, FIM); }
+            self.proximo_milissegundo()?;
+        }
+        if self.quebrou() { return None; }
+        fence(SeqCst);
+        Some(fim.unwrap_or(Err(Erro::Sumiu)).map(|_| (bytes, (vez + feitos as u32) & 1)))
+    }
+
+    // No quadro do canal: a fila, e o pedaco
+    unsafe fn apresenta(&self, q: u64, _quem: &Quem) { poe32(q + 4, FIM); }
+
+    unsafe fn pergunta(&self, q: u64, quem: &Quem, tam: u32, vez: u32) {
+        let mut quem = com_quem(quem, Tipo::Vem, vez, tam as usize);
+        // Uma resposta curta e normal aqui, e nao pode prender a fila
+        quem[0] &= !PARA_SE_CURTO;
+        escreve_pedaco(q + PEDACO, FIM, quem, q + DADOS);
+        fence(SeqCst);
+        poe32(q + 4, (q + PEDACO) as u32);
+    }
+
+    unsafe fn respondeu(&self, q: u64, tam: u32) -> Option<Option<(usize, u32)>> {
+        let (estado, ficha) = (le32(q + PEDACO + 4), le32(q + PEDACO + 8));
+        if estado & ATIVO != 0 { return None; }
+        fence(SeqCst);
+        Some((estado & TRAVOU == 0).then(|| (passou(estado).min(tam as usize), (ficha >> 19 & 1) ^ 1)))
+    }
+
+    unsafe fn poe_aviso(&self, v: u8, q: u64) {
+        for (i, e) in self.entradas(v).enumerate() {
+            if i == 0 { poe32(q, le32(e)); fence(SeqCst); }
+            poe32(e, q as u32 | E_FILA);
+        }
+    }
+
+    unsafe fn tira_aviso(&self, v: u8, q: u64) {
+        let (eu, depois, ultima) = (q as u32 | E_FILA, le32(q), self.fila as u32 | E_FILA);
+        for e in self.entradas(v) {
+            let mut aqui = e;
+            while le32(aqui) != ultima {
+                if le32(aqui) == eu { poe32(aqui, depois); break; }
+                aqui = (le32(aqui) & !15) as u64;
+            }
         }
     }
 }

@@ -55,6 +55,7 @@ MOUSES = {"PS2": [], "USB": ["-device", "usb-mouse,bus=x.0"], "de 1996": ["-devi
 
 XHCI = ["-device", "qemu-xhci,id=x"]
 USB2 = ["-device", "usb-ehci,id=x"]
+UHCI = ["-device", "piix3-usb-uhci,id=x"]
 OHCI = ["-device", "pci-ohci,id=x,num-ports=6"]
 AMD_2009 = ["-device", "ich9-usb-ehci1,id=x", "-device", "pci-ohci,masterbus=x.0,firstport=0,num-ports=3", "-device", "pci-ohci,masterbus=x.0,firstport=3,num-ports=3"]
 DE_2008 = ["-device", "ich9-usb-ehci1,id=x,multifunction=on,addr=0x9.0x7", "-device", "ich9-usb-uhci1,masterbus=x.0,firstport=0,multifunction=on,addr=0x9.0x0", "-device", "ich9-usb-uhci2,masterbus=x.0,firstport=2,multifunction=on,addr=0x9.0x1"]
@@ -91,6 +92,10 @@ APARELHOS = {
     # Com processador AMD: o USB 1 e de outro tipo (OHCI), sozinho ou ao lado do USB 2
     "computador AMD de 2003 com pendrive": SEM_PS2 + OHCI + PENDRIVE + ["-device", "usb-hub,bus=x.0,port=1,id=h1", "-device", "usb-kbd,bus=x.0,port=1.1", "-device", "usb-mouse,bus=x.0,port=1.2", "-device", "usb-storage,bus=x.0,port=2,drive=pen"],
     "computador AMD de 2009 com pendrive": SEM_PS2 + AMD_2009 + PENDRIVE + ["-device", "usb-storage,bus=x.0,port=1,drive=pen", "-device", "usb-kbd,bus=x.0,port=2,usb_version=1", "-device", "usb-mouse,bus=x.0,port=4,usb_version=1"],
+    "computador de 1999 com pendrive": SEM_PS2 + UHCI + PENDRIVE + ["-device", "usb-hub,bus=x.0,port=1,id=h1", "-device", "usb-kbd,bus=x.0,port=1.1", "-device", "usb-mouse,bus=x.0,port=1.2", "-device", "usb-storage,bus=x.0,port=2,drive=pen"],
+    "por e tirar no USB 1 da Intel": SEM_PS2 + UHCI,
+    "por e tirar no computador de 2008": SEM_PS2 + DE_2008,
+    "tirar no meio da leitura no USB 1 da Intel": UHCI + LENTO + NO_USB + TECLADO_USB,
     "por e tirar no USB 1 da AMD": SEM_PS2 + OHCI,
     "por e tirar no AMD de 2009": SEM_PS2 + AMD_2009,
     "tirar no meio da leitura no USB 1 da AMD": OHCI + LENTO + NO_USB + TECLADO_USB,
@@ -113,7 +118,7 @@ APARELHOS = {
 }
 
 # Criar, mudar e apagar, em cada tipo de FAT. Depois o computador de fora confere o disco: veja `confere_gravado`.
-GRAVA = {"FAT12": ["-F", "12", "-s", "4", 4], "FAT16": ["-F", "16", "-s", "4", 64], "FAT32": ["-F", "32", "-s", "1", 80], "do iniciador": None, "pendrive": ["-F", "32", "-s", "8", 300], "pendrive no USB 2": ["-F", "32", "-s", "8", 300], "pendrive no USB 1 da AMD": ["-F", "32", "-s", "8", 300]}
+GRAVA = {"FAT12": ["-F", "12", "-s", "4", 4], "FAT16": ["-F", "16", "-s", "4", 64], "FAT32": ["-F", "32", "-s", "1", 80], "do iniciador": None, "pendrive": ["-F", "32", "-s", "8", 300], "pendrive no USB 2": ["-F", "32", "-s", "8", 300], "pendrive no USB 1 da AMD": ["-F", "32", "-s", "8", 300], "pendrive no USB 1 da Intel": ["-F", "32", "-s", "8", 300]}
 MUITOS = 40
 
 
@@ -354,14 +359,14 @@ CASOS = {
     "comandos antigos": ("none", [("sobre", "Nasceu em"), ("eco abc", "  abc"), ("kernel xyz", "pilha ou panico"), ("sair", "desligando")], []),
 }
 # Os mesmos passos, em um computador que so tem USB 2
-for antigo, igual in {"abre pelo pendrive de 2011, sem mais nada": "abre pelo pendrive, sem mais nada", "por e tirar no USB 2": "por e tirar", "por e tirar no USB 1 da AMD": "por e tirar", "por e tirar no AMD de 2009": "por e tirar", "tirar no meio da leitura no USB 1 da AMD": "tirar no meio da leitura", "tirar no meio da leitura no USB 2": "tirar no meio da leitura"}.items():
+for antigo, igual in {"abre pelo pendrive de 2011, sem mais nada": "abre pelo pendrive, sem mais nada", "por e tirar no USB 2": "por e tirar", "por e tirar no USB 1 da AMD": "por e tirar", "por e tirar no USB 1 da Intel": "por e tirar", "por e tirar no computador de 2008": "por e tirar", "tirar no meio da leitura no USB 1 da Intel": "tirar no meio da leitura", "por e tirar no AMD de 2009": "por e tirar", "tirar no meio da leitura no USB 1 da AMD": "tirar no meio da leitura", "tirar no meio da leitura no USB 2": "tirar no meio da leitura"}.items():
     CASOS[antigo] = CASOS[igual]
 for antigo in ("2008", "2011"):
     CASOS[f"computador de {antigo} com pendrive"] = ("std", [(None, "pyxel> "), ("placas", r"USB[^\n]*\[driver do Pyxel: USB 2\](.*\n)*.*no USB: pendrive .*USB 2(.*\n)*  pendrive de 80 MB")] + LER_PENDRIVE + [(TECLADO, r"\n  Oi_7&/\?;\\5Ab\r"), ("prova memoria", "memoria certa|Pyxel parado")], SAIU + ["memoria certa"])
 
 
-for antigo, pen in (("2003", "USB 1"), ("2009", "USB 2")):
-    CASOS[f"computador AMD de {antigo} com pendrive"] = ("std", [(None, "pyxel> "), ("placas", rf"USB[^\n]*\[driver do Pyxel: USB 1\](.*\n)*.*no USB: pendrive .*{pen}(.*\n)*  pendrive de 80 MB")] + LER_PENDRIVE + [(TECLADO, r"\n  Oi_7&/\?;\\5Ab\r"), ("prova memoria", "memoria certa|Pyxel parado")], SAIU + ["memoria certa"])
+for antigo, pen in (("de 1999", "USB 1"), ("AMD de 2003", "USB 1"), ("AMD de 2009", "USB 2")):
+    CASOS[f"computador {antigo} com pendrive"] = ("std", [(None, "pyxel> "), ("placas", rf"USB[^\n]*\[driver do Pyxel: USB 1\](.*\n)*.*no USB: pendrive .*{pen}(.*\n)*  pendrive de 80 MB")] + LER_PENDRIVE + [(TECLADO, r"\n  Oi_7&/\?;\\5Ab\r"), ("prova memoria", "memoria certa|Pyxel parado")], SAIU + ["memoria certa"])
 
 
 # --- leitura da tela: compara cada letra da foto com a fonte ---
@@ -627,7 +632,7 @@ def roda(nome):
                 faz("mkfs.vfat", *tipo[:-1], gravado)
             else:
                 iniciador(t, gravado)
-            extras += ["-drive", f"if=none,id=gravado,format=raw,file={gravado}", "-device"] + ([("usb-ehci" if "USB 2" in nome else "pci-ohci" if "AMD" in nome else "qemu-xhci") + ",id=x", "-device", "usb-storage,bus=x.0,drive=gravado"] if "pendrive" in nome else ["virtio-blk-pci,drive=gravado"])
+            extras += ["-drive", f"if=none,id=gravado,format=raw,file={gravado}", "-device"] + ([("usb-ehci" if "USB 2" in nome else "pci-ohci" if "AMD" in nome else "piix3-usb-uhci" if "Intel" in nome else "qemu-xhci") + ",id=x", "-device", "usb-storage,bus=x.0,drive=gravado"] if "pendrive" in nome else ["virtio-blk-pci,drive=gravado"])
         copiado = f"{t}/copiado.img" if re.search("(Windows|exFAT) em", nome) else None
         if copiado:
             iniciador(t, copiado)

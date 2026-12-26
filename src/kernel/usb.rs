@@ -79,7 +79,6 @@ fn aviso(texto: &str) { super::por_cima(janela::AMARELO, texto); }
 /// O timer bateu
 pub fn tique() {
     controlador::atende();
-    uhci::atende();
     teclado::repete();
 }
 
@@ -87,7 +86,7 @@ pub fn mudou() -> bool { MUDOU.load(Relaxed) }
 
 /// Se ha um driver para esse controlador
 pub fn driver(p: &Placa) -> Option<&'static str> {
-    if p.e_xhci() { Some("USB 3") } else if p.e_usb(ehci::JEITO) { Some("USB 2") } else if p.e_usb(ohci::JEITO) { Some("USB 1") } else if p.e_usb(uhci::JEITO) { Some("USB 1, so teclados e mouses") } else { None }
+    if p.e_xhci() { Some("USB 3") } else if p.e_usb(ehci::JEITO) { Some("USB 2") } else if p.e_usb(ohci::JEITO) || p.e_usb(uhci::JEITO) { Some("USB 1") } else { None }
 }
 
 /// Liga os controladores e o que ja estiver neles
@@ -97,8 +96,6 @@ pub fn instala() {
         crate::diz!("[usb] controlador {:04x}:{:04x} {}", p.marca, p.modelo, if certo { "ligado" } else { "nao respondeu" });
         algum |= certo;
     }
-    // Depois do USB 2, que lhe entrega os aparelhos USB 1
-    uhci::instala();
     if !algum { return; }
     // Tempo de os aparelhos perceberem que ha alguem do outro lado
     controlador::dorme(200);
@@ -168,10 +165,7 @@ fn confere(lugar: Lugar, ligado: bool, trocou: bool) {
     let novo = match chegou(lugar) {
         Some(novo) => novo,
         // O USB 2 passou a porta para o USB 1 ao lado, que vai achar o aparelho. Ou ele saiu.
-        None if lugar.hub == 0 && controlador::ve_porta(lugar.controle, lugar.raiz) & controlador::LIGADO == 0 => {
-            if uhci::ha() { aviso("  [usb: um aparelho USB 1. Neste computador ele so funciona se estiver ligado antes de abrir o Pyxel]"); }
-            return;
-        }
+        None if lugar.hub == 0 && controlador::ve_porta(lugar.controle, lugar.raiz) & controlador::LIGADO == 0 => return,
         None => sem_resposta(lugar),
     };
     aviso(&format!("  [usb: {}]", novo.nome));
@@ -306,11 +300,6 @@ fn conhece(l: &Lugar, vaga: u8, velocidade: u8) -> Result<(Papel, String), Erro>
             Ok((Papel::Hub(portas), com_nome("hub")))
         }
     }
-}
-
-/// As partes de um aparelho que sabem o formato simples: se e um teclado, o numero e o canal de avisos de cada uma
-pub fn entradas_em(tudo: &[u8]) -> Vec<(bool, u8, Canal)> {
-    escolhe_partes(tudo, false).iter().filter(|p| p.simples).map(|p| (matches!(p.tipo, Tipo::Teclado), p.parte, p.canais[0])).collect()
 }
 
 #[derive(Clone, Copy)]

@@ -1,15 +1,15 @@
-// Os controladores USB que cuidam de qualquer aparelho, com os mesmos pedidos para todos: o USB 3 (`xhci`),
-// o USB 2 (`ehci`) e um dos USB 1 (`ohci`). O numero de cada um diz de que tipo ele e: veja `POR_TIPO`.
+// Os controladores USB que cuidam de qualquer aparelho, com os mesmos pedidos para todos: o USB 3 (`xhci`)
+// e os de antes dele (`filas`), que tem os numeros depois de `ANTIGOS`.
 use alloc::vec::Vec;
 
 pub use super::xhci::{dorme, Canal, Erro, Hub, Lugar, GRANDE, LENTA, LIGADO, MUDOU, PEDIDO, RAPIDA, SUPER, TROCOU};
-use super::{ehci, ohci, pci::Placa, usb::Entrada, xhci};
+use super::{filas, pci::Placa, usb::Entrada, xhci};
 
-const POR_TIPO: usize = 1000;
+const ANTIGOS: usize = 1000;
 
 macro_rules! passa {
     ($($nome:ident($($a:ident: $t:ty),*) -> $r:ty;)*) => { $(
-        pub fn $nome(c: usize, $($a: $t),*) -> $r { match c / POR_TIPO { 0 => xhci::$nome(c, $($a),*), 1 => ehci::$nome(c % POR_TIPO, $($a),*), _ => ohci::$nome(c % POR_TIPO, $($a),*) } }
+        pub fn $nome(c: usize, $($a: $t),*) -> $r { if c < ANTIGOS { xhci::$nome(c, $($a),*) } else { filas::$nome(c - ANTIGOS, $($a),*) } }
     )* };
 }
 passa! {
@@ -29,20 +29,17 @@ passa! {
 }
 
 pub fn abre(l: &Lugar, velocidade: u8, tradutor: Option<(u8, u8)>) -> Result<u8, Erro> {
-    let dele = Lugar { controle: l.controle % POR_TIPO, ..*l };
-    match l.controle / POR_TIPO { 0 => xhci::abre(&dele, velocidade, tradutor), 1 => ehci::abre(&dele, velocidade, tradutor), _ => ohci::abre(&dele, velocidade, tradutor) }
+    if l.controle < ANTIGOS { xhci::abre(l, velocidade, tradutor) } else { filas::abre(&Lugar { controle: l.controle - ANTIGOS, ..*l }, velocidade, tradutor) }
 }
 
 pub fn atende() {
     xhci::atende();
-    ehci::atende();
-    ohci::atende();
+    filas::atende();
 }
 
-// O USB 2 vem antes do USB 1, porque lhe entrega os aparelhos dele
-pub fn instala() -> Vec<(Placa, bool)> { [xhci::instala(), ehci::instala(), ohci::instala()].concat() }
+pub fn instala() -> Vec<(Placa, bool)> { [xhci::instala(), filas::instala()].concat() }
 
 /// Quantas portas tem cada controlador que ainda responde
 pub fn portas() -> Vec<(usize, u8)> {
-    [xhci::portas(), ehci::portas(), ohci::portas()].into_iter().enumerate().flat_map(|(t, todas)| todas.into_iter().map(move |(c, p)| (c + t * POR_TIPO, p))).collect()
+    xhci::portas().into_iter().chain(filas::portas().into_iter().map(|(c, p)| (c + ANTIGOS, p))).collect()
 }
