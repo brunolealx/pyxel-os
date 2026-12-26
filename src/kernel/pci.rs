@@ -88,6 +88,10 @@ impl Placa {
             _ => "",
         }
     }
+    /// Controlador USB 3, o tipo que `xhci` sabe usar
+    pub fn e_xhci(&self) -> bool { self.e_usb(0x30) }
+
+    pub fn e_usb(&self, jeito: u8) -> bool { (self.classe, self.tipo, self.jeito()) == (0x0C, 3, jeito) }
 
     pub fn nome(&self) -> &'static str {
         match (self.classe, self.tipo) {
@@ -100,7 +104,7 @@ impl Placa {
             (4, _) => "som",
             (6, 0) => "processador",
             (6, _) => "ponte",
-            (0x0C, 3) => "USB",
+            (0x0C, 3) => if self.e_xhci() || self.e_usb(super::uhci::JEITO) { "USB" } else { "USB antigo, que ainda nao sei usar" },
             _ => "outra",
         }
     }

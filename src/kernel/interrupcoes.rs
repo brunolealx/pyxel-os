@@ -1,5 +1,5 @@
-// Interrupcoes dos aparelhos, pelo PIC 8259: timer, teclado e serial.
-// O que chega do teclado e da serial cai na mesma fila de letras.
+// Interrupcoes dos aparelhos, pelo PIC 8259: timer, teclado e serial. O USB vai de carona no timer.
+// O que chega dos teclados e da serial cai na mesma fila de letras.
 use core::arch::asm;
 use core::arch::x86_64::_rdtsc;
 use core::sync::atomic::{AtomicU64, AtomicU8, AtomicUsize, Ordering::{Acquire, Relaxed, Release}};
@@ -51,7 +51,7 @@ unsafe fn mede_ciclos() {
     manda(0x61, antes);
 }
 
-// Quem poe e sempre uma interrupcao, e elas nao se interrompem; quem tira e o kernel
+// Quem poe e uma interrupcao, ou o kernel com elas desligadas; quem tira e o kernel
 const FILA_TAM: usize = 256;
 static FILA: [AtomicU8; FILA_TAM] = [const { AtomicU8::new(0) }; FILA_TAM];
 static POSTAS: AtomicUsize = AtomicUsize::new(0);
@@ -121,7 +121,7 @@ pub fn trata(vetor: u64) {
         }
     }
     match irq {
-        TIMER => { TIQUES.fetch_add(1, Relaxed); tarefas::tique(); usb::tique(); }
+        TIMER => { TIQUES.fetch_add(1, Relaxed); usb::tique(); tarefas::tique(); }
         TECLADO => if let Some(l) = teclado::le() { poe(l); },
         SERIAL => while let Some(l) = serial::le() { poe(l); },
         _ => {}
@@ -135,8 +135,20 @@ pub fn agora() -> u64 { (unsafe { _rdtsc() } - INICIO.load(Relaxed)) / CICLOS_PO
 
 pub fn batendo() -> bool { TIQUES.load(Relaxed) != 0 }
 
+/// Faz algo sem que nenhuma interrupcao aconteca no meio
+pub fn sem_interrupcoes<R>(f: impl FnOnce() -> R) -> R {
+    let marcas: u64;
+    unsafe { asm!("pushfq", "pop {}", "cli", out(reg) marcas); }
+    let r = f();
+    if marcas & 1 << 9 != 0 { unsafe { asm!("sti", options(nomem, nostack)); } }
+    r
+}
+
 /// Dorme, e deixa os programas rodarem enquanto isso
-pub fn espera(ms: u64) { tarefas::cede(Espera::Ate(agora().saturating_add(ms))); }
+pub fn espera(ms: u64) {
+    if tarefas::no_terminal() { usb::cuida(); }
+    tarefas::cede(Espera::Ate(agora().saturating_add(ms)));
+}
 
 pub fn tem_letra() -> bool { TIRADAS.load(Relaxed) != POSTAS.load(Acquire) }
 
@@ -156,6 +168,7 @@ pub fn letra_em(ms: u64) -> Option<u8> {
 /// Dorme ate chegar uma letra, do teclado ou da serial. So o terminal chama.
 pub fn letra() -> u8 {
     loop {
+        usb::cuida();
         if let Some(l) = tira() { return l; }
         tarefas::cede(Espera::Letra);
     }

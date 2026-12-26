@@ -11,7 +11,9 @@ Sistema operacional do Bruno, feito do zero em Rust (no_std, direto na UEFI).
 - v1.9 - o kernel roda programas, isolados dele: `programas` e `rodar`
 - v1.10 - vários programas ao mesmo tempo: `rodar X &`, `abertos`, `frente` e `parar`
 - v1.11 - abre em menos da metade do tempo, com disco virtio (precisa do `Pyxel.exe` novo)
-- v1.12 - terminal que entende português e inglês, hardware antigo (rede, discos, CD, USB) e drivers de Linux, Windows e Mac reconhecidos
+- v1.12 - USB: teclado, pendrive e hubs, que podem entrar e sair com o Pyxel ligado
+- v1.13 - sem o planeta no fundo
+- v1.14 - terminal que entende português e inglês, mais hardware, novo e antigo (rede, discos, CD, USB 1), e drivers de Linux, Windows e Mac reconhecidos
 
 Nasceu em 25/12/2026. Arquitetura: interface, serviços, kernel e drivers em Rust; Assembly só no baixo nível.
 
@@ -21,9 +23,10 @@ O kernel próprio fica em `src/kernel/` e é 100% Rust: nada de C, nem bibliotec
 
 - Em uma máquina virtual (QEMU, VirtualBox, VMware), ele assume sozinho quando sabe usar a tela e a placa de rede. Em um computador de verdade o Pyxel fica na UEFI, e o comando `kernel` passa para ele. Para ficar na UEFI na máquina virtual, segure `u` na abertura.
 - Aparelhos que ele conhece:
-  - teclado PS/2, e USB ligado direto no computador (xHCI e UHCI; ainda não por um hub, e ainda não o mouse)
+  - teclados PS/2 e USB; ainda não o mouse
+  - USB pelo controlador xHCI (USB 3), com pendrives e hubs, que podem entrar e sair com o Pyxel ligado. Nos computadores de antes de 2010 (UHCI), só teclados que já estavam ligados na abertura, direto no computador.
   - rede virtio, Intel PRO/1000, Realtek 8139, NE2000 e AMD PCnet; ainda não o Wi-Fi
-  - discos virtio, SATA (AHCI), NVMe e IDE, e leitores de CD, com FAT12, FAT16, FAT32 e ISO 9660. Só para leitura: nenhum driver tem ordem de escrever. NTFS, ext4, APFS e outros ele só reconhece pelo nome.
+  - discos virtio, SATA (AHCI), NVMe e IDE, pendrives e leitores de CD, com FAT12, FAT16, FAT32 e ISO 9660. Só para leitura: nenhum driver tem ordem de escrever. NTFS, ext4, APFS e outros ele só reconhece pelo nome.
 - Reconhece drivers de outros sistemas postos na pasta `drivers` do disco: `.ko` do Linux, `.sys` e `.inf` do Windows, `.kext` do Mac. O comando `drivers` diz de quem é, que placas atende e se alguma está neste computador. Ele não roda esses drivers: cada um só funciona dentro do kernel para o qual foi feito.
 - Roda até 15 programas ao mesmo tempo, dos que vêm com o sistema ou da pasta `programas` do disco. Um programa só mexe na própria memória: se errar, só ele para. Como fazer um está em [`programas/`](programas/).
 
@@ -41,7 +44,10 @@ Escreva o que você quer, em português ou inglês. `help` mostra tudo, e `help 
 - Toda lista tem números: digite `2` para abrir o segundo item.
 - Frases simples valem: `quero abrir o programa ola`.
 - Errou uma letra? Ele deixa a frase certa pronta, e Enter confirma.
+- `open pendrive` abre o pendrive; o segundo é `pendrive2`. `disks` mostra todos os discos.
 - Tab completa, as setas repetem e corrigem, e Page Up mostra o que já passou.
+
+### Compilar e testar
 
 Para compilar: `cargo build --release --target x86_64-unknown-uefi`. `python3 testes/kernel.py` testa tudo no QEMU, com uma ponte de mentira no lugar do Claude.
 

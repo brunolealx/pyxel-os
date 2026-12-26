@@ -3,6 +3,8 @@
 use alloc::{boxed::Box, string::String, vec, vec::Vec};
 use core::ptr::addr_of_mut;
 
+use super::pendrive::{self, Pendrive};
+
 mod cd;
 mod ide;
 mod iso;
@@ -10,7 +12,7 @@ mod nvme;
 mod sata;
 mod virtio;
 
-const SETOR: usize = 512;
+pub const SETOR: usize = 512;
 
 /// O que todo driver de disco sabe fazer
 trait Leitor {
@@ -21,14 +23,31 @@ trait Leitor {
 }
 
 static mut DISCOS: Option<Vec<Box<dyn Leitor>>> = None;
+pub const PENDRIVE: &str = "pendrive";
+static mut FIXOS: usize = 0;
 
 // Procura os discos uma vez so. Apenas o terminal chega aqui.
 fn todos() -> &'static mut Vec<Box<dyn Leitor>> {
     unsafe { &mut *addr_of_mut!(DISCOS) }.get_or_insert_with(|| {
         let mut v = Vec::new();
         for acha in [virtio::acha, nvme::acha, sata::acha, ide::acha] { acha(&mut v); }
+        unsafe { FIXOS = v.len(); }
         v
     })
+}
+
+impl Leitor for Pendrive {
+    fn tipo(&self) -> &'static str { PENDRIVE }
+    fn setores(&self) -> u64 { self.setores }
+    fn le(&mut self, setor: u64, para: &mut [u8]) -> Option<()> { Pendrive::le(self, setor, para) }
+}
+
+/// Todos os discos de agora: os pendrives entram e saem
+fn discos() -> impl Iterator<Item = Disco> {
+    let v = todos();
+    v.truncate(unsafe { FIXOS });
+    v.extend(pendrive::todos().map(|p| Box::new(p) as Box<dyn Leitor>));
+    (0..v.len()).map(Disco)
 }
 
 /// Se ha um driver para esse tipo de placa
@@ -254,7 +273,7 @@ fn estranho(d: &Disco, inicio: u64) -> Option<&'static str> {
 pub struct Mostra { pub tipo: &'static str, pub mb: u64, pub partes: Vec<(Option<usize>, &'static str)> }
 pub fn mostra() -> Vec<Mostra> {
     let mut n = 0;
-    (0..todos().len()).map(Disco).map(|d| Mostra {
+    discos().map(|d| Mostra {
         tipo: todos()[d.0].tipo(),
         mb: d.setores() >> 11,
         partes: particoes(&d).into_iter().filter_map(|p| match Volume::abre(d, p) {
@@ -264,17 +283,30 @@ pub fn mostra() -> Vec<Mostra> {
     }).collect()
 }
 
-fn volumes() -> impl Iterator<Item = Volume> {
-    (0..todos().len()).map(Disco).flat_map(|d| particoes(&d).into_iter().filter_map(move |p| Volume::abre(d, p)))
+fn volumes(discos: impl Iterator<Item = Disco>) -> impl Iterator<Item = Volume> {
+    discos.flat_map(|d| particoes(&d).into_iter().filter_map(move |p| Volume::abre(d, p)))
+}
+
+// `pendrive/pasta`, ou `pendrive2/pasta` para o segundo: qual deles, e o resto do caminho
+fn so_do_pendrive(caminho: &str) -> Option<(usize, &str)> {
+    let caminho = caminho.trim_start_matches(['/', '\\']);
+    let (nome, resto) = caminho.split_once(['/', '\\']).unwrap_or((caminho, ""));
+    if !nome.get(..PENDRIVE.len())?.eq_ignore_ascii_case(PENDRIVE) { return None; }
+    let qual = match &nome[PENDRIVE.len()..] { "" => 1, n => n.parse().ok().filter(|&n| n > 0)? };
+    Some((qual - 1, resto))
 }
 
 // Procura em todas as particoes; vale a primeira que tiver o caminho. `2:pasta` procura so na segunda.
 fn procura(caminho: &str) -> Option<(Volume, Arquivo)> {
+    if let Some((qual, resto)) = so_do_pendrive(caminho) {
+        let d = discos().filter(|d| todos()[d.0].tipo() == PENDRIVE).nth(qual)?;
+        return volumes(core::iter::once(d)).find_map(|v| { let a = v.acha(resto)?; Some((v, a)) });
+    }
     let (so, caminho) = match caminho.trim_start_matches('/').split_once(':') {
         Some((n, resto)) => (Some(n.parse::<usize>().ok()?.checked_sub(1)?), resto),
         None => (None, caminho),
     };
-    volumes().enumerate().filter(|(i, _)| so.is_none_or(|n| n == *i)).find_map(|(_, v)| { let a = v.acha(caminho)?; Some((v, a)) })
+    volumes(discos()).enumerate().filter(|(i, _)| so.is_none_or(|n| n == *i)).find_map(|(_, v)| { let a = v.acha(caminho)?; Some((v, a)) })
 }
 
 /// O arquivo ou a pasta, com o nome do jeito que esta no disco

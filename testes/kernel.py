@@ -42,9 +42,40 @@ ANTIGOS = [("discos", r"Disco CD (IDE|SATA)(.*\n)*.*  CD\r"), ("discos", r"Disco
 # Placas de rede diferentes da comum, pelo nome do caso
 PLACAS = {"sem placa conhecida": "tulip", "Intel de 2008": "e1000e", "Intel": "e1000", "Realtek": "rtl8139", "NE2000": "ne2k_pci", "AMD": "pcnet"}
 
+class Monitor(str):
+    """Um passo que e uma ordem para o QEMU, como ligar e desligar um aparelho."""
+
+
+XHCI = ["-device", "qemu-xhci,id=x"]
+PENDRIVE = ["-drive", "if=none,id=pen,format=raw,readonly=on,file={t}/pendrive.img"]
+NO_USB = ["-device", "usb-storage,bus=x.0,drive=pen,id=p"]
+TECLADO_USB = ["-device", "usb-kbd,bus=x.0,id=k"]
+SEM_PS2 = ["-machine", "pc,i8042=off"]
+LER_PENDRIVE = [("arquivos pendrive", r"pasta  programas\r+\n(.*\n)*.* \d+  Um livro comprido.txt"), ("mostra pendrive/curto.txt", r"\nso isto\r"),
+                ("mostra pendrive/um livro comprido.txt", r"linha 2999 do livro\r\nfim do livr\?\r"), ("rodar pendrive/programas/testa codigo7", "codigo 7"), ("arquivos pendrive2", "Nao achei essa pasta")]
+LENTO = ["-drive", "if=none,id=pen,format=raw,readonly=on,file={t}/pendrive.img,throttling.bps-read=20000"]
+TROCAS = 24
+TIRA_E_POE = [p for n in range(2, TROCAS + 1) for p in [(Monitor("device_del p"), r"\[usb: saiu pendrive"), (Monitor(f"device_add usb-storage,bus=x.0,drive=pen{n},id=p"), r"\[usb: pendrive"),
+                                                       ("mostra pendrive/curto.txt", r"\nso isto\r")]]
 # Os controladores USB, novos e antigos. O ultimo divide as portas entre um rapido e um antigo.
-USB = {"novo": ["qemu-xhci,id=usb", "usb-kbd,bus=usb.0"], "da NEC": ["nec-usb-xhci,id=usb", "usb-kbd,bus=usb.0,usb_version=1"], "de 1996": ["piix3-usb-uhci,id=usb", "usb-kbd,bus=usb.0"],
-       "de 2008": ["ich9-usb-ehci1,id=usb,multifunction=on,addr=0x9.0x7", "ich9-usb-uhci1,masterbus=usb.0,firstport=0,multifunction=on,addr=0x9.0x0", "usb-kbd,bus=usb.0,usb_version=1"]}
+CONTROLADORES = {"novo": ["qemu-xhci,id=x", "usb-kbd,bus=x.0"], "da NEC": ["nec-usb-xhci,id=x", "usb-kbd,bus=x.0,usb_version=1"], "de 1996": ["piix3-usb-uhci,id=x", "usb-kbd,bus=x.0"],
+                 "de 2008": ["ich9-usb-ehci1,id=x,multifunction=on,addr=0x9.0x7", "ich9-usb-uhci1,masterbus=x.0,firstport=0,multifunction=on,addr=0x9.0x0", "usb-kbd,bus=x.0,usb_version=1"]}
+# Os aparelhos a mais de cada caso
+APARELHOS = {
+    **{f"teclado USB {k}": SEM_PS2 + [a for d in v for a in ("-device", d)] for k, v in CONTROLADORES.items()},
+    "teclado USB": SEM_PS2 + XHCI + TECLADO_USB,
+    "teclado USB com tela": SEM_PS2 + XHCI + TECLADO_USB,
+    "teclado USB para um programa": SEM_PS2 + XHCI + TECLADO_USB,
+    "pendrive": XHCI + PENDRIVE + NO_USB,
+    "pendrive no USB 2": ["-device", "nec-usb-xhci,id=x,p3=0"] + PENDRIVE + NO_USB,
+    "abre pelo pendrive, sem mais nada": SEM_PS2 + XHCI + TECLADO_USB + ["-device", "usb-storage,bus=x.0,drive=boot,bootindex=0"],
+    "atras de hubs": SEM_PS2 + XHCI + ["-device", "usb-hub,bus=x.0,port=1,id=h1", "-device", "usb-hub,bus=x.0,port=1.3,id=h2", "-device", "usb-kbd,bus=x.0,port=1.3.2,id=k"] + PENDRIVE + ["-device", "usb-storage,bus=x.0,port=1.1,drive=pen,id=p"],
+    "por e tirar": SEM_PS2 + XHCI,
+    "tirar no meio da leitura": XHCI + LENTO + NO_USB + TECLADO_USB,
+    "por e tirar com um programa na frente": SEM_PS2 + XHCI,
+    "dois controladores e aparelhos estranhos": XHCI + ["-device", "nec-usb-xhci,id=y", "-device", "usb-ehci", "-device", "usb-tablet,bus=x.0", "-device", "usb-kbd,bus=y.0"] + PENDRIVE
+        + ["-device", "usb-bot,bus=y.0,id=b", "-device", "scsi-cd,bus=b.0,lun=0", "-device", "scsi-hd,bus=b.0,lun=1,drive=pen"],
+}
 
 # nome: (video, [(comando ou lista de teclas, resposta[, (minimo, maximo) de segundos])], tudo que precisa aparecer)
 CASOS = {
@@ -84,7 +115,25 @@ CASOS = {
     "CD e particao antiga em IDE": ("none", [("kernel", "pyxel> ")] + ANTIGOS, SAIU),
     "CD e particao antiga em SATA": ("none", [("kernel", "pyxel> ")] + ANTIGOS, SAIU),
     **{f"teclado USB {k}": ("std", [(None, "pyxel> "), (TECLADO, r"\n  Oi_7&/\?;\\5Ab\r"), (["e", "c", "o", "spc", "a", "c", "left", "b", "end", "d", "ret"], r"\n  abcd\r"), (["up", "ret"], r"\n  abcd\r"),
-                               ("start conta 90", r"\n  1\r"), (["ctrl-c"], r"conta parado"), ("SEGURA", r"x{8}")], SAIU + [r"\[usb\] um teclado"]) for k in USB},
+                               ("start conta 90", r"\n  1\r"), (["ctrl-c"], r"conta parado"), ("SEGURA", r"x{8}")], SAIU + [r"\[usb: teclado"]) for k in CONTROLADORES},
+    "teclado USB": ("none", [("kernel", "pyxel> "), (TECLADO, r"\n  Oi_7&/\?;\\5Ab\r")], SAIU + [r"controlador 1b36:000d ligado", r"\[usb: teclado"]),
+    "teclado USB com tela": ("std", [(None, "pyxel> "), (TECLADO, r"\n  Oi_7&/\?;\\5Ab\r"), (Monitor("sendkey x 1500"), "x{20,60}$"), (["ret"], "Nao conheco")], SAIU),
+    "teclado USB para um programa": ("none", [("kernel", "pyxel> "), ("rodar testa laco", "rodando"), (["ctrl-c"], r"testa parado\]"), ("rodar adivinha", "numero> "), (["ctrl-z"], "foi para tras"), ("eco fim", r"\n  fim")], SAIU),
+    "pendrive": ("std", [(None, "pyxel> "), ("placas", r"no USB: pendrive QEMU USB HARDDRIVE \(USB 3.*\n(.*\n)*  pendrive de 80 MB")] + LER_PENDRIVE + [("arquivos", "pasta  EFI")], SAIU),
+    "pendrive no USB 2": ("none", [("kernel", "pyxel> "), ("placas", r"no USB: pendrive .*USB 2.*\n(.*\n)*  pendrive de 80 MB")] + LER_PENDRIVE, SAIU),
+    "abre pelo pendrive, sem mais nada": ("std", [(None, "pyxel> "), ("arquivos", "pasta  EFI"), (TECLADO, r"\n  Oi_7&/\?;\\5Ab\r"), ("mostra curto.txt", r"\nso isto\r"), ("rodar testa codigo7", "codigo 7")], SAIU),
+    "atras de hubs": ("none", [("kernel", "pyxel> "), ("placas", r"no USB: hub.*\n(.*\n)*.*no USB: hub")] + LER_PENDRIVE + [(TECLADO, r"\n  Oi_7&/\?;\\5Ab\r"), (Monitor("device_del h2"), r"saiu hub"), (Monitor("device_del h1"), r"saiu hub"),
+                      ("placas", r"virtio|rede"), ("arquivos pendrive", "Nao achei essa pasta")], SAIU),
+    "por e tirar": ("std", [(None, "pyxel> "), (["a"], ""), (Monitor("device_add usb-kbd,bus=x.0,id=k"), r"\[usb: teclado"), (["e", "c", "o", "spc", "d"], "eco d"),
+                            (Monitor("device_add usb-storage,bus=x.0,drive=pen1,id=p"), r"\[usb: pendrive"), (["e", "ret"], r"\n  de\r"),
+                            # A primeira leitura separa memoria que fica com o kernel; dali em diante, nada pode sumir
+                            ("mostra pendrive/curto.txt", r"\nso isto\r"), ("memoria", r"\d+ MB livres")] + TIRA_E_POE + [("memoria", r"\d+ MB livres"),
+                            (Monitor("device_del k"), "saiu teclado"), ("prova memoria", "memoria certa|Pyxel parado"), ("eco fim", r"\n  fim")], SAIU + ["memoria certa"]),
+    "tirar no meio da leitura": ("none", [("kernel", "pyxel> "), ("mostra pendrive/um livro comprido.txt", ""), (Monitor("info status"), ""), (Monitor("device_del p"), "Nao (achei|consegui)"), ("eco fim", r"\n  fim"),
+                                 (["a", "ret"], "Nao conheco"), ("arquivos pendrive", "Nao achei essa pasta")], SAIU + ["saiu pendrive"]),
+    "por e tirar com um programa na frente": ("none", [("kernel", "pyxel> "), ("rodar testa laco", "rodando"), (Monitor("device_add usb-kbd,bus=x.0,id=k"), r"\[usb: teclado"), (["ctrl-c"], r"testa parado\]"),
+                                              ("eco fim", r"\n  fim")], SAIU),
+    "dois controladores e aparelhos estranhos": ("none", [("kernel", "pyxel> "), ("placas", r"USB antigo(.*\n)*.*ainda nao sei usar, (.*\n)*  pendrive de 80 MB")] + LER_PENDRIVE + [(TECLADO, r"\n  Oi_7&/\?;\\5Ab\r")], SAIU),
     "terminal simples": ("std", [(None, "pyxel> "),
         ("open programas", r"testa\r(.*\n)*pyxel /programas> "), ("1", "nao e um programa|Diga|tudo|Uso|pyxel /programas> "), ("back", r"pasta  programas(.*\n)*pyxel> "), ("back", "Voce ja esta no comeco"),
         ('start "ola" Fulano', "Ola, Fulano!"), ("START ola", "Ola, Bruno!"), ("quero abrir o programa ola", "Ola, Bruno!"), ("ola", "Ola, Bruno!"), ("por favor mostra o arquivo curto.txt", "so isto"),
@@ -325,6 +374,7 @@ def drivers_falsos(pasta):
 
 
 DESLIGA = {"reiniciar", "desligar"}
+COM_ARQUIVOS = ("arquivos", "pendrive", "hubs", "tirar", "controladores")
 
 
 def roda(nome):
@@ -336,7 +386,8 @@ def roda(nome):
         boot.mkdir(parents=True)
         shutil.copy(EFI, boot / "BOOTX64.EFI")
         faltou = []
-        if "programa" in nome or "terminal" in nome:
+        aparelhos = APARELHOS.get(nome, [])
+        if "programa" in nome or "terminal" in nome or aparelhos:
             pasta = Path(t, "disco/programas")
             pasta.mkdir()
             shutil.copy(TESTA, pasta / "testa")
@@ -348,7 +399,7 @@ def roda(nome):
                 for _ in range(4):
                     ruim[sorte.randrange(16, min(0x400, len(ruim)))] = sorte.choice([0, 1, 0x7F, 0x80, 0xFF, sorte.randrange(256)])
                 (pasta / f"lixo{n}").write_bytes(ruim)
-        if "arquivos" in nome:
+        if any(p in nome for p in COM_ARQUIVOS):
             Path(t, "disco/Um livro comprido.txt").write_text(LIVRO, "latin-1")
             Path(t, "disco/curto.txt").write_text("so isto\n")
         if "drivers" in nome:
@@ -372,14 +423,21 @@ def roda(nome):
                         ruim[sorte.randrange(a, b)] = sorte.choice([0, 1, 0x7F, 0x80, 0xFF, sorte.randrange(256)])
                 Path(t, f"ruim{n}.img").write_bytes(ruim)
                 extras += ["-drive", f"if=none,id=ruim{n},format=raw,file={t}/ruim{n}.img", "-device", f"virtio-blk-pci,drive=ruim{n}"]
-        if "USB" in nome:
-            extras = [a for d in USB[nome.split("USB ")[1]] for a in ("-device", d)]
         # Como o disco principal esta ligado
         tipo = "virtio" if "antiga" in nome else next((k for k in ("IDE", "SATA", "NVMe") if k in nome), "virtio")
         ligado = {"IDE": ["ide-hd,drive=disco"], "SATA": ["ich9-ahci,id=sata", "-device", "ide-hd,bus=sata.0,drive=disco"], "NVMe": ["nvme,serial=1,drive=disco"], "virtio": ["virtio-blk-pci,drive=disco"]}[tipo]
         if nome == "claude" or "rede em" in nome:
             ponte(boot, faltou)
         disco = disco_gpt(f"{t}/disco", f"{t}/disco.img") if "GPT" in nome else f"format=raw,file=fat:rw:{t}/disco"
+        if aparelhos:
+            pendrive = disco_gpt(f"{t}/disco", f"{t}/pendrive.img")
+            extras += [a.replace("{t}", t) for a in aparelhos]
+        if "sem mais nada" in nome:
+            disco, ligado = pendrive, []
+            extras += ["-drive", f"if=none,id=boot,{pendrive}"]
+        # O QEMU esquece um disco quando o aparelho dele sai: um para cada vez
+        if nome == "por e tirar":
+            extras += [a for n in range(TROCAS + 1) for a in ("-drive", f"if=none,id=pen{n},readonly=on,{pendrive}")]
         shutil.copy(OVMF / "OVMF_VARS_4M.fd", f"{t}/vars.fd")
         ligou, abriu = time.monotonic(), 0
         q = subprocess.Popen(
@@ -387,7 +445,7 @@ def roda(nome):
              "-serial", "stdio", "-monitor", f"unix:{t}/monitor,server,nowait", "-no-reboot",
              "-drive", f"if=pflash,format=raw,readonly=on,file={OVMF}/OVMF_CODE_4M.fd",
              "-drive", f"if=pflash,format=raw,file={t}/vars.fd",
-             "-drive", "if=none,id=disco," + disco, "-device", *ligado, *extras, *([] if tipo == "IDE" else ["-cpu", "max"]),
+             *(["-drive", "if=none,id=disco," + disco, "-device", *ligado] if ligado else []), *extras, *([] if tipo == "IDE" else ["-cpu", "max"]),
              "-netdev", "user,id=rede", "-device", next((v for k, v in PLACAS.items() if k in nome), "virtio-net-pci") + ",netdev=rede"],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         saida = b""
@@ -426,7 +484,12 @@ def roda(nome):
                             time.sleep(0.03)
                 for comando, resposta, *prazo in passos:
                     desde = len(texto())
-                    if isinstance(comando, list):
+                    if isinstance(comando, Monitor):
+                        with socket.socket(socket.AF_UNIX) as m:
+                            m.connect(f"{t}/monitor")
+                            m.sendall(f"{comando}\n".encode())
+                            time.sleep(0.2)
+                    elif isinstance(comando, list):
                         with socket.socket(socket.AF_UNIX) as m:
                             m.connect(f"{t}/monitor")
                             for tecla in comando:
@@ -469,6 +532,9 @@ def roda(nome):
                         q.wait(3)
                     except subprocess.TimeoutExpired:
                         pass
+                livres = [int(n) for n in re.findall(r"\n  (\d+) MB livres", texto())]
+                if nome == "por e tirar" and max(livres, default=0) - min(livres, default=9) > 0:
+                    faltou.append(f"memoria perdida: {livres} MB livres")
                 parada = "Pyxel parado" in texto()
                 if video != "none" and precisa and q.poll() is None:
                     with socket.socket(socket.AF_UNIX) as m:

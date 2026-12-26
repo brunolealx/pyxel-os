@@ -6,7 +6,7 @@ use super::formatos::{self, Driver, Tipo};
 use super::memoria::{self, Mapa};
 use super::provas::{self, Prova};
 use super::tarefas::{self, Fim};
-use super::{disco, energia, interrupcoes, janela, mb, pci, programa, rede, relogio};
+use super::{disco, energia, interrupcoes, janela, mb, pci, programa, rede, relogio, usb};
 use crate::claude::Conversa;
 use crate::{diz, Sistema};
 
@@ -417,7 +417,7 @@ impl Terminal {
         if discos.is_empty() { diz!("  Nenhum disco que eu saiba usar."); }
         for d in discos {
             if d.mb == 0 && d.partes.is_empty() { diz!("  Leitor de {}, sem disco dentro", d.tipo); continue; }
-            diz!("  Disco {} de {} MB", d.tipo, d.mb);
+            diz!("  {} de {} MB", if d.tipo == disco::PENDRIVE { String::from("Pendrive") } else { format!("Disco {}", d.tipo) }, d.mb);
             if d.partes.is_empty() { diz!("         vazio, ou em um formato que nao conheco"); }
             for (n, nome) in d.partes {
                 match n {
@@ -525,7 +525,7 @@ fn mapa() -> &'static Mapa { unsafe { &*MAPA } }
 
 fn termina_kext(c: &str) -> bool { c.to_ascii_lowercase().ends_with(".kext") }
 
-fn driver_do_pyxel(p: &pci::Placa) -> Option<&'static str> { rede::driver(p).or_else(|| disco::driver(p)) }
+fn driver_do_pyxel(p: &pci::Placa) -> Option<&'static str> { rede::driver(p).or_else(|| disco::driver(p)).or_else(|| usb::driver(p)) }
 
 fn placas() {
     for p in pci::placas() {
@@ -533,7 +533,8 @@ fn placas() {
         let driver = driver_do_pyxel(&p).map_or(String::new(), |d| format!("  [driver do Pyxel: {d}]"));
         diz!("  {:04x}:{:04x}  {}{quem}{driver}", p.marca, p.modelo, p.nome());
     }
-    for d in disco::mostra().iter().filter(|d| d.mb != 0) { diz!("  disco {} de {} MB", d.tipo, d.mb); }
+    for (nome, velocidade) in usb::ligados() { diz!("  no USB: {nome} ({velocidade})"); }
+    for d in disco::mostra().iter().filter(|d| d.mb != 0) { diz!("  {}{} de {} MB", if d.tipo == disco::PENDRIVE { "" } else { "disco " }, d.tipo, d.mb); }
 }
 
 fn mostra_texto(b: &[u8], tam: usize) {
