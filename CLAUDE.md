@@ -31,6 +31,7 @@ Ligar o computador direto no Pyxel e usar o Claude Code ali dentro, em cima de u
 
     cargo build --release --target x86_64-unknown-uefi
     python3 testes/kernel.py            # tudo, no QEMU; palavras escolhem os casos, -v mostra tudo
+    python3 testes/cripto.py            # criptografia e TLS, contra o OpenSSL
     base64 -w 76 target/x86_64-unknown-uefi/release/meu-so.efi > BOOTX64.EFI.b64
 
 - O `rust-toolchain.toml` baixa os alvos que faltarem. Os pacotes que o teste pede estão no começo do `testes/kernel.py`. `FOTOS=pasta` guarda fotos das telas.
@@ -43,7 +44,7 @@ Ligar o computador direto no Pyxel e usar o Claude Code ali dentro, em cima de u
 
 - 100% Rust, sem C e sem bibliotecas de fora. O Assembly inevitável fica dentro do Rust. O teste confere.
 - A troca de tarefa só acontece em `tarefas::cede` e no que a chama (`interrupcoes::espera` e `ate`, `tarefas::letra`, `xhci::dorme`). Não chame no meio de uma mudança, nem com algo do heap vivo do lado de um programa: ele pode ser parado ali.
-- Só a tarefa do terminal chama `usb::cuida` e mexe na lista do USB. A interrupção do timer só recolhe respostas e não usa o heap.
+- Só a tarefa do terminal chama `usb::cuida` e mexe na lista do USB. Os programas pedem arquivos, e o terminal atende (`guardados::atende`), só na pasta `dados/NOME` de cada um. A interrupção do timer só recolhe respostas e não usa o heap.
 - Os drivers de SATA, NVMe e IDE não têm ordem de escrever, e devem continuar assim. O kernel grava só em pendrive e disco virtio, em FAT, e nunca na pasta `EFI`.
 - Em computador de verdade o Pyxel fica na UEFI, e o comando `kernel` passa para o kernel próprio. Só em máquina virtual ele assume sozinho.
 - Passar no QEMU não prova que funciona em um computador de verdade. Diga isso ao entregar.

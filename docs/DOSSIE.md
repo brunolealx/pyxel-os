@@ -2,7 +2,7 @@
 
 A história, o estado e o rumo do projeto, para o Bruno e para qualquer Claude que comece sem ter visto as conversas. As regras de trabalho estão no [`CLAUDE.md`](../CLAUDE.md), e o que cada comando faz, no [`README.md`](../README.md).
 
-Retrato de 26/12/2026, com o Pyxel OS na v1.28 e o Pyxel Linux na 0.1.8. Se o `git log` mostrar versões mais novas, ele vale mais que este texto.
+Retrato de 26/12/2026, com o Pyxel OS na v1.29 e o Pyxel Linux na 0.1.8. Se o `git log` mostrar versões mais novas, ele vale mais que este texto.
 
 ## Em resumo
 
@@ -29,7 +29,7 @@ Tudo começou em 25/12/2026. As horas são as de Brasília.
 | 26/12, 0h a 1h35 | Vários programas ao mesmo tempo, USB, SSD NVMe e a primeira revisão geral (v1.10 a v1.15) |
 | 26/12, 2h a 9h | Terminal em português e inglês, gravação de arquivos, NTFS e exFAT, mouse, todos os tipos de USB, e rede com cabo das placas comuns (v1.16 a v1.28) |
 | 26/12, 9h | O Bruno abre a v1.28 pelo `Pyxel.exe`: o kernel assume sozinho e `placas` funciona, no QEMU |
-| 26/12, 9h06 | Começa a v1.29: internet segura (HTTPS) e arquivos para os programas |
+| 26/12, 9h06 a 9h50 | v1.29: internet segura (HTTPS), o comando `baixar` e arquivos para os programas |
 
 A lista de versões está no `README.md`, e o que cada uma mudou e testou, nos [PRs](https://github.com/brunolealx/pyxel-os/pulls?q=is%3Apr+is%3Amerged).
 
@@ -37,14 +37,17 @@ A lista de versões está no `README.md`, e o que cada uma mudou e testou, nos [
 
 ### Kernel próprio (`src/kernel/`)
 
-**Estado:** funciona no QEMU. Na v1.28, os 145 testes passaram.
+**Estado:** funciona no QEMU. Na v1.29, os 159 casos do `testes/kernel.py` e as 8.059 conferências do `testes/cripto.py` passaram.
 
-**Já faz:** memória, timer, teclado, mouse, janela, até 15 programas isolados, quatro tipos de USB, rede com cabo, leitura dos discos mais comuns, e gravação em pendrive e disco virtio com FAT. A lista completa está no `README.md`.
+**Já faz:** memória, timer, teclado, mouse, janela, até 15 programas isolados, quatro tipos de USB, rede com cabo, download por HTTPS, leitura dos discos mais comuns, gravação em pendrive e disco virtio com FAT, e arquivos para os programas. A lista completa está no `README.md`.
 
 **Limites conhecidos:**
 
 - Usa um núcleo só do processador, e um programa não abre outro.
 - Não tem Wi-Fi.
+- O HTTPS é só TLS 1.3, sem AES-256 e sem conteúdo comprimido, com até 128 MB por arquivo. Não verifica se um certificado foi cancelado, e a validade tem 14 horas de folga, porque o relógio pode estar em qualquer fuso.
+- A criptografia foi escrita aqui e ninguém de fora a revisou. Pense nisso antes de passar um login por ela.
+- Falta uma conexão direta com um site só com as autoridades embutidas. No ambiente de testes, um intermediário troca os certificados. As correntes reais da Amazon e do Let's Encrypt foram conferidas fora da rede.
 - Não abre partições ext4 ou APFS, nem BitLocker. Não lê SATA com setor de 4096 bytes, nem SSD atrás de Intel RST/VMD.
 - O QEMU não imita as Realtek de 1 Gb/s, as Intel de dentro dos computadores, hubs USB 2 e 3, nem controladores xHCI com contextos de 64 bytes. Essas partes seguem só a especificação.
 - Falta testar o x2APIC.
@@ -121,9 +124,9 @@ Existe um rascunho não testado, para abrir esse pendrive no QEMU do Windows, no
 
 O caminho até o Claude Code rodar no kernel próprio:
 
-1. **Rede:** feita no QEMU, com DHCP e TCP. DNS vem na v1.29.
-2. **Internet segura e arquivos dos programas:** em andamento, é a v1.29, no branch `claude/project-thread-d4d1kv`. Traz TLS 1.3, o comando `baixar`, e programas que guardam arquivos.
-3. **Imitar o Linux:** o kernel aceitar programas feitos para Linux, até rodar o Claude Code. É a parte maior e não começou. Antes dela, convém usar mais de um núcleo e deixar um programa abrir outro.
+1. **Rede:** feita no QEMU, com DHCP, DNS e TCP.
+2. **Internet segura e arquivos dos programas:** feitos na v1.29 e testados no QEMU, com TLS 1.3, o comando `baixar`, e programas que guardam arquivos em `dados/NOME`.
+3. **Imitar o Linux:** o kernel aceitar programas feitos para Linux, até rodar o Claude Code. É a parte maior e não começou. Vai precisar de um formato de disco com permissões e links, que o FAT não tem. Antes dela, convém usar mais de um núcleo e deixar um programa abrir outro.
 4. **Pôr o kernel próprio no menu do pendrive**, ao lado do Pyxel Linux, quando o passo 3 funcionar.
 
 Em qualquer ordem:
