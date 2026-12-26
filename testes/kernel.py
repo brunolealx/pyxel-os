@@ -107,11 +107,15 @@ def gravar(p):
             (f"write {p}notas.txt", r"\n  \| $"), ("ligar para a Ana", r"Ana\r\n  \| $"), ("\r", "Guardado em"), (f"open {p}notas.txt", r"\ncomprar pao\r\nligar para a Ana\r\n"),
             (f"copy um livro comprido.txt to {p}fotos", "Copiado para: .*/fotos/Um livro comprido.txt"), (f"open {p}fotos/um livro comprido.txt", r"linha 2999 do livro\r"),
             (f'rename {p}notas.txt to "{p}minhas ideias da semana.txt"', "Agora esta em"), (f"open {p}notas.txt", "Nao achei"), (f'copy "{p}minhas ideias da semana.txt" to {p}copia.txt', "Copiado"),
-            (f"delete {p}fotos", "Escreva sim"), ("sim", "nao esta vazia"), (f"move {p}copia.txt to {p}fotos", "Agora esta em"), (f"delete {p}fotos/um livro comprido.txt", "Escreva sim"), ("nao", "Nao apaguei"),
+            (f"delete {p}fotos", "com 1 coisa dentro.*Escreva sim"), ("nao", "Nao apaguei"), (f"move {p}copia.txt to {p}fotos", "Agora esta em"), (f"delete {p}fotos/um livro comprido.txt", "Escreva sim"), ("nao", "Nao apaguei"),
             (f"delete {p}fotos/um livro comprido.txt", "Escreva sim"), ("sim", r"Apagado\."), (f"create folder {p}vazia", "criada"), (f"apagar a pasta {p}vazia", "Escreva sim"), ("sim", r"Apagado\."),
             (f"create {p}copia.txt", "Arquivo criado"), (f"create {p}copia.txt", "Ja existe"), (f"create {p}a:b?.txt", "Nao|nao"), (f"create {p}con.txt", "O Windows nao abre"), (f"create {p}nada/x.txt", "Nao achei a pasta"),
             (f"create folder {p}cheia", "criada")] + [(f"write {p}cheia/arquivo de numero {n}.txt texto {n}", "Guardado em") for n in range(MUITOS)] + [
-            (f"list {p}cheia", rf"\n +{MUITOS} .*arquivo de numero"), (f"rename {p}cheia to {p}muitos", "Agora esta em"), (f"open {p}muitos/arquivo de numero 7.txt", r"\ntexto 7\r")]
+            (f"list {p}cheia", rf"\n +{MUITOS} .*arquivo de numero"), (f"rename {p}cheia to {p}muitos", "Agora esta em"), (f"open {p}muitos/arquivo de numero 7.txt", r"\ntexto 7\r"),
+            # Pastas inteiras: copiar, por uma dentro da outra, mudar de lugar e apagar
+            (f"create folder {p}a", "criada"), (f"create folder {p}a/b", "criada"), (f"copy {p}muitos to {p}a/b", "Copiado para: .*/a/b/muitos"), (f"write {p}a/solto.txt oi", "Guardado"), (f"copy {p}a to {p}guardado", "Copiado"),
+            (f"move {p}a/b to {p}a/b", "dentro dela mesma"), (f"copy {p}a to {p}a/b/a2", "dentro dela mesma"), (f"move {p}a/b to {p}fotos", "Agora esta em: .*/fotos/b"), (f"open {p}fotos/b/muitos/arquivo de numero 9.txt", r"\ntexto 9\r"),
+            (f"list {p}a", r"\n +1 +4  solto.txt\r\n  Para"), (f"delete {p}a", "com 1 coisa dentro"), ("sim", r"Apagado\."), (f"delete {p}fotos/b/muitos", f"com {MUITOS} coisas dentro"), ("sim", r"Apagado\."), (f"open {p}a", "Nao achei")]
 
 
 def confere_gravado(imagem):
@@ -120,11 +124,11 @@ def confere_gravado(imagem):
     # O kernel esquece a contagem de blocos livres, e isso o fsck so refaz
     erros = [] if r.returncode == 0 and "differ" not in r.stdout and "eclaim" not in r.stdout else [f"fsck: {r.stdout}"]
     le = lambda nome: subprocess.run(["mtype", "-i", imagem, f"::/{nome}"], capture_output=True).stdout.replace(b"\r", b"").decode("latin-1")
-    for nome, texto in [("minhas ideias da semana.txt", "comprar pao\nligar para a Ana\n"), ("fotos/copia.txt", "comprar pao\nligar para a Ana\n"), ("copia.txt", "")] + [(f"muitos/arquivo de numero {n}.txt", f"texto {n}\n") for n in range(MUITOS)]:
+    for nome, texto in [("minhas ideias da semana.txt", "comprar pao\nligar para a Ana\n"), ("fotos/copia.txt", "comprar pao\nligar para a Ana\n"), ("copia.txt", "")] + [(f"muitos/arquivo de numero {n}.txt", f"texto {n}\n") for n in range(MUITOS)] + [("guardado/solto.txt", "oi\n")] + [(f"guardado/b/muitos/arquivo de numero {n}.txt", f"texto {n}\n") for n in range(MUITOS)]:
         if le(nome) != texto:
             erros.append(f"{nome}: {le(nome)!r}")
     tudo = subprocess.run(["mdir", "-/", "-b", "-i", imagem, "::"], capture_output=True, text=True).stdout.split("\n")
-    if len([a for a in tudo if a]) != MUITOS + 5:
+    if len([a for a in tudo if a]) != 2 * MUITOS + 10:
         erros.append(f"sobrou ou faltou: {tudo}")
     return erros
 
@@ -153,6 +157,7 @@ def disco_exfat(t):
 def enche(pasta):
     (pasta / "Users/Bruno").mkdir(parents=True)
     (pasta / "Users/Bruno/Um Documento Comprido.txt").write_text(LIVRO, "latin-1")
+    (pasta / "Users/Bruno/Lição de São João.txt").write_text("com acentos no nome\n")
     (pasta / "pequeno.txt").write_text("cabe no registro\n")
     (pasta / "muitos").mkdir()
     for n in range(400):
@@ -262,15 +267,15 @@ CASOS = {
                           + [("mostra curto.txt", r"\nso isto\r"), ("prova memoria", "memoria certa|Pyxel parado")], SAIU + ["memoria certa"]),
     # Quatro vezes, porque a memoria do arquivo tem que voltar
     "programa enorme": ("none", [("kernel", "pyxel> "), ("memoria", r"\d+ MB livres")] + [("rodar enorme codigo7", "codigo 7")] * 4 + [("memoria", r"\d+ MB livres"), ("prova memoria", "memoria certa|Pyxel parado")], SAIU + ["memoria certa"]),
-    **{f"gravar em {k}": ("none", [("kernel", "pyxel> ")] + gravar("pendrive/" if k == "pendrive" else "") + [("create EFI/x.txt", "Nela eu nao mexo"), ("delete curto.txt", "Escreva sim"), ("sim", "so leio|protegido"), ("prova memoria", "memoria certa|Pyxel parado")], SAIU + ["memoria certa"]) for k in GRAVA},
-    "gravar sem lugar": ("none", [("kernel", "pyxel> "), ("create nada.txt", "Nao ha onde gravar"), ("create folder nada", "Nao ha onde gravar"), ("delete EFI", "Escreva sim"), ("sim", "Nela eu nao mexo"), ("write curto.txt mais", "so leio|emprestada")], SAIU),
+    **{f"gravar em {k}": ("none", [("kernel", "pyxel> ")] + gravar("pendrive/" if k == "pendrive" else "") + [("create EFI/x.txt", "Nela eu nao mexo"), ("delete curto.txt", "so leio|protegido"), ("prova memoria", "memoria certa|Pyxel parado")], SAIU + ["memoria certa"]) for k in GRAVA},
+    "gravar sem lugar": ("none", [("kernel", "pyxel> "), ("create nada.txt", "Nao ha onde gravar"), ("create folder nada", "Nao ha onde gravar"), ("delete EFI", "Nela eu nao mexo"), ("write curto.txt mais", "so leio|emprestada")], SAIU),
     **{f"exFAT em {k}": ("none", [("kernel", "pyxel> "), ("disks", r"\d  exFAT"), ("open pequeno.txt", r"\ncabe no registro\r"), ("open Users/Bruno/um documento comprido.txt", r"linha 2999 do livro\r\nfim do livr\?\r"),
-        ("list muitos", r"\n +266 .*arquivo numero"), ("open muitos/arquivo numero 398.txt", r"\nsou o 398\r"), ("open muitos/arquivo numero 399.txt", "Nao achei"), ("info partido.txt", r"2457600 bytes(.*\n)*.*com 600 linhas"), ("info buracos.txt", "3145749 bytes"), ("disks", r"\n +(\d)  FAT16"), ("copy partido.txt to @:partido.txt", "Copiado"), ("copy buracos.txt to @:buracos.txt", "Copiado"), ("delete pequeno.txt", "Escreva sim"), ("sim", "so leio"), ("prova memoria", "memoria certa|Pyxel parado")], SAIU + ["memoria certa"]) for k in ("pendrive", "NVMe")},
+        ("list muitos", r"\n +266 .*arquivo numero"), ("open muitos/arquivo numero 398.txt", r"\nsou o 398\r"), ("open muitos/arquivo numero 399.txt", "Nao achei"), ("info partido.txt", r"2457600 bytes(.*\n)*.*com 600 linhas"), ("info buracos.txt", "3145749 bytes"), ("disks", r"\n +(\d)  FAT16"), ("copy partido.txt to @:partido.txt", "Copiado"), ("copy buracos.txt to @:buracos.txt", "Copiado"), ("copy Users to @:Users", "Copiado"), ("move muitos to @:mudou", "so leio"), ("copy muitos to @:muitos", "Copiado"), ("delete pequeno.txt", "so leio"), ("prova memoria", "memoria certa|Pyxel parado")], SAIU + ["memoria certa"]) for k in ("pendrive", "NVMe")},
     "discos exFAT estragados": ("none", [("kernel", "pyxel> "), ("disks", r"(.*\n)*pyxel> $")] + [(c.format(n), r"\n(.*\n)*pyxel> $") for n in range(2, ESTRAGADOS + 2) for c in ("list {}:", "list {}:/muitos", "info {}:/partido.txt", "info {}:/Users/Bruno/um documento comprido.txt")]
         + [("list 1:", "pasta  EFI"), ("prova memoria", "memoria certa|Pyxel parado")], SAIU + ["memoria certa"]),
     **{f"disco do Windows em {k}": ("none", [("kernel", "pyxel> "), ("disks", r"NTFS, do Windows"), ("open pequeno.txt", r"\ncabe no registro\r"), ("open Users/Bruno/um documento comprido.txt", r"linha 2999 do livro\r\nfim do livr\?\r"),
-        ("list muitos", r"\n +266 .*arquivo numero"), ("open muitos/arquivo numero 398.txt", r"\nsou o 398\r"), ("open muitos/arquivo numero 399.txt", "Nao achei"), ("info partido.txt", r"2457600 bytes(.*\n)*.*com 600 linhas"), ("info buracos.txt", "3145749 bytes"), ("disks", r"\n +(\d)  FAT16"), ("copy partido.txt to @:partido.txt", "Copiado"), ("copy buracos.txt to @:buracos.txt", "Copiado"),
-        ("open apertada/comprimido.txt", "Nao consegui"), ("delete pequeno.txt", "Escreva sim"), ("sim", "so leio"), ("find documento", "Um Documento"), ("prova memoria", "memoria certa|Pyxel parado")], SAIU + ["memoria certa"]) for k in ("NVMe", "SATA")},
+        ("list muitos", r"\n +266 .*arquivo numero"), ("open muitos/arquivo numero 398.txt", r"\nsou o 398\r"), ("open muitos/arquivo numero 399.txt", "Nao achei"), ("info partido.txt", r"2457600 bytes(.*\n)*.*com 600 linhas"), ("info buracos.txt", "3145749 bytes"), ("disks", r"\n +(\d)  FAT16"), ("copy partido.txt to @:partido.txt", "Copiado"), ("copy buracos.txt to @:buracos.txt", "Copiado"), ("copy Users to @:Users", "Copiado"), ("move muitos to @:mudou", "so leio"), ("copy muitos to @:muitos", "Copiado"),
+        ("open apertada/comprimido.txt", "Nao consegui"), ("delete pequeno.txt", "so leio"), ("find documento", "Um Documento"), ("prova memoria", "memoria certa|Pyxel parado")], SAIU + ["memoria certa"]) for k in ("NVMe", "SATA")},
     "discos do Windows estragados": ("none", [("kernel", "pyxel> "), ("disks", r"(.*\n)*pyxel> $")] + [(c.format(n), r"\n(.*\n)*pyxel> $") for n in range(2, ESTRAGADOS + 2) for c in ("list {}:", "list {}:/muitos", "info {}:/partido.txt", "info {}:/Users/Bruno/um documento comprido.txt")]
         + [("list 1:", "pasta  EFI"), ("prova memoria", "memoria certa|Pyxel parado")], SAIU + ["memoria certa"]),
     "terminal simples": ("std", [(None, "pyxel> "),
@@ -834,7 +839,8 @@ def roda(nome):
             q.wait()
         if copiado and not faltou:
             faz("fsck.vfat", "-n", copiado)
-            certo = {"partido.txt": b"".join(f"pedaco {n} ".encode().ljust(4095, b".") + b"\n" for n in range(600)), "buracos.txt": b"comeco\n".ljust(3 << 20, b"\0") + b"fim depois do buraco\n"}
+            certo = {"partido.txt": b"".join(f"pedaco {n} ".encode().ljust(4095, b".") + b"\n" for n in range(600)), "buracos.txt": b"comeco\n".ljust(3 << 20, b"\0") + b"fim depois do buraco\n",
+                     "Users/Bruno/Um Documento Comprido.txt": LIVRO.encode("latin-1"), "Users/Bruno/Lição de São João.txt": b"com acentos no nome\n", **{f"muitos/arquivo numero {n}.txt": f"sou o {n}\n".encode() for n in range(400) if n % 3}}
             faltou += [f"{n} copiado com erro" for n, c in certo.items() if subprocess.run(["mtype", "-i", copiado, f"::/{n}"], capture_output=True).stdout != c]
         if gravado and not faltou:
             faltou += confere_gravado(gravado)

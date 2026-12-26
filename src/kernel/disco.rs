@@ -425,6 +425,7 @@ fn para_mexer(caminho: &str) -> Feito<(Fat, Arquivo, Arquivo)> {
     let (v, a) = volumes.into_iter().find_map(|v| { let a = v.acha(resto)?; Some((v, a)) }).ok_or("Nao achei esse arquivo.")?;
     let p = v.acha(separa(resto).0).ok_or("Nao achei essa pasta.")?;
     let Volume::Fat(f) = v else { return Err("Nesse disco eu so leio.") };
+    f.aceita()?;
     if a.lugar == (0, 0) { return Err("Isso e um disco inteiro."); }
     if a.protegido { return Err("Esse arquivo esta protegido contra mudancas."); }
     Ok((f, p, a))
@@ -440,7 +441,7 @@ pub fn cria(caminho: &str, dados: &[u8]) -> Feito {
 pub fn cria_pasta(caminho: &str) -> Feito {
     let (f, p, nome) = para_gravar(caminho)?;
     nao_repete(&f, &p, &nome, None)?;
-    f.cria_pasta(p.inicio, &nome)
+    f.cria_pasta(p.inicio, &nome).map(|_| ())
 }
 
 fn nao_repete(f: &Fat, p: &Arquivo, nome: &str, menos: Option<&Arquivo>) -> Feito {
@@ -456,9 +457,46 @@ pub fn troca(caminho: &str, dados: &[u8]) -> Feito {
     f.grava_arquivo(p.inicio, "", Some(&a), dados)
 }
 
+const NIVEIS_MAX: usize = 32;
+const COISAS_MAX: usize = 20_000;
+
+/// Quantas coisas ha dentro de uma pasta, em todos os niveis. `serve` pode recusar qualquer uma, antes de se mexer em algo.
+fn conta(v: &Volume, a: &Arquivo, nivel: usize, n: &mut usize, serve: &dyn Fn(&Arquivo) -> Feito) -> Feito {
+    if nivel > NIVEIS_MAX { return Err("Ha pastas demais, uma dentro da outra."); }
+    for f in v.pasta(a).ok_or("Nao consegui ler essa pasta.")? {
+        serve(&f)?;
+        *n += 1;
+        if *n > COISAS_MAX { return Err("Ha coisas demais nessa pasta."); }
+        if f.pasta { conta(v, &f, nivel + 1, n, serve)?; }
+    }
+    Ok(())
+}
+
+/// Se da para apagar, e quantas coisas vao junto
+pub fn quantas_dentro(caminho: &str) -> Feito<usize> {
+    let (f, _, a) = para_mexer(caminho)?;
+    let mut n = 0;
+    if a.pasta { conta(&Volume::Fat(f), &a, 0, &mut n, &|a| if a.protegido { Err("Ha um arquivo protegido nessa pasta.") } else { Ok(()) })?; }
+    Ok(n)
+}
+
+/// Apaga, com tudo que houver dentro. Quem chama ja perguntou a pessoa.
 pub fn apaga(caminho: &str) -> Feito {
+    quantas_dentro(caminho)?;
     let (f, p, a) = para_mexer(caminho)?;
-    f.apaga(p.inicio, &a)
+    fn tudo(f: &Fat, pasta: u32, a: &Arquivo, nivel: usize) -> Feito {
+        if nivel > NIVEIS_MAX { return Err("Ha pastas demais, uma dentro da outra."); }
+        if a.pasta { for d in f.pasta(a.inicio).ok_or("Nao consegui ler essa pasta.")? { tudo(f, a.inicio, &d, nivel + 1)?; } }
+        f.apaga(pasta, a)
+    }
+    tudo(&f, p.inicio, &a, 0)
+}
+
+/// Se a pasta `a`, de `f`, esta no caminho `resto`: por uma pasta dentro dela mesma nunca acabaria
+fn dentro_dela(f: &Volume, a: &Arquivo, resto: &str) -> Feito {
+    let (pasta, _) = separa(resto);
+    let fins = pasta.match_indices(['/', '\\']).map(|m| m.0).chain([pasta.len()]);
+    if a.pasta && fins.into_iter().any(|i| f.acha(&pasta[..i]).is_some_and(|p| p.inicio == a.inicio)) { Err("Uma pasta nao pode ir para dentro dela mesma.") } else { Ok(()) }
 }
 
 /// Muda o nome ou a pasta. Entre discos diferentes, copia e depois apaga.
@@ -471,18 +509,40 @@ pub fn muda(de: &str, para: &str) -> Feito {
     let destino = Volume::Fat(f);
     let aqui = !comeca_no_disco(para) || para.split('/').next() == de.split('/').next();
     if let (true, Some(q), Volume::Fat(f)) = (aqui, destino.acha(pasta).filter(|q| q.pasta), &destino) {
+        dentro_dela(&destino, &a, resto)?;
         nao_repete(f, &q, nome, Some(&a).filter(|_| q.inicio == p.inicio))?;
         return f.muda(p.inicio, &a, q.inicio, nome);
     }
-    if a.pasta { return Err("Ainda nao sei mudar uma pasta de disco."); }
+    // Se algo nao puder ser apagado, melhor saber antes de copiar
+    quantas_dentro(de)?;
     copia(de, para)?;
     apaga(de)
 }
 
 const COPIA_MAX: usize = 128 << 20;
 
+fn cabe(a: &Arquivo) -> Feito { if !a.pasta && a.tam > COPIA_MAX { Err("Ha um arquivo de mais de 128 MB, e tao grandes eu ainda nao copio.") } else { Ok(()) } }
+
+/// Copia um arquivo, ou uma pasta com tudo que houver dentro
 pub fn copia(de: &str, para: &str) -> Feito {
-    let (b, tam) = le(de, COPIA_MAX).ok_or("Nao consegui ler esse arquivo.")?;
-    if tam != b.len() { return Err("Esse arquivo e grande demais para copiar, ou esta incompleto no disco."); }
-    cria(para, &b)
+    let (v, a) = procura(de).ok_or("Nao achei esse arquivo.")?;
+    let (f, p, nome) = para_gravar(para)?;
+    nao_repete(&f, &p, &nome, None)?;
+    cabe(&a)?;
+    if a.pasta { conta(&v, &a, 0, &mut 0, &cabe)?; }
+    let mesmo = matches!(&v, Volume::Fat(o) if o.d.0 == f.d.0 && o.inicio == f.inicio);
+    if mesmo { dentro_dela(&v, &a, onde(para).ok_or("Nao achei esse disco.")?.1)?; }
+    fn tudo(v: &Volume, a: &Arquivo, f: &Fat, pasta: u32, nome: &str, nivel: usize) -> Feito {
+        if nivel > NIVEIS_MAX { return Err("Ha pastas demais, uma dentro da outra."); }
+        if !a.pasta {
+            // O tamanho que a pasta do NTFS guarda pode ser antigo
+            let tam = match v { Volume::Ntfs(n) => n.tamanho(a.inicio), _ => Some(a.tam) };
+            let b = v.conteudo(a, COPIA_MAX).filter(|b| Some(b.len()) == tam).ok_or("Nao consegui ler um arquivo inteiro.")?;
+            return f.grava_arquivo(pasta, nome, None, &b);
+        }
+        let nova = f.cria_pasta(pasta, nome)?;
+        for d in v.pasta(a).ok_or("Nao consegui ler uma pasta.")? { tudo(v, &d, f, nova, &d.nome, nivel + 1)?; }
+        Ok(())
+    }
+    tudo(&v, &a, &f, p.inicio, &nome, 0)
 }
