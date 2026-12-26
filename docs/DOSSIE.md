@@ -54,7 +54,7 @@ A lista de versões está no `README.md`, e o que cada uma mudou e testou, nos [
 - Não abre partições ext4 ou APFS, nem BitLocker. Não lê SSD atrás de Intel RST/VMD. SATA com setor de 4096 bytes foi escrito na v1.30 sem teste, porque o QEMU não imita.
 - O QEMU não imita as Realtek de 1 Gb/s, as Intel de dentro dos computadores, hubs USB 2 e 3, nem controladores xHCI com contextos de 64 bytes. Essas partes seguem só a especificação.
 - Falta testar o x2APIC.
-- Na NE2000, com a rede cheia de propósito, o relógio da tela já atrasou 3 segundos em uma de três rodadas.
+- Na NE2000, com a rede cheia de propósito, às vezes a conversa com a ponte não abre ("Nao achei a ponte") ou o relógio da tela atrasa 3 segundos. Na bateria da v1.31 no GitHub, esse caso e o `computador de 2011 com pendrive` (relógio 3,2 s atrasado) falharam uma vez e passaram duas vezes sozinhos.
 
 **Testes no GitHub (`testar-kernel`):** usam KVM, e mostram defeitos que o QEMU sem ele esconde. No KVM, as escritas nos registradores da Intel 82540 ficam paradas até alguém ler algo da placa. Um caso que falha roda de novo sozinho e precisa passar duas vezes seguidas. O sistema testado fica guardado como `sistema`: use esse arquivo para o `BOOTX64.EFI.b64`.
 
