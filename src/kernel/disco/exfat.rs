@@ -87,7 +87,7 @@ impl Exfat {
             if letras == 0 || nome.len() != letras { continue; }
             let nome: String = char::decode_utf16(nome).map(|c| c.unwrap_or('?')).collect();
             let grande = |i: usize| n32(l, i) as usize | (n32(l, i + 4) as usize) << 32;
-            lista.push(Arquivo { curto: nome.clone(), nome, pasta: n16(e, 4) & 0x10 != 0, tam: grande(24), inicio: n32(l, 20), lugar: (if l[1] & 2 != 0 { EM_FILA } else { 0 }, grande(8)), protegido: true });
+            lista.push(Arquivo { curto: nome.clone(), nome, pasta: n16(e, 4) & 0x10 != 0, tam: grande(24), data: 0, inicio: n32(l, 20), lugar: (if l[1] & 2 != 0 { EM_FILA } else { 0 }, grande(8)), protegido: true });
             for _ in 0..depois { itens.next(); }
         }
         Some(lista)

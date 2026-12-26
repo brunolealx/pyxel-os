@@ -431,6 +431,9 @@ fn arch_prctl(ordem: u64, v: u64) -> Resultado {
     }
 }
 
+/// Que horas sao, em ms desde 1970, para as datas dos arquivos
+pub fn data_de_agora() -> u64 { relogio_ms(0).unwrap_or(0) }
+
 fn relogio_ms(id: u64) -> Resultado {
     use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
     use super::certificado::minutos;

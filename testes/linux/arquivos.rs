@@ -3,6 +3,7 @@ use std::env;
 use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
 use std::os::fd::AsRawFd;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use std::os::unix::fs::{FileExt, OpenOptionsExt};
 
 fn chama(n: u64, a: u64, b: u64, c: u64, d: u64, e: u64, f: u64) -> i64 {
@@ -16,6 +17,63 @@ fn chama(n: u64, a: u64, b: u64, c: u64, d: u64, e: u64, f: u64) -> i64 {
 
 fn faz(n: u64, a: u64, b: u64, c: u64) -> i64 { chama(n, a, b, c, 0, 0, 0) }
 fn ptr(b: &[u8]) -> u64 { b.as_ptr() as u64 }
+
+// Quem limpa o que e velho olha as datas: se elas mentem, ele apaga o que esta em uso
+fn datas() {
+    let de = |c: &str| fs::metadata(c).unwrap().modified().unwrap();
+    let espera = || std::thread::sleep(Duration::from_millis(30));
+    let comeco = SystemTime::now();
+    let agora = |t: SystemTime| assert!(t >= comeco && t <= SystemTime::now(), "{t:?}, e comecou em {comeco:?}");
+    fs::create_dir("/datas").unwrap();
+    fs::write("/datas/a", b"um").unwrap();
+    let a = de("/datas/a");
+    agora(a);
+    agora(de("/datas"));
+    espera();
+    // Ler e mudar de nome nao mudam a data; escrever muda, e a pasta sabe do que entra e do que sai
+    assert_eq!(fs::read("/datas/a").unwrap(), b"um");
+    let pasta = de("/datas");
+    fs::rename("/datas/a", "/datas/b").unwrap();
+    assert_eq!(de("/datas/b"), a);
+    assert!(de("/datas") > pasta);
+    let mut f = OpenOptions::new().append(true).open("/datas/b").unwrap();
+    f.write_all(b" dois").unwrap();
+    let b = f.metadata().unwrap().modified().unwrap();
+    assert!(b > a);
+    assert_eq!(de("/datas/b"), b);
+    // Escolhida pelo programa, com o arquivo aberto e fechado, e em uma pasta
+    let certa = UNIX_EPOCH + Duration::from_millis(1_000_000_001_234);
+    f.set_modified(certa).unwrap();
+    assert_eq!(f.metadata().unwrap().modified().unwrap(), certa);
+    drop(f);
+    assert_eq!(de("/datas/b"), certa);
+    let p = File::open("/datas").unwrap();
+    p.set_modified(certa).unwrap();
+    assert_eq!((de("/datas"), p.metadata().unwrap().modified().unwrap()), (certa, certa));
+    drop(p);
+    fs::remove_file("/datas/b").unwrap();
+    agora(de("/datas"));
+    fs::remove_dir("/datas").unwrap();
+    // O que nao tem data e de quando o computador ligou, e nao de 1970
+    let hoje = |t: SystemTime| assert!(comeco.duration_since(t).unwrap() < Duration::from_secs(3 * 3600));
+    hoje(de("/tmp")); hoje(de("/dev/null")); hoje(de("/proc/self/exe"));
+}
+
+// O disco lembra a data depois que o programa acaba
+fn data_no_disco(guarda: bool) {
+    let certa = UNIX_EPOCH + Duration::from_secs(951_782_398); // 28/2/2000 23:59:58
+    if guarda {
+        let f = File::create("/velho").unwrap();
+        f.set_modified(certa).unwrap();
+        println!("data guardada");
+    } else {
+        assert_eq!(fs::metadata("/velho").unwrap().modified().unwrap(), certa);
+        fs::write("/velho", b"novo").unwrap();
+        assert!(fs::metadata("/velho").unwrap().modified().unwrap() > certa);
+        fs::remove_file("/velho").unwrap();
+        println!("data lembrada");
+    }
+}
 
 fn ponteiros() {
     let f = File::create("teste").unwrap();
@@ -251,6 +309,8 @@ fn main() {
             unreachable!()
         }
         Some("le") => { print!("{}", fs::read_to_string("recado.txt").unwrap()); return; }
+        Some("data") => { data_no_disco(true); return; }
+        Some("lembra") => { data_no_disco(false); return; }
         Some("vazio") => {
             assert!(fs::read_dir("/").unwrap().next().is_none());
             assert_eq!(File::create("recado.txt").unwrap_err().raw_os_error(), Some(30));
@@ -294,6 +354,7 @@ fn main() {
     assert!(fs::metadata("/tmp").unwrap().is_dir());
     env::set_current_dir("..").unwrap();
     fs::remove_dir(".config").unwrap();
+    datas();
     ponteiros();
     descritores();
     pasta();

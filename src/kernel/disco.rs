@@ -150,7 +150,7 @@ fn n16(b: &[u8], i: usize) -> u32 { u16::from_le_bytes([b[i], b[i + 1]]) as u32 
 fn n32(b: &[u8], i: usize) -> u32 { n16(b, i) | n16(b, i + 2) << 16 }
 
 #[derive(Clone, PartialEq)]
-pub struct Arquivo { pub nome: String, curto: String, pub pasta: bool, pub tam: usize, inicio: u32, /** No FAT, os itens dele na pasta, do primeiro ao depois do ultimo. No exFAT, se os blocos estao em fila, e quanto foi escrito. */ lugar: (usize, usize), protegido: bool }
+pub struct Arquivo { pub nome: String, curto: String, pub pasta: bool, pub tam: usize, /** Quando mudou, em ms desde 1970, ou zero. So no FAT. */ pub data: u64, inicio: u32, /** No FAT, os itens dele na pasta, do primeiro ao depois do ultimo. No exFAT, se os blocos estao em fila, e quanto foi escrito. */ lugar: (usize, usize), protegido: bool }
 
 /// Uma particao FAT: a dos disquetes (12), dos discos antigos (16) e dos pendrives (32)
 #[derive(Clone, Copy, PartialEq)]
@@ -260,7 +260,7 @@ impl Fat {
                     };
                     longo.clear();
                     let inicio = n16(e, 26) | if self.bits == 32 { n16(e, 20) << 16 } else { 0 };
-                    if curto != "." && curto != ".." { lista.try_reserve(1).ok()?; lista.push(Arquivo { nome, curto, pasta: e[11] & 0x10 != 0, tam: n32(e, 28) as usize, inicio, lugar: (comeco, i + 1), protegido: e[11] & 5 != 0 }); }
+                    if curto != "." && curto != ".." { lista.try_reserve(1).ok()?; lista.push(Arquivo { nome, curto, pasta: e[11] & 0x10 != 0, tam: n32(e, 28) as usize, data: super::relogio::do_fat(n16(e, 24), n16(e, 22)), inicio, lugar: (comeco, i + 1), protegido: e[11] & 5 != 0 }); }
                 }
             }
         }
@@ -281,7 +281,7 @@ impl Volume {
 
     fn raiz(&self) -> Arquivo {
         let (inicio, tam) = match self { Volume::Fat(_) => (0, 0), Volume::Iso(i) => i.raiz, Volume::Ntfs(n) => (n.raiz(), 0), Volume::Exfat(e) => (e.raiz(), 0) };
-        Arquivo { nome: String::new(), curto: String::new(), pasta: true, tam, inicio, lugar: (0, 0), protegido: true }
+        Arquivo { nome: String::new(), curto: String::new(), pasta: true, tam, data: 0, inicio, lugar: (0, 0), protegido: true }
     }
 
     fn pasta(&self, a: &Arquivo) -> Option<Vec<Arquivo>> { match self { Volume::Fat(f) => f.pasta(a.inicio), Volume::Iso(i) => i.pasta(a.inicio, a.tam), Volume::Ntfs(n) => n.pasta(a.inicio), Volume::Exfat(e) => e.pasta(a) } }
