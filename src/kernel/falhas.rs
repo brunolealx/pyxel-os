@@ -44,10 +44,10 @@ struct Ponteiro { limite: u16, base: u64 }
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct Quadro {
-    r15: u64, r14: u64, r13: u64, r12: u64, r11: u64, pub r10: u64, pub r9: u64, pub r8: u64,
-    rbp: u64, pub rdi: u64, pub rsi: u64, pub rdx: u64, pub rcx: u64, rbx: u64, pub rax: u64,
+    pub r15: u64, pub r14: u64, pub r13: u64, pub r12: u64, pub r11: u64, pub r10: u64, pub r9: u64, pub r8: u64,
+    pub rbp: u64, pub rdi: u64, pub rsi: u64, pub rdx: u64, pub rcx: u64, pub rbx: u64, pub rax: u64,
     pub vetor: u64, erro: u64,
-    pub rip: u64, cs: u64, rflags: u64, pub rsp: u64, ss: u64,
+    pub rip: u64, cs: u64, pub rflags: u64, pub rsp: u64, ss: u64,
 }
 
 // Uma entrada por vetor, de 16 bytes. Onde o processador nao empilha um codigo de erro, vai um zero.
@@ -124,7 +124,10 @@ extern "sysv64" fn trata(q: &mut Quadro) {
     }
     if q.vetor >= interrupcoes::VETOR {
         interrupcoes::trata(q.vetor);
-        if do_programa { tarefas::confere_vez(); }
+        if do_programa {
+            tarefas::confere_vez();
+            if tarefas::programa().linux.is_some() { linux::sinais::entrega(q, None); }
+        }
         return;
     }
     let endereco = || {
@@ -135,6 +138,7 @@ extern "sysv64" fn trata(q: &mut Quadro) {
     // Estes tres sao do proprio computador, mesmo que cheguem durante um programa
     if do_programa && !matches!(q.vetor, 2 | 8 | 18) {
         let onde = (q.vetor == 14).then(endereco);
+        if linux::sinais::erro(q, onde) { return; }
         programa::errou(q, nome(q.vetor), onde);
     }
     if q.vetor == 3 {

@@ -370,8 +370,8 @@ def confere_linux(nome, texto):
         for numero in ("9999", "257 openat"):
             if texto.count(f"[Linux] chamada {numero} ") != 1:
                 erros.append(f"aviso da chamada {numero}")
-    # O dos fios sai com um codigo de proposito
-    if "terminou com o codigo" in texto and "fios" not in nome or "Pyxel parado" in texto:
+    # Estes saem com um codigo de proposito
+    if "terminou com o codigo" in texto and not re.search("fios|sinais", nome) or "Pyxel parado" in texto:
         erros.append("erro ao executar o programa")
     return erros
 
@@ -475,7 +475,7 @@ CASOS = {
         ("4", r"Para onde(.*\n)*.*numero> $"), ("1", r"Ja existe(.*\n)*.*continuar> $"), ("\r", "numero> $"), ("6", r"sim ou nao\? $"), ("nao", r"Nao apaguei(.*\n)*.*continuar> $"), ("\r", "numero> $"), ("6", r"sim ou nao\? $"), ("sim", r"Apagado(.*\n)*.*continuar> $"),
         ("\r", r" 1  lista.txt +em /eu\r\n(.*\n)*.*numero> $"), ("0", "numero> $"), ("0", r"O que voce quer(.*\n)*pyxel> $"),
         ("5", r"ESTE COMPUTADOR(.*\n)*.*numero> $"), ("3", r"MB livres(.*\n)*.*continuar> $"), ("menu", r"O que voce quer(.*\n)*pyxel> $"),
-        ("2", r"PROGRAMAS(.*\n)*.*numero> $"), ("1", r" 1  ola(.*\n)*.*numero> $"), ("1", "numero> $"), ("2", "a ele\?> $"), ("Ana", r"Ola(.*\n)*.*continuar> $"), ("\r", "numero> $"), ("conta", "numero> $"), ("3", r"continuar> $"), ("\r", "numero> $"), ("0", r"abertos \(1\)(.*\n)*.*numero> $"),
+        ("2", r"PROGRAMAS(.*\n)*.*numero> $"), ("1", r" 1  ola(.*\n)*.*numero> $"), ("1", "numero> $"), ("2", r"a ele\?> $"), ("Ana", r"Ola(.*\n)*.*continuar> $"), ("\r", "numero> $"), ("conta", "numero> $"), ("3", r"continuar> $"), ("\r", "numero> $"), ("0", r"abertos \(1\)(.*\n)*.*numero> $"),
         ("3", r"conta parado(.*\n)*.*continuar> $"), ("\r", r"abertos \(0\)(.*\n)*.*numero> $"), ("\x03", r"O que voce quer(.*\n)*pyxel> $"),
         # Desistir no meio de uma nota nao guarda nada, e um comando direto continua valendo
         ("1", "numero> $"), ("2", "Nome> $"), ("outra", "numero> $"), ("1", r"  \| $"), ("rascunho", r"  \| $"), ("\x03", r"Nada foi guardado(.*\n)*pyxel> $"), ("open eu/outra.txt", "Nao achei"), ("eco 5", r"\n  5\r"), ("5", "Nao conheco"), ("\r", r"O que voce quer(.*\n)*pyxel> $"),
@@ -556,6 +556,12 @@ CASOS = {
         ("start fios-linux aborta", r"terminou com o codigo 134\](.*\n)*pyxel> $"), ("start fios-linux espera", "fios trabalhando"), ("\x03", r"fios-linux parado\]\r\npyxel> $"),
         ("start fios-linux um &", "fios trabalhando"), ("start fios-linux dois &", "2 fios-linux. fios trabalhando"), ("abertos", r" 1  fios-linux .*\r\n +2  fios-linux .*\r\npyxel> $"),
         ("start ola", "Ola, Bruno!"), ("close all", r"2 fios-linux parado"), ("abertos", "Nenhum programa"), QUADROS], SAIU),
+    "programa Linux sinais": ("none", [("kernel", "pyxel> "), ("programas", r"sinais-linux  \(Linux\)(.*\n)*pyxel> "), QUADROS,
+        ("start sinais-linux", r"mascara certa\r\nsono interrompido certo\r\nsinais do Linux certos\r\npyxel> $"),
+        ("start sinais-linux educado", "aperte Ctrl.C"), ("\x03", r"recebi o Ctrl.C e guardei tudo\r\npyxel> $"),
+        ("start sinais-linux teimoso", "nao saio"), ("\x03", "nem assim"), ("\x03", r"sinais-linux parado\]\r\npyxel> $"),
+        ("start sinais-linux estoura", r"has overflowed its stack(.*\n)*.*codigo 134\](.*\n)*pyxel> $"), ("start sinais-linux termina", r"codigo 143\](.*\n)*pyxel> $"),
+        ("start sinais-linux lixo", r"sinais-linux (parado; o kernel continua|terminou com o codigo 139)\]\r\npyxel> $"), ("start ola", "Ola, Bruno!"), QUADROS], SAIU),
     "programa Linux Ctrl+C": ("none", [("kernel", "pyxel> "), ("programas", r"ola-linux  \(Linux\)(.*\n)*pyxel> "), QUADROS,
         ("start testa-linux laco", "no laco"), ("\x03", r"testa-linux parado\]\r\npyxel> "),
         ("start testa-linux teclado", "teclado> "), ("\x03", r"testa-linux parado\]\r\npyxel> "),

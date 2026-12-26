@@ -179,13 +179,15 @@ fn pronta(i: usize) -> bool {
     let frente = FRENTE.load(Relaxed) == t.grupo;
     // Quem cuida do USB e do disco e o terminal, mesmo com um programa na frente
     let chamado = i == TERMINAL && (usb::mudou() || guardados::ha_pedido());
+    // Um sinal interrompe o que pode demorar para sempre
+    let sinal = || linux::sinais::chegou(tarefa(t.grupo).linux.as_deref(), &t.fio);
     t.viva && match t.espera {
         Espera::Nada => true,
-        Espera::Ate(fim) => interrupcoes::agora() >= fim,
-        Espera::Letra => chamado || frente && interrupcoes::tem_letra(),
+        Espera::Ate(fim) => interrupcoes::agora() >= fim || sinal(),
+        Espera::Letra => chamado || frente && interrupcoes::tem_letra() || sinal(),
         Espera::Frente => chamado || frente,
         Espera::Disco => t.resposta.is_some(),
-        Espera::Fio(fim) => t.fio.acordado || interrupcoes::agora() >= fim,
+        Espera::Fio(fim) => t.fio.acordado || interrupcoes::agora() >= fim || sinal(),
         Espera::Nunca => false,
     }
 }
@@ -229,6 +231,8 @@ fn atende_pedidos() {
     let i = FRENTE.load(Relaxed);
     if i == TERMINAL { return; }
     if parar {
+        // Um programa do Linux pode ter pedido para saber do Ctrl+C
+        if tarefa(i).linux.as_deref_mut().is_some_and(linux::sinais::interrompe) { return; }
         fecha(i, Fim::Parado);
     } else if para_tras {
         FRENTE.store(TERMINAL, Relaxed);
@@ -370,14 +374,17 @@ fn solta_linha(i: usize) {
 }
 
 /// Espera uma letra para o programa que esta rodando
-pub fn letra() -> u8 {
+pub fn letra() -> u8 { letra_ou(|| false).unwrap() }
+/// A letra, ou nada se `desiste` disser que sim
+pub fn letra_ou(desiste: impl Fn() -> bool) -> Option<u8> {
     if !na_frente() {
         let i = grupo();
         super::por_cima(janela::AMARELO, &format!("  [{i} {}] espera voce digitar. Use: frente {i}", atual().nome));
     }
     loop {
         // Entre a letra chegar e a vez deste programa, ele pode ter ido para tras
-        if na_frente() { if let Some(l) = interrupcoes::letra_pronta() { return l; } }
+        if na_frente() { if let Some(l) = interrupcoes::letra_pronta() { return Some(l); } }
+        if desiste() { return None; }
         cede(Espera::Letra);
     }
 }

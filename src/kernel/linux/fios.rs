@@ -68,7 +68,7 @@ pub fn futex(onde: u64, ordem: u32, valor: u32, prazo: u64, onde2: u64, valor3: 
             (f.dorme, f.acordado) = ((onde, marcas), false);
             tarefas::cede(Espera::Fio(fim));
             f.dorme = (0, 0);
-            if core::mem::take(&mut f.acordado) { Ok(0) } else { Err(ETIMEDOUT) }
+            if core::mem::take(&mut f.acordado) { Ok(0) } else if sinais::chegou_para_mim() { Err(EINTR) } else { Err(ETIMEDOUT) }
         }
         1 | 10 => { agora_vale()?; Ok(acorda(onde, valor, marcas)) }
         o @ (3 | 4) => {
@@ -81,18 +81,6 @@ pub fn futex(onde: u64, ordem: u32, valor: u32, prazo: u64, onde2: u64, valor3: 
             Ok(acordou + if o == 4 { mudou } else { 0 })
         }
         _ => Err(ENOSYS),
-    }
-}
-
-/// Um sinal para o proprio programa. Sem tratador, faz o que o Linux faria; entregar a um tratador ainda nao existe.
-pub fn mata(para: u64, sinal: u64) -> Resultado {
-    if sinal > 64 { return Err(EINVAL); }
-    if para != tarefas::programa().numero && !tarefas::fios().any(|t| t.numero == para) { return Err(ESRCH); }
-    if sinal == 0 { return Ok(0); }
-    match u64::from_le_bytes(estado().acoes[sinal as usize - 1][..8].try_into().unwrap()) {
-        0 if !matches!(sinal, 17 | 18 | 23 | 28) => tarefas::fecha_atual(Fim::Saiu(128 + sinal as u8)),
-        0 | 1 => Ok(0),
-        _ => falta(62),
     }
 }
 

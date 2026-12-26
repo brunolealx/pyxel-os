@@ -1,4 +1,4 @@
-// ABI Linux x86-64. Sem entrega de sinais. Os fios (threads) ficam em `fios`.
+// ABI Linux x86-64. Os fios (threads) ficam em `fios`, e os sinais em `sinais`.
 use alloc::{boxed::Box, format, vec::Vec};
 use core::arch::{asm, x86_64::__cpuid};
 use super::falhas::{self, Quadro};
@@ -10,6 +10,7 @@ use super::{interrupcoes, janela, relogio, sorte, terminal};
 use crate::{diz, sha::hmac};
 
 mod fios;
+pub mod sinais;
 
 pub const PILHA_TAM: u64 = 8 << 20;
 const GUARDA: u64 = PILHA_FIM - PILHA_TAM - QUADRO;
@@ -65,8 +66,11 @@ pub struct Fio {
     // O endereco em que ele dorme, e com que marcas
     dorme: (u64, u32),
     pub acordado: bool,
+    pub pendente: u64,
+    // A mascara de antes de um rt_sigsuspend
+    guardada: Option<u64>,
 }
-impl Fio { pub const NOVO: Self = Fio { fs: 0, mascara: 0, alternativa: [0, 2, 0], tid: 0, dorme: (0, 0), acordado: false }; }
+impl Fio { pub const NOVO: Self = Fio { fs: 0, mascara: 0, alternativa: [0, 2, 0], tid: 0, dorme: (0, 0), acordado: false, pendente: 0, guardada: None }; }
 
 pub struct Estado {
     fechado: [bool; 3],
@@ -76,6 +80,9 @@ pub struct Estado {
     acoes: [[u8; 32]; 64],
     // Um fio esta mudando as paginas, e pode parar no meio: os outros esperam
     mapeando: bool,
+    pub sinais: sinais::Sinais,
+    // Quando foi o ultimo Ctrl+C que ele recebeu
+    ctrl_c: Option<u64>,
     sorte: [u8; 32],
     avisos: Vec<u64>,
 }
@@ -119,13 +126,14 @@ pub fn pilha(nome: &str, mut texto: &str, inicio: u64, tabela: u64, n: u64) -> O
     for (i, a) in v.iter().enumerate() { poe_no_programa(rsp + i as u64 * 8, &a.to_le_bytes())?; }
     Some((rsp, Box::new(Estado {
         fechado: [false; 3], linha: [0; 1024], fim: 0, pronta: false,
-        acoes: [[0; 32]; 64], mapeando: false,
+        acoes: [[0; 32]; 64], mapeando: false, sinais: sinais::Sinais::NENHUM, ctrl_c: None,
         sorte: bytes[16..].try_into().ok()?, avisos: Vec::new(),
     })))
 }
 
 type Resultado<T = u64> = Result<T, i64>;
 const EPERM: i64 = 1;
+const EINTR: i64 = 4;
 const EIO: i64 = 5;
 const EBADF: i64 = 9;
 const ENOMEM: i64 = 12;
@@ -319,7 +327,7 @@ fn read(fd: u64, p: u64, tam: u64) -> Resultado {
     if tam == 0 { return Ok(0); }
     confere(p, tam, true).ok_or(EFAULT)?;
     while !estado().pronta {
-        tecla(tarefas::letra());
+        tecla(tarefas::letra_ou(sinais::chegou_para_mim).ok_or(EINTR)?);
         pausa();
     }
     let e = estado();
@@ -360,6 +368,7 @@ fn poll(p: u64, n: u64, ms: i32) -> Resultado {
             if r != 0 { prontos += 1; }
         }
         if prontos > 0 || ms >= 0 && interrupcoes::agora() - inicio >= ms as u64 { return Ok(prontos); }
+        if sinais::chegou_para_mim() { return Err(EINTR); }
         interrupcoes::espera(1);
     }
 }
@@ -417,8 +426,6 @@ fn ioctl(fd: u64, ordem: u64, p: u64) -> Resultado {
     devolve(p, &[linhas as u64 | (colunas as u64) << 16])
 }
 
-// Apenas guarda e devolve as configuracoes. Ctrl+C continua fechando
-// a tarefa e uma falha do processador continua sendo fatal para ela.
 fn acao(s: u64, nova: u64, velha: u64, tam: u64) -> Resultado {
     if tam != 8 || !(1..=64).contains(&s) || nova != 0 && matches!(s, 9 | 19) { return Err(EINVAL); }
     let v = (nova != 0).then(|| le(nova)).transpose()?;
@@ -494,13 +501,18 @@ fn relogio_ms(id: u64) -> Resultado {
     }
 }
 
-fn dorme(id: u64, modo: u64, p: u64) -> Resultado {
+fn dorme(id: u64, modo: u64, p: u64, sobra: u64) -> Resultado {
     if !matches!(id, 0 | 1 | 7) || modo > 1 { return Err(EINVAL); }
     let [s, ns] = numeros(p)?;
     if (s as i64) < 0 || ns >= 1_000_000_000 { return Err(EINVAL); }
     let ms = s.saturating_mul(1000).saturating_add(ns.div_ceil(1_000_000));
-    interrupcoes::espera(if modo == 1 { ms.saturating_sub(relogio_ms(id)?) } else { ms });
-    Ok(0)
+    let falta = if modo == 1 { ms.saturating_sub(relogio_ms(id)?) } else { ms };
+    let fim = interrupcoes::agora().saturating_add(falta);
+    interrupcoes::espera(falta);
+    let resta = fim.saturating_sub(interrupcoes::agora());
+    if resta == 0 || !sinais::chegou_para_mim() { return Ok(0); }
+    if modo == 0 && sobra != 0 { devolve(sobra, &[resta / 1000, resta % 1000 * 1_000_000])?; }
+    Err(EINTR)
 }
 
 fn aleatorio(p: u64, tam: u64, marcas: u64) -> Resultado {
@@ -571,13 +583,17 @@ fn executa(q: &Quadro) -> Resultado {
         16 => ioctl(a, b, c),
         24 => { tarefas::cede(Espera::Nada); Ok(0) }
         28 => so_um(|| madvise(a, b, c)),
-        35 => dorme(1, 0, a),
+        35 => dorme(1, 0, a, b),
         39 => Ok(tarefas::programa().numero),
         186 => Ok(tarefas::atual().numero),
         56 => fios::clone(q),
         60 => fios::sai(a as u8),
-        62 | 200 => fios::mata(a, b),
-        234 => fios::mata(b, c),
+        62 => sinais::mata(a, b, false),
+        200 => sinais::mata(a, b, true),
+        234 => sinais::mata(b, c, true),
+        34 => sinais::aguarda(None),
+        127 => sinais::pendentes(a, b),
+        130 => { if b != 8 { return Err(EINVAL); } sinais::aguarda(Some(u64::from_le_bytes(le(a)?))) }
         157 if a == 15 => { le::<1>(b)?; Ok(0) } // o nome do fio
         202 => fios::futex(a, b as u32, c as u32, d, q.r8, q.r9 as u32),
         204 => fios::nucleos(a, b, c),
@@ -602,7 +618,7 @@ fn executa(q: &Quadro) -> Resultado {
         }
         228 => { let t = relogio_ms(a)?; devolve(b, &[t / 1000, t % 1000 * 1_000_000]) }
         229 => { relogio_ms(a)?; if b == 0 { Ok(0) } else { devolve(b, &[0, 1_000_000]) } }
-        230 => dorme(a, b, c),
+        230 => dorme(a, b, c, d),
         302 => limite(a, b, c, d),
         318 => aleatorio(a, b, c),
         n => falta(n),
@@ -611,7 +627,11 @@ fn executa(q: &Quadro) -> Resultado {
 
 pub fn chamada(q: &mut Quadro) {
     unsafe { asm!("sti", options(nostack)); }
-    q.rax = executa(q).unwrap_or_else(|errno| (-errno) as u64);
+    let n = q.rax;
+    if n == 15 {
+        if sinais::volta(q).is_err() { tarefas::fecha_atual(Fim::Saiu(139)); }
+    } else { q.rax = executa(q).unwrap_or_else(|errno| (-errno) as u64); }
     unsafe { asm!("cli", options(nostack)); }
     tarefas::confere_vez();
+    sinais::entrega(q, (n != 15).then_some(n));
 }
