@@ -8,7 +8,9 @@ use super::{memoria, virtio};
 mod amd;
 mod intel;
 mod ne2000;
+mod pro100;
 mod realtek;
+mod realtek_giga;
 
 /// O que todo driver de rede sabe fazer. Os pacotes ja vem com o cabecalho Ethernet.
 pub trait Motor {
@@ -24,9 +26,11 @@ const MENOR: usize = 60;
 const RESERVADO: usize = 2048;
 
 struct Driver { nome: &'static str, serve: fn(&Placa) -> bool, liga: unsafe fn(&Placa) -> Option<Box<dyn Motor>> }
-const DRIVERS: [Driver; 5] = [
+const DRIVERS: [Driver; 7] = [
     Driver { nome: "virtio", serve: virtio::de_rede, liga: virtio::liga_rede },
-    Driver { nome: "Intel PRO/1000", serve: intel::serve, liga: intel::liga },
+    Driver { nome: "Intel de 1 Gb/s", serve: intel::serve, liga: intel::liga },
+    Driver { nome: "Intel PRO/100", serve: pro100::serve, liga: pro100::liga },
+    Driver { nome: "Realtek de 1 Gb/s", serve: realtek_giga::serve, liga: realtek_giga::liga },
     Driver { nome: "Realtek 8139", serve: realtek::serve, liga: realtek::liga },
     Driver { nome: "NE2000", serve: ne2000::serve, liga: ne2000::liga },
     Driver { nome: "AMD PCnet", serve: amd::serve, liga: amd::liga },
@@ -37,6 +41,8 @@ fn placa() -> Option<&'static mut Box<dyn Motor>> { unsafe { (*addr_of_mut!(PLAC
 
 /// O driver do Pyxel para essa placa, se houver
 pub fn driver(p: &Placa) -> Option<&'static str> { DRIVERS.iter().find(|d| (d.serve)(p)).map(|d| d.nome) }
+/// Usa em uma 8139 o driver das de 1 Gb/s, que o QEMU nao imita
+pub fn testa_realtek() { realtek_giga::COM_8139.store(true, core::sync::atomic::Ordering::Relaxed); }
 pub fn existe() -> bool { pci::placas().any(|p| driver(&p).is_some()) }
 
 /// Liga a placa na primeira vez, e devolve o endereco dela

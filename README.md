@@ -24,6 +24,7 @@ Sistema operacional do Bruno, feito do zero em Rust (no_std, direto na UEFI).
 - v1.22 - o outro USB 1 (OHCI), o dos computadores AMD antigos, com pendrives
 - v1.23 - o USB 1 dos Intel e VIA (UHCI) completo, com pendrives, hubs e aparelhos que entram e saem
 - v1.24 - se nenhuma tecla chegar em 20 segundos, mostra sozinho o computador e as peças, para uma foto
+- v1.25 - rede com cabo nas placas que os computadores de verdade têm: Intel de 2006 para cá, Realtek de 1 Gb/s e Intel PRO/100
 
 Nasceu em 25/12/2026. Arquitetura: interface, serviços, kernel e drivers em Rust; Assembly só no baixo nível.
 
@@ -35,7 +36,7 @@ O kernel próprio fica em `src/kernel/` e é 100% Rust: nada de C, nem bibliotec
 - Aparelhos que ele conhece:
   - teclados e mouses, PS/2 e USB. A rodinha rola o texto, um clique em um item de uma lista abre ele, e um clique em um comando da ajuda escreve o nome dele
   - USB 3 (xHCI), USB 2 (EHCI) e USB 1 (UHCI e OHCI), ou seja, os quatro tipos de controlador USB dos PCs, de 1996 para cá. Com pendrives, teclados, mouses e hubs, que podem entrar e sair com o Pyxel ligado
-  - rede virtio, Intel PRO/1000, Realtek 8139, NE2000 e AMD PCnet; ainda não o Wi-Fi
+  - rede com cabo: virtio, Intel (PRO/100, PRO/1000 e as de 1 Gb/s de 2006 para cá, até a I219, a I210 e a I350), Realtek (8139 e as de 1 Gb/s, 8168 e 8169), NE2000 e AMD PCnet. As Realtek de 1 Gb/s e as Intel de dentro dos computadores (82566 a I219) ainda não foram testadas em uma placa de verdade, e o QEMU não imita nenhuma delas. Ainda não o Wi-Fi
   - discos virtio, SATA (AHCI), NVMe e IDE, pendrives e leitores de CD, com FAT12, FAT16, FAT32, NTFS (o do Windows), exFAT (o dos pendrives grandes) e ISO 9660. ext4, APFS e outros ele só reconhece pelo nome.
   - ele só grava em pendrives e em discos virtio, com FAT, e nunca na pasta `EFI`, que liga o computador. Os discos de dentro (SATA, NVMe e IDE) são só para leitura: os drivers deles não têm ordem de escrever. Do NTFS ficam de fora os arquivos comprimidos ou com senha do Windows, e as partições com BitLocker.
 - Reconhece drivers de outros sistemas postos na pasta `drivers` do disco: `.ko` do Linux, `.sys` e `.inf` do Windows, `.kext` do Mac. O comando `drivers` diz de quem é, que placas atende e se alguma está neste computador. Ele não roda esses drivers: cada um só funciona dentro do kernel para o qual foi feito.

@@ -8,7 +8,7 @@ use super::memoria::{Mapa, QUADRO};
 use crate::diz;
 
 #[derive(Clone, Copy, PartialEq)]
-pub enum Prova { Nenhuma, Memoria, Tempo, Pagina, Nulo, Escrita, Executa, Pilha, Panico }
+pub enum Prova { Nenhuma, Memoria, Tempo, Pagina, Nulo, Escrita, Executa, Pilha, Panico, Realtek }
 
 pub const NOMES: &str = "memoria, tempo, pagina, nulo,\r\n  escrita, executa, pilha ou panico";
 
@@ -27,6 +27,7 @@ impl Prova {
             b"executa" => Self::Executa,
             b"pilha" => Self::Pilha,
             b"panico" => Self::Panico,
+            b"realtek" => Self::Realtek,
             _ => return None,
         })
     }
@@ -54,6 +55,7 @@ impl Prova {
             }
             Self::Pilha => { black_box(afunda(0)); }
             Self::Panico => panic!("panico de teste"),
+            Self::Realtek => { super::rede::testa_realtek(); diz!("[prova] a 8139 vai usar o driver das Realtek de 1 Gb/s"); }
         }
     }
 }
