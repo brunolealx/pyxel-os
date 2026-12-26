@@ -151,6 +151,7 @@ impl Terminal {
         if pasta.is_empty() {
             for p in programa::DE_DENTRO { poe(String::from(p.0)); }
             for a in disco::lista("programas").unwrap_or_default() { poe(a.nome); }
+            for a in disco::lista("programas/linux").unwrap_or_default() { poe(a.nome); }
         }
         if !primeira || !pasta.is_empty() { for a in disco::lista(&self.caminho(pasta)).unwrap_or_default() { poe(if a.pasta { a.nome + "/" } else { a.nome }); } }
 

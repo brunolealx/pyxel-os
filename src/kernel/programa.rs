@@ -4,11 +4,11 @@ use alloc::{format, string::String, vec::Vec};
 use core::arch::asm;
 
 use super::falhas::Quadro;
-use super::memoria::{self, QUADRO};
+use super::memoria::QUADRO;
 use super::paginas::{self, CODIGO, DADOS, ESCRITA};
 use super::tarefas::{self, Espera, Fim};
 use super::guardados::{self, Pedido};
-use super::{disco, interrupcoes, janela};
+use super::{disco, interrupcoes, janela, linux};
 use crate::diz;
 
 pub const DE_DENTRO: [(&str, &[u8]); 3] = [
@@ -19,19 +19,19 @@ pub const DE_DENTRO: [(&str, &[u8]); 3] = [
 
 const BASE: u64 = paginas::USUARIO;
 const TAM_MAX: u64 = 256 << 20; // do programa carregado, e do arquivo
-const MONTE: u64 = BASE + (64 << 30);
-const PILHA_FIM: u64 = BASE + (128 << 30);
+pub const MONTE: u64 = BASE + (64 << 30);
+pub const PILHA_FIM: u64 = BASE + (128 << 30);
 const PILHA_TAM: u64 = 256 << 10;
 const TEXTO_MAX: usize = 1024; // o que veio depois do nome mora no fim da pilha
-const RESERVA: usize = 8192; // quadros que sempre ficam para o kernel: 32 MB
 const NAO: u64 = u64::MAX;
 
 /// O programa fez algo proibido
 pub fn errou(q: &Quadro, nome: &str, endereco: Option<u64>) -> ! {
     {
+        let base = PILHA_FIM - if tarefas::atual().linux.is_some() { linux::PILHA_TAM } else { PILHA_TAM };
         let mut erro = match endereco {
-            Some(a) if (PILHA_FIM - PILHA_TAM - QUADRO..PILHA_FIM - PILHA_TAM).contains(&a) => String::from("a pilha dele estourou"),
-            Some(a) if paginas::do_usuario(a).is_some() => format!("{nome}: {a:#x} e dele, mas nao pode ser usado assim"),
+            Some(a) if (base - QUADRO..base).contains(&a) => String::from("a pilha dele estourou"),
+            Some(a) if paginas::jeito_do_usuario(a).is_some() => format!("{nome}: {a:#x} e dele, mas nao pode ser usado assim"),
             Some(a) => format!("{nome}: mexeu em {a:#x}, que nao e dele"),
             None => format!("{nome} (vetor {})", q.vetor),
         };
@@ -52,22 +52,38 @@ fn janela_da_tarefa() { if tarefas::na_frente() { janela::cor(tarefas::atual().c
 fn le_do_programa(de: u64, tam: u64) -> Option<Vec<u8>> { le_ate(de, tam, 1 << 20) }
 fn le_ate(de: u64, tam: u64, max: usize) -> Option<Vec<u8>> {
     if tam > max as u64 { return None; }
-    let fim = de.checked_add(tam)?;
-    let (mut v, mut a) = (Vec::new(), de);
+    let mut v = Vec::new();
     v.try_reserve_exact(tam as usize).ok()?;
-    while a < fim {
-        let n = (QUADRO - a % QUADRO).min(fim - a);
-        let p = paginas::do_usuario(a)?;
-        v.extend_from_slice(unsafe { core::slice::from_raw_parts(p as *const u8, n as usize) });
-        a += n;
-    }
+    v.resize(tam as usize, 0);
+    le_em(de, &mut v)?;
     Some(v)
 }
 
+pub fn le_em(de: u64, dados: &mut [u8]) -> Option<()> {
+    let fim = de.checked_add(dados.len() as u64)?;
+    let mut a = de;
+    while a < fim {
+        let n = (QUADRO - a % QUADRO).min(fim - a);
+        let p = paginas::do_usuario(a)?;
+        unsafe { core::ptr::copy_nonoverlapping(p as *const u8, dados.as_mut_ptr().add((a - de) as usize), n as usize); }
+        a += n;
+    }
+    Some(())
+}
+
+pub fn confere(de: u64, tam: u64, escrita: bool) -> Option<()> {
+    if tam == 0 { return Some(()); }
+    let fim = de.checked_add(tam)?;
+    for a in (de & !(QUADRO - 1)..fim).step_by(QUADRO as usize) {
+        let j = paginas::jeito_do_usuario(a)?;
+        if j & paginas::SEM_ACESSO != 0 || escrita && j & ESCRITA == 0 { return None; }
+    }
+    Some(())
+}
+
 // Escreve so onde o proprio programa poderia escrever
-fn poe_no_programa(para: u64, dados: &[u8]) -> Option<()> {
-    let fim = para.checked_add(dados.len() as u64)?;
-    if (para & !(QUADRO - 1)..fim).step_by(QUADRO as usize).any(|a| paginas::jeito_do_usuario(a).is_none_or(|j| j & ESCRITA == 0)) { return None; }
+pub fn poe_no_programa(para: u64, dados: &[u8]) -> Option<()> {
+    confere(para, dados.len() as u64, true)?;
     copia(para, dados)
 }
 
@@ -91,12 +107,11 @@ fn entrega(v: Option<Vec<u8>>, para: u64, cabe: u64) -> Option<u64> {
 
 /// Poe memoria zerada na faixa do programa, sem gastar a reserva do kernel
 fn da_memoria(inicio: u64, fim: u64, jeito: u64) -> Option<()> {
-    if ((fim - inicio) / QUADRO) as usize + RESERVA > memoria::livres() { return None; }
+    if (fim - inicio) / QUADRO > super::memoria::livres() as u64 { return None; }
     for a in (inicio..fim).step_by(QUADRO as usize) {
-        let q = memoria::pega(1)?;
-        unsafe {
-            (q as *mut u8).write_bytes(0, QUADRO as usize);
-            paginas::da_ao_usuario(a, q, jeito);
+        if paginas::da_ao_usuario(a, jeito).is_none() {
+            for b in (inicio..a).step_by(QUADRO as usize) { paginas::retira(b); }
+            return None;
         }
     }
     Some(())
@@ -158,23 +173,32 @@ impl Elf<'_> {
     }
 
     /// Poe o programa na memoria dele e devolve onde ele comeca
-    fn carrega(&self) -> Option<u64> {
+    fn carrega(&self, linux: bool) -> Option<(u64, u64, u64)> {
         const PARTE: u64 = 1;
         const LIGACAO: u64 = 2;
         // ELF, 64 bits, little endian, realocavel, x86-64
         if self.n::<6>(0)? != 0x0102_464C_457F || self.n::<2>(16)? != 3 || self.n::<2>(18)? != 62 { return None; }
         let (onde, passo, quantas) = (self.n::<8>(32)?, self.n::<2>(54)?, self.n::<2>(56)?);
+        if passo != 56 || quantas > 1024 { return None; }
+        let fim_tabela = onde.checked_add(passo * quantas)?;
+        let mut tabela = None;
         let mut ligacao = None;
+        let mut total = 0u64;
         for i in 0..quantas {
             let p = onde.checked_add(i * passo)?;
             let (tipo, marcas) = (self.n::<4>(p)?, self.n::<4>(p.checked_add(4)?)?);
             let campo = |k: u64| self.n::<8>(p.checked_add(k)?);
             let (no_arquivo, inicio, tam_arquivo, tam) = (campo(8)?, campo(16)?, campo(32)?, campo(40)?);
             if tipo == LIGACAO { ligacao = Some((no_arquivo, tam_arquivo)); }
+            if tipo == 3 { return None; } // PT_INTERP
             if tipo != PARTE || tam == 0 { continue; }
             let fim = inicio.checked_add(tam)?;
-            if fim > TAM_MAX || tam_arquivo > tam { return None; }
+            total = total.checked_add(tam)?;
+            if fim > TAM_MAX || total > TAM_MAX || tam_arquivo > tam { return None; }
             let dados = self.0.get(usize::try_from(no_arquivo).ok()?..)?.get(..tam_arquivo as usize)?;
+            if no_arquivo <= onde && fim_tabela <= no_arquivo + tam_arquivo {
+                tabela = Some(BASE + inicio + (onde - no_arquivo));
+            }
             let jeito = match marcas & 3 { 1 => CODIGO, 0 => DADOS, 2 => DADOS | ESCRITA, _ => return None };
             for a in (inicio & !(QUADRO - 1)..fim).step_by(QUADRO as usize) {
                 // Duas partes podem dividir uma pagina, se o jeito for o mesmo
@@ -186,9 +210,10 @@ impl Elf<'_> {
             }
             copia(BASE + inicio, dados)?;
         }
-        if let Some((onde, tam)) = ligacao { self.realoca(onde, tam)?; }
+        if !linux { if let Some((onde, tam)) = ligacao { self.realoca(onde, tam)?; } }
         let inicio = self.n::<8>(24)?;
-        (inicio < TAM_MAX).then_some(BASE + inicio)
+        if inicio >= TAM_MAX || paginas::jeito_do_usuario(BASE + inicio)? != CODIGO { return None; }
+        Some((BASE + inicio, if linux { tabela? } else { 0 }, quantas))
     }
 
     // O programa foi feito para o endereco zero: soma BASE nos ponteiros que estao nos dados dele
@@ -228,33 +253,48 @@ fn copia(para: u64, dados: &[u8]) -> Option<()> {
     Some(())
 }
 
-/// Os que vem com o sistema tem preferencia; depois, a pasta `programas` do disco
-/// O programa com esse nome: um dos que vem com o sistema, ou da pasta `programas` do disco
-pub fn acha(nome: &str) -> Option<Vec<u8>> {
-    if let Some((_, b)) = DE_DENTRO.iter().find(|p| p.0.eq_ignore_ascii_case(nome)) { return Some(b.to_vec()); }
-    le(&format!("programas/{nome}"))
+// Os dois alvos podem produzir o mesmo cabecalho ELF. A pasta escolhe a ABI,
+// sem mudar o arquivo nem adivinhar pelas instrucoes ou pelo nome.
+pub fn de_linux(caminho: &str) -> bool {
+    let mut partes = caminho.rsplit(['/', '\\']).skip(1);
+    partes.next().is_some_and(|p| p.eq_ignore_ascii_case("linux"))
+        && partes.next().is_some_and(|p| p.eq_ignore_ascii_case("programas"))
 }
-pub fn le(caminho: &str) -> Option<Vec<u8>> { disco::le(caminho, TAM_MAX as usize).map(|a| a.0) }
+
+pub fn acha(nome: &str) -> Option<(Vec<u8>, bool)> {
+    if let Some((_, b)) = DE_DENTRO.iter().find(|p| p.0.eq_ignore_ascii_case(nome)) { return Some((b.to_vec(), false)); }
+    le(&format!("programas/{nome}")).or_else(|| le(&format!("programas/linux/{nome}")))
+}
+pub fn le(caminho: &str) -> Option<(Vec<u8>, bool)> {
+    disco::le(caminho, TAM_MAX as usize).map(|a| (a.0, de_linux(caminho)))
+}
 
 /// Abre o programa. Atras, o terminal continua livre; senao, so volta quando o programa sair da frente.
-pub fn roda(nome: &str, arquivo: Vec<u8>, texto: &str, atras: bool) {
+pub fn roda(nome: &str, (arquivo, linux): (Vec<u8>, bool), texto: &str, atras: bool) {
     let Some(vaga) = tarefas::vaga() else {
         diz!("  Ha programas demais abertos. Feche um deles: close");
         return;
     };
-    let texto = &texto.as_bytes()[..texto.len().min(TEXTO_MAX)];
-    let onde = PILHA_FIM - TEXTO_MAX as u64;
-    let inicio = Elf(&arquivo).carrega();
-    let pronto = inicio.is_some()
-        && da_memoria(PILHA_FIM - PILHA_TAM, PILHA_FIM, DADOS | ESCRITA).is_some()
-        && copia(onde, texto).is_some();
+    if linux && !linux::disponivel() { return; }
+    let pronto = Elf(&arquivo).carrega(linux).and_then(|(inicio, tabela, n)| {
+        let pilha = if linux { linux::PILHA_TAM } else { PILHA_TAM };
+        da_memoria(PILHA_FIM - pilha, PILHA_FIM, DADOS | ESCRITA)?;
+        if linux {
+            let (rsp, estado) = linux::pilha(nome, texto, inicio, tabela, n)?;
+            Some((inicio, rsp, 0, 0, Some(estado)))
+        } else {
+            let texto = &texto.as_bytes()[..texto.len().min(TEXTO_MAX)];
+            let onde = PILHA_FIM - TEXTO_MAX as u64;
+            copia(onde, texto)?;
+            Some((inicio, onde - 8, onde, texto.len() as u64, None))
+        }
+    });
     drop(arquivo);
-    let (Some(inicio), true) = (inicio, pronto) else {
-        diz!("  Esse arquivo nao e um programa do Pyxel, ou nao coube na memoria.");
+    let Some((inicio, rsp, onde, tam, estado)) = pronto else {
+        diz!("  Esse arquivo nao e um programa do tipo esperado, ou nao coube na memoria.");
         unsafe { paginas::limpa_usuario(); }
         return;
     };
-    // Como se alguem tivesse chamado a funcao: sobra um endereco de volta, que e zero
-    unsafe { tarefas::abre(vaga, nome, inicio, onde - 8, onde, texto.len() as u64, MONTE); }
+    unsafe { tarefas::abre(vaga, nome, inicio, rsp, onde, tam, MONTE, estado); }
     if atras { diz!("  [{nome} rodando atras, com o numero {vaga}]"); } else { tarefas::leva_para_frente(vaga); }
 }

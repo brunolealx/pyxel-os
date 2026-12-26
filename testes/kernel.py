@@ -15,6 +15,7 @@ from pathlib import Path
 RAIZ = Path(__file__).resolve().parent.parent
 EFI = Path(os.environ.get("CARGO_TARGET_DIR", RAIZ / "target")) / "x86_64-unknown-uefi/release/meu-so.efi"
 TESTA = RAIZ / "programas/target/x86_64-unknown-none/release/testa"
+LINUX = EFI.parents[2] / "testes-linux"
 OVMF = Path("/usr/share/OVMF")
 SAIU = ["fora da UEFI", "GDT, TSS e IDT proprias", "pilha propria", "tabelas de pagina proprias",
         r"[1-9]\d* MB livres, [1-9]\d* MB deles recuperados", "ponto de parada capturado", "timer e teclado proprios", "Pyxel no comando"]
@@ -348,6 +349,32 @@ def disco_do_windows(t, setor=512):
     return imagem
 
 
+def compila_linux():
+    LINUX.mkdir(parents=True, exist_ok=True)
+    for fonte in (RAIZ / "testes/linux").glob("*.rs"):
+        opcoes = ["-C", "panic=abort", "-C", "link-self-contained=no"] if fonte.stem == "testa" else []
+        subprocess.run(["rustc", "-O", "--target", "x86_64-unknown-linux-musl", "-C", "linker=rust-lld", "-C", "strip=symbols",
+                        *opcoes, fonte, "-o", LINUX / f"{fonte.stem}-linux"], check=True)
+
+
+QUADROS = ("memoria quadros", r"\n  \d+ quadros livres\r\npyxel> ")
+OLA_LINUX = r"Ola do Linux, soma 15\r\narg ola-linux\r\n"
+
+
+def confere_linux(nome, texto):
+    erros = []
+    livres = re.findall(r"\n  (\d+) quadros livres", texto)
+    if len(livres) != 2 or livres[0] != livres[1]:
+        erros.append(f"quadros livres: {livres}")
+    if "chamadas" in nome:
+        for numero in ("9999", "257 openat"):
+            if texto.count(f"[Linux] chamada {numero} ") != 1:
+                erros.append(f"aviso da chamada {numero}")
+    if "terminou com o codigo" in texto or "Pyxel parado" in texto:
+        erros.append("erro ao executar o programa")
+    return erros
+
+
 # nome: (video, [(comando ou lista de teclas, resposta[, (minimo, maximo) de segundos])], tudo que precisa aparecer)
 CASOS = {
     "kernel": ("none", [("kernel", "Pyxel no comando")], SAIU + ["nenhuma; so a serial"]),
@@ -476,6 +503,27 @@ CASOS = {
     "programas": ("std", [(None, "pyxel> "), ("programas", r"testa  \(do disco\)"), ("rodar ola", "Ola, Bruno!(.*\\n)*pyxel> "), ("rodar ola Fulano de Tal", "Ola, Fulano de Tal!"),
                           ("rodar", "Diga qual"), ("rodar nada", "Nao achei .nada"), ("rodar adivinha", "numero> "), ("abc", "nao e um numero(.*\\n)*.*numero> "), ("0", "E maior que 0"),
                           ("101", "E menor que 101"), ("\x03", r"adivinha parado\](.*\n)*pyxel> "), ("eco fim", r"\n  fim")], SAIU),
+    "programa Linux com tela": ("std", [(None, "pyxel> "), ("programas", r"ola-linux  \(Linux\)(.*\n)*pyxel> "), QUADROS,
+        ("start ola-linux", r"^start ola-linux\r\n" + OLA_LINUX + "pyxel> $"),
+        ('start ola-linux um "dois tres" 4', r'^start ola-linux um "dois tres" 4\r\n' + OLA_LINUX + r"arg um\r\narg dois tres\r\narg 4\r\npyxel> $"),
+        QUADROS], SAIU),
+    "programas Linux juntos": ("none", [("kernel", "pyxel> "), ("programas", r"ola-linux  \(Linux\)(.*\n)*pyxel> "), QUADROS,
+        ("start testa laco &", "com o numero 1"),
+        (Depressa("start ola-linux um &\rstart ola-linux dois &"), r"(\[\d ola-linux terminou\][\s\S]*){2}"),
+        ("start testa-linux a &", "com o numero 2"), ("start testa-linux b &", "com o numero 3"),
+        ("", r"(\[\d testa-linux terminou\][\s\S]*){2}"), ("parar 1", "testa parado"), ("abertos", "Nenhum programa"), QUADROS],
+        SAIU + [r"\[2 ola-linux\] arg um", r"\[3 ola-linux\] arg dois", r"\[2 testa-linux\] FS A certo", r"\[3 testa-linux\] FS B certo"]),
+    "programa Linux chamadas": ("none", [("kernel", "pyxel> "), ("programas", r"ola-linux  \(Linux\)(.*\n)*pyxel> "), QUADROS,
+        ("start testa-linux", r"Linux conferido\r\npyxel> "),
+        *[(f"start testa-linux {modo}", r"falha de pagina: .*e dele, mas(.*\n)*.*parado; o kernel continua") for modo in ("nenhum", "ro")],
+        ("start testa-linux int", "instrucao invalida"), RODA("syscall", "instrucao invalida"), ("start ola", "Ola, Bruno!"),
+        QUADROS, ("prova memoria", "memoria certa")], SAIU),
+    "programa Linux Ctrl+C": ("none", [("kernel", "pyxel> "), ("programas", r"ola-linux  \(Linux\)(.*\n)*pyxel> "), QUADROS,
+        ("start testa-linux laco", "no laco"), ("\x03", r"testa-linux parado\]\r\npyxel> "),
+        ("start testa-linux teclado", "teclado> "), ("\x03", r"testa-linux parado\]\r\npyxel> "),
+        ("start testa-linux teclado", "teclado> "), ("abx\x7fc", r"abx\x08 \x08c\r\nabc\r\npyxel> "), QUADROS], SAIU),
+    # O NMI tem pilha propria: ele pode chegar com a do programa ainda no lugar
+    "aviso urgente em um programa": ("none", [("kernel", "pyxel> "), ("rodar testa laco", "rodando"), (Monitor("nmi"), r"\(vetor 2, (.*\n)*Pyxel parado")], SAIU),
     "programa certo": ("none", [("kernel", "pyxel> ")] + [RODA("certo", "acentua\u00c3\u00a7\u00c3\u00a3o\\[2J\r+\n  tudo certo")] * 3 + [("prova memoria", "memoria certa|Pyxel parado")], SAIU + ["memoria certa", "tudo certo"]),
     "programa errado": ("none", [("kernel", "pyxel> ")] + [RODA(q, e) for q, e in ERROS.items()] + [RODA("panico", "de proposito(.*\\n)*.*codigo 101"), RODA("codigo7", "codigo 7"), RODA("certo", "tudo certo")], SAIU),
     "programa que nao para": ("none", [("kernel", "pyxel> "), ("rodar testa laco", "rodando"), ("\x03", r"testa parado\]"), ("rodar testa dorme", "dormindo"), ("\x03", r"testa parado\]"),
@@ -960,6 +1008,8 @@ def roda(nome):
             pasta = Path(t, "disco/programas")
             pasta.mkdir()
             shutil.copy(TESTA, pasta / "testa")
+            if "Linux" in nome:
+                shutil.copytree(LINUX, pasta / "linux")
             Path(t, "disco/curto.txt").write_text("so isto\n")
             if "enorme" in nome:
                 with open(pasta / "enorme", "wb") as f:
@@ -1261,6 +1311,8 @@ def roda(nome):
                     except subprocess.TimeoutExpired:
                         pass
                 livres = [int(n) for n in re.findall(r"\n  (\d+) MB livres", texto())]
+                if "Linux" in nome:
+                    faltou += confere_linux(nome, texto())
                 if (nome.startswith("por e tirar") and "programa" not in nome or nome == "programa enorme") and max(livres, default=0) - min(livres, default=9) > 0:
                     faltou.append(f"memoria perdida: {livres} MB livres")
                 if aparelhos and "sem mais nada" not in nome and any(Path(f"{t}/{i}.img").read_bytes() != antes for i in ("pendrive", "ssd", "grande")):
@@ -1341,6 +1393,8 @@ def main():
         faz("rustc", "--edition", "2021", "-o", f"{t}/mouse", str(RAIZ / "testes/mouse.rs"))
         faz(f"{t}/mouse")
     casos = [c for c in CASOS if any(a == f"={c}" or a in c for a in sys.argv[1:] if a[:1] != "-")] or list(CASOS)
+    if any("Linux" in c for c in casos):
+        compila_linux()
     de_novo = []
     with ThreadPoolExecutor(min(8, (os.cpu_count() or 2) // 2)) as p:
         for nome, faltou, texto in p.map(roda, casos):

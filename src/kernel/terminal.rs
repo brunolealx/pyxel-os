@@ -75,7 +75,7 @@ const LIGAM: [&str; 24] = ["o", "a", "os", "as", "um", "uma", "the", "an", "my",
 fn acha_comando(nome: &str) -> Option<&'static Comando> { COMANDOS.iter().find(|c| c.nomes.iter().any(|n| n.eq_ignore_ascii_case(nome))) }
 
 /// A primeira palavra, ou o que estiver entre aspas, e o resto
-fn separa(s: &str) -> (&str, &str) {
+pub(super) fn separa(s: &str) -> (&str, &str) {
     let s = s.trim();
     for aspa in ['"', '\''] {
         if let Some(r) = s.strip_prefix(aspa) { return r.split_once(aspa).map_or((r, ""), |(a, b)| (a, b.trim())); }
@@ -259,7 +259,7 @@ impl Terminal {
         if a.pasta { return if termina_kext(&c) { self.driver_de(&c) } else { self.entra(c) }; }
         let Some((b, tam)) = disco::le(&c, ARQUIVO_MAX) else { avisa!("Nao consegui ler esse arquivo."); return };
         match formatos::identifica(&a.nome, &b) {
-            Tipo::Pyxel => programa::roda(&mostravel(&a.nome), b, "", false),
+            Tipo::Pyxel => programa::roda(&mostravel(&a.nome), (b, programa::de_linux(&c)), "", false),
             Tipo::Texto => mostra_texto(&b, tam),
             Tipo::Driver(d) => explica(&d),
             Tipo::Outro(o) => { diz!("  Isso e {o}."); diz!("  O Pyxel ainda nao abre esse tipo."); }
@@ -284,7 +284,7 @@ impl Terminal {
                 }
             };
             let Some(b) = arquivo else { continue };
-            return match formatos::identifica(&nome, &b) {
+            return match formatos::identifica(&nome, &b.0) {
                 Tipo::Pyxel | Tipo::Desconhecido => programa::roda(&mostravel(&nome), b, texto, atras),
                 Tipo::Texto => { diz!("  Isso nao e um programa, e um texto. Para ler: open {}", mostravel(&nome)); }
                 Tipo::Driver(d) => explica(&d),
@@ -335,6 +335,10 @@ impl Terminal {
         for a in disco::lista("programas").unwrap_or_default().into_iter().filter(|a| !a.pasta) {
             let nome = mostravel(&a.nome);
             self.mostra_item(Alvo::Programa(a.nome), format_args!("{nome}  (do disco)"));
+        }
+        for a in disco::lista("programas/linux").unwrap_or_default().into_iter().filter(|a| !a.pasta) {
+            let nome = mostravel(&a.nome);
+            self.mostra_item(Alvo::Caminho(format!("programas/linux/{}", a.nome)), format_args!("{nome}  (Linux)"));
         }
         diz!("  Para comecar um: start e o nome, ou so o numero.");
     }
@@ -530,6 +534,7 @@ impl Terminal {
         diz!("  Tamanho:  {} bytes", a.tam);
         let Some((b, _)) = disco::le(&c, ARQUIVO_MAX) else { avisa!("Nao consegui ler esse arquivo."); return };
         match formatos::identifica(&a.nome, &b) {
+            Tipo::Pyxel if programa::de_linux(&c) => diz!("  Programa do Linux. Para comecar: start"),
             Tipo::Pyxel => diz!("  E um programa do Pyxel. Para comecar: start"),
             Tipo::Texto => diz!("  E um texto, com {} linhas", formatos::texto(&b).lines().count()),
             Tipo::Driver(d) => explica(&d),
@@ -637,6 +642,7 @@ impl Terminal {
             Discos => self.discos(),
             Placas => placas(false),
             Drivers => self.drivers(resto),
+            Memoria if resto == "quadros" => diz!("  {} quadros livres", memoria::livres()),
             Memoria => diz!("  {} MB livres", mb(memoria::livres())),
             Tempo => {
                 let ms = interrupcoes::agora();

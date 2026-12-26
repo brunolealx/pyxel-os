@@ -26,6 +26,7 @@ mod http;
 mod internet;
 mod interrupcoes;
 pub mod janela;
+mod linux;
 mod memoria;
 mod monte;
 mod mouse;
@@ -243,6 +244,7 @@ unsafe extern "sysv64" fn assume(partida: *const Partida) -> ! {
     memoria::instala(&mapa);
     paginas::instala(&mapa, quadro.as_ref(), guardas());
     tarefas::instala();
+    linux::instala();
     diz!("[kernel] tabelas de pagina proprias");
     let antes = memoria::livres();
     memoria::recupera(&mapa);

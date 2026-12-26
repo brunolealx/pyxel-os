@@ -1,0 +1,584 @@
+// ABI Linux x86-64. Uma tarefa por programa, sem arquivos nem entrega de sinais.
+use alloc::{boxed::Box, format, vec::Vec};
+use core::arch::{asm, x86_64::__cpuid};
+use super::falhas::{self, Quadro};
+use super::memoria::QUADRO;
+use super::paginas::{self, ANONIMA, DADOS, ESCRITA, NOVA, SEM_ACESSO, USUARIO};
+use super::programa::{confere, le_em, poe_no_programa, MONTE, PILHA_FIM};
+use super::tarefas::{self, Espera, Fim};
+use super::{interrupcoes, janela, relogio, sorte, terminal};
+use crate::{diz, sha::hmac};
+
+pub const PILHA_TAM: u64 = 8 << 20;
+const GUARDA: u64 = PILHA_FIM - PILHA_TAM - QUADRO;
+const FS_BASE: u32 = 0xC000_0100;
+const EFER: u32 = 0xC000_0080;
+// So entre SYSCALL e o quadro de interrupcao pronto, num unico nucleo.
+pub static mut PILHA: u64 = 0;
+pub static mut RSP_USUARIO: u64 = 0;
+
+unsafe fn le_msr(n: u32) -> u64 {
+    let (a, d): (u32, u32);
+    asm!("rdmsr", in("ecx") n, out("eax") a, out("edx") d, options(nostack));
+    a as u64 | (d as u64) << 32
+}
+
+unsafe fn poe_msr(n: u32, v: u64) {
+    asm!("wrmsr", in("ecx") n, in("eax") v as u32, in("edx") (v >> 32) as u32, options(nostack));
+}
+
+fn tem_syscall() -> bool { __cpuid(0x8000_0001).edx & (1 << 11) != 0 }
+
+pub fn disponivel() -> bool {
+    if !tem_syscall() { diz!("  Este processador nao tem SYSCALL para rodar programas do Linux."); return false; }
+    if __cpuid(0x8000_0001).edx & (1 << 20) == 0 { diz!("  Para rodar programas do Linux preciso da protecao NX."); return false; }
+    true
+}
+
+/// Depois da GDT e antes do primeiro programa, com as interrupcoes desligadas.
+pub unsafe fn instala() {
+    if !tem_syscall() { return; }
+    poe_msr(0xC000_0081, (falhas::CODIGO as u64) << 32 | ((falhas::CODIGO_USUARIO - 16) as u64) << 48);
+    poe_msr(0xC000_0082, falhas::pyxel_syscall as *const () as u64);
+    poe_msr(0xC000_0084, 0x47700); // TF, IF, DF, IOPL, NT, AC
+    poe_msr(EFER, le_msr(EFER) | 1);
+}
+
+/// Com as interrupcoes desligadas. Um seletor de FS carregado em modo usuario
+/// pode ter zerado a base desde o ultimo arch_prctl.
+pub unsafe fn muda(topo: u64, de: Option<&mut Estado>, para: Option<&Estado>) {
+    PILHA = topo;
+    if let Some(e) = de { e.fs = le_msr(FS_BASE); }
+    asm!("mov fs, {0:x}", in(reg) 0u32, options(nostack));
+    poe_msr(FS_BASE, para.map_or(0, |e| e.fs));
+}
+
+pub struct Estado {
+    fs: u64,
+    fechado: [bool; 3],
+    linha: [u8; 1024],
+    fim: usize,
+    pronta: bool,
+    acoes: [[u8; 32]; 64],
+    mascara: u64,
+    alternativa: [u64; 3],
+    tid: u64,
+    sorte: [u8; 32],
+    avisos: Vec<u64>,
+}
+
+fn estado() -> &'static mut Estado { tarefas::atual().linux.as_deref_mut().unwrap() }
+
+/// As strings ficam acima dos vetores. A pagina antes da pilha fica sempre livre.
+pub fn pilha(nome: &str, mut texto: &str, inicio: u64, tabela: u64, n: u64) -> Option<(u64, Box<Estado>)> {
+    let bytes = sorte::sorteia::<48>();
+    let aleatorio = PILHA_FIM - 16;
+    poe_no_programa(aleatorio, &bytes[..16])?;
+    let mut topo = aleatorio;
+    let mut guarda = |s: &str| {
+        topo = topo.checked_sub(s.len() as u64 + 1)?;
+        poe_no_programa(topo, s.as_bytes())?; // ja tem o zero no fim
+        Some(topo)
+    };
+    let arquivo = guarda(nome)?;
+    let mut v = alloc::vec![0, arquivo];
+    while !texto.is_empty() {
+        let (arg, resto) = terminal::separa(texto);
+        v.push(guarda(arg)?);
+        texto = resto;
+    }
+    v[0] = v.len() as u64 - 1;
+    v.extend([0, guarda("LANG=C")?, 0]);
+    // PHDR, PHENT, PHNUM, PAGESZ, BASE, ENTRY, ids, HWCAP, SECURE, RANDOM, EXECFN, NULL
+    v.extend([3, tabela, 4, 56, 5, n, 6, QUADRO, 7, 0, 9, inicio,
+        11, 1000, 12, 1000, 13, 1000, 14, 1000, 16, __cpuid(1).edx as u64,
+        23, 0, 25, aleatorio, 31, arquivo, 0, 0]);
+    let rsp = (topo - v.len() as u64 * 8) & !15;
+    for (i, a) in v.iter().enumerate() { poe_no_programa(rsp + i as u64 * 8, &a.to_le_bytes())?; }
+    Some((rsp, Box::new(Estado {
+        fs: 0, fechado: [false; 3], linha: [0; 1024], fim: 0, pronta: false,
+        acoes: [[0; 32]; 64], mascara: 0, alternativa: [0, 2, 0], tid: 0,
+        sorte: bytes[16..].try_into().ok()?, avisos: Vec::new(),
+    })))
+}
+
+type Resultado<T = u64> = Result<T, i64>;
+const EPERM: i64 = 1;
+const EIO: i64 = 5;
+const EBADF: i64 = 9;
+const ENOMEM: i64 = 12;
+const EACCES: i64 = 13;
+const EFAULT: i64 = 14;
+const EINVAL: i64 = 22;
+const ENOTTY: i64 = 25;
+const ENOSYS: i64 = 38;
+const MAX: u64 = 1 << 20;
+
+fn le<const N: usize>(p: u64) -> Resultado<[u8; N]> {
+    let mut b = [0; N];
+    le_em(p, &mut b).ok_or(EFAULT)?;
+    Ok(b)
+}
+
+fn poe(p: u64, b: &[u8]) -> Resultado {
+    poe_no_programa(p, b).ok_or(EFAULT)?;
+    Ok(0)
+}
+
+fn numeros<const N: usize>(p: u64) -> Resultado<[u64; N]> {
+    confere(p, N as u64 * 8, false).ok_or(EFAULT)?;
+    let mut v = [0; N];
+    for (i, a) in v.iter_mut().enumerate() { *a = u64::from_le_bytes(le(p + i as u64 * 8)?); }
+    Ok(v)
+}
+
+fn devolve(p: u64, v: &[u64]) -> Resultado {
+    confere(p, v.len() as u64 * 8, true).ok_or(EFAULT)?;
+    for (i, a) in v.iter().enumerate() { poe(p + i as u64 * 8, &a.to_le_bytes())?; }
+    Ok(0)
+}
+
+// A cada trecho as tabelas ja estao coerentes. Se Ctrl+C fechar a tarefa,
+// limpa_usuario encontra ali ate os quadros de um mmap ainda em andamento.
+fn pausa() { interrupcoes::sem_interrupcoes(tarefas::confere_vez); }
+
+const LIMITE: u64 = 256 << 20;
+fn paginas(de: u64, fim: u64) -> impl Iterator<Item = u64> {
+    (de..fim).step_by(QUADRO as usize).inspect(move |a| {
+        if *a != de && (*a - de) % (256 * QUADRO) == 0 { pausa(); }
+    })
+}
+
+fn faixa(de: u64, tam: u64) -> Resultado {
+    if de % QUADRO != 0 { return Err(EINVAL); }
+    if tam > LIMITE { return Err(ENOMEM); }
+    let fim = de.checked_add(tam.next_multiple_of(QUADRO)).ok_or(ENOMEM)?;
+    if de < USUARIO || fim > paginas::FIM || de <= GUARDA && fim > GUARDA { return Err(ENOMEM); }
+    Ok(fim)
+}
+
+fn protecao(prot: u64) -> Resultado {
+    if prot & !7 != 0 { return Err(EINVAL); }
+    if prot & 6 == 6 { return Err(EACCES); }
+    Ok(match prot {
+        0 => SEM_ACESSO,
+        2 | 3 => DADOS | ESCRITA,
+        1 => DADOS,
+        _ => paginas::CODIGO,
+    })
+}
+
+// Primeiro reserva os buracos. Um erro, inclusive em MAP_FIXED, deixa as
+// paginas antigas intactas. So na segunda passagem troca e zera as antigas.
+fn mapeia(de: u64, fim: u64, jeito: u64, substitui: bool) -> Resultado {
+    for a in paginas(de, fim) {
+        if paginas::jeito_do_usuario(a).is_some() {
+            if substitui { continue; }
+        } else if paginas::da_ao_usuario(a, NOVA | SEM_ACESSO).is_some() { continue; }
+        for b in paginas(de, a) {
+            if paginas::jeito_do_usuario(b).is_some_and(|j| j & NOVA != 0) { paginas::retira(b); }
+        }
+        return Err(ENOMEM);
+    }
+    for a in paginas(de, fim) {
+        let nova = paginas::jeito_do_usuario(a).unwrap() & NOVA != 0;
+        paginas::protege(a, jeito | ANONIMA, !nova);
+    }
+    Ok(de)
+}
+
+fn livre(tam: u64) -> Resultado {
+    let inicio = USUARIO + (1 << 30);
+    let mut de = inicio;
+    for a in paginas(inicio, inicio + (1 << 30)) {
+        if paginas::jeito_do_usuario(a).is_some() { de = a + QUADRO; }
+        if a + QUADRO - de >= tam { return Ok(de); }
+    }
+    Err(ENOMEM)
+}
+
+fn mmap(a: u64, tam: u64, prot: u64, marcas: u64, offset: u64) -> Resultado {
+    const FIXO: u64 = 0x10;
+    const SEM_TROCA: u64 = 0x100000;
+    if tam == 0 || offset % QUADRO != 0 { return Err(EINVAL); }
+    if tam > LIMITE { return Err(ENOMEM); }
+    if marcas & 0x20 == 0 { return Err(EBADF); }
+    // MAP_PRIVATE | MAP_ANONYMOUS, mais STACK, NORESERVE e as duas formas fixas
+    if marcas & !(FIXO | SEM_TROCA | 0x20000 | 0x4000) != 0x22 { return Err(EINVAL); }
+    let jeito = protecao(prot)?;
+    let fixo = marcas & (FIXO | SEM_TROCA) != 0;
+    let tam = tam.next_multiple_of(QUADRO);
+    let de = if fixo { a } else {
+        let sugestao = a & !(QUADRO - 1);
+        match faixa(sugestao, tam) {
+            Ok(fim) if paginas(sugestao, fim).all(|p| paginas::jeito_do_usuario(p).is_none()) => sugestao,
+            _ => livre(tam)?,
+        }
+    };
+    let fim = faixa(de, tam)?;
+    if marcas & SEM_TROCA != 0 && paginas(de, fim).any(|p| paginas::jeito_do_usuario(p).is_some()) {
+        return Err(17); // EEXIST
+    }
+    mapeia(de, fim, jeito, fixo)
+}
+
+fn munmap(de: u64, tam: u64) -> Resultado {
+    if tam == 0 { return Err(EINVAL); }
+    let fim = faixa(de, tam).map_err(|_| EINVAL)?;
+    for a in paginas(de, fim) { paginas::retira(a); }
+    Ok(0)
+}
+
+fn mprotect(de: u64, tam: u64, prot: u64) -> Resultado {
+    let fim = faixa(de, tam)?;
+    let jeito = protecao(prot)?;
+    // Inclui o RELRO que a musl fecha depois de se realocar.
+    if paginas(de, fim).any(|p| paginas::jeito_do_usuario(p).is_none()) { return Err(ENOMEM); }
+    for a in paginas(de, fim) {
+        let antes = paginas::jeito_do_usuario(a).unwrap();
+        paginas::protege(a, jeito | (antes & ANONIMA), false);
+    }
+    Ok(0)
+}
+
+fn madvise(de: u64, tam: u64, dica: u64) -> Resultado {
+    let fim = faixa(de, tam)?;
+    if !matches!(dica, 0..=4 | 8 | 14..=17) { return Err(EINVAL); }
+    for a in paginas(de, fim) {
+        let jeito = paginas::jeito_do_usuario(a).ok_or(ENOMEM)?;
+        if matches!(dica, 4 | 8) && jeito & ANONIMA == 0 { return Err(EINVAL); }
+        if dica == 4 { paginas::protege(a, jeito, true); } // MADV_DONTNEED
+    }
+    Ok(0)
+}
+
+// brk devolve o limite anterior quando nao consegue crescer.
+fn brk(novo: u64) -> u64 {
+    let velho = tarefas::atual().monte_fim;
+    if !(MONTE..=MONTE + LIMITE).contains(&novo) { return velho; }
+    let (a, b) = (velho.next_multiple_of(QUADRO), novo.next_multiple_of(QUADRO));
+    if b > a && mapeia(a, b, DADOS | ESCRITA, false).is_err() { return velho; }
+    for p in paginas(b, a) { paginas::retira(p); }
+    tarefas::atual().monte_fim = novo;
+    novo
+}
+
+fn aberto(fd: u64) -> Resultado<usize> {
+    if fd >= 3 || estado().fechado[fd as usize] { return Err(EBADF); }
+    Ok(fd as usize)
+}
+
+fn tecla(c: u8) {
+    let e = estado();
+    match c {
+        b'\r' | b'\n' => {
+            e.linha[e.fim] = b'\n';
+            e.fim += 1;
+            e.pronta = true;
+            tarefas::escreve("\n");
+        }
+        4 => e.pronta = true, // Ctrl+D
+        8 | 127 if e.fim > 0 => {
+            e.fim -= 1;
+            tarefas::escreve("\x08 \x08");
+        }
+        32..=126 if e.fim + 1 < e.linha.len() => {
+            e.linha[e.fim] = c;
+            e.fim += 1;
+            tarefas::escreve((c as char).encode_utf8(&mut [0; 4]));
+        }
+        _ => {}
+    }
+}
+
+fn read(fd: u64, p: u64, tam: u64) -> Resultado {
+    if aberto(fd)? != 0 { return Err(EBADF); }
+    if tam > MAX { return Err(EINVAL); }
+    if tam == 0 { return Ok(0); }
+    confere(p, tam, true).ok_or(EFAULT)?;
+    while !estado().pronta {
+        tecla(tarefas::letra());
+        pausa();
+    }
+    let e = estado();
+    let n = e.fim.min(tam as usize);
+    poe(p, &e.linha[..n])?;
+    e.linha.copy_within(n..e.fim, 0);
+    e.fim -= n;
+    e.pronta = e.fim > 0;
+    Ok(n as u64)
+}
+
+fn poll(p: u64, n: u64, ms: i32) -> Resultado {
+    if n > 1024 { return Err(EINVAL); }
+    confere(p, n * 8, true).ok_or(EFAULT)?;
+    let inicio = interrupcoes::agora();
+    loop {
+        let mut prontos = 0;
+        for i in 0..n {
+            let a = p + i * 8;
+            let v = u64::from_le_bytes(le(a)?);
+            let fd = v as i32;
+            let eventos = (v >> 32) as u16;
+            let r: u16 = match fd {
+                ..0 => 0,
+                _ if aberto(fd as u64).is_err() => 32, // POLLNVAL
+                0 if eventos & 1 != 0 => {
+                    while !estado().pronta && tarefas::na_frente() {
+                        let Some(c) = interrupcoes::letra_pronta() else { break };
+                        tecla(c);
+                        pausa();
+                    }
+                    estado().pronta as u16
+                }
+                0 => 0,
+                _ => eventos & 4,
+            };
+            poe(a + 6, &r.to_le_bytes())?;
+            if r != 0 { prontos += 1; }
+        }
+        if prontos > 0 || ms >= 0 && interrupcoes::agora() - inicio >= ms as u64 { return Ok(prontos); }
+        interrupcoes::espera(1);
+    }
+}
+
+fn escreve(p: u64, tam: u64) -> Resultado {
+    let mut b = [0; 256];
+    let mut i = 0;
+    while i < tam {
+        let n = (tam - i).min(b.len() as u64) as usize;
+        le_em(p + i, &mut b[..n]).ok_or(EFAULT)?;
+        for c in &mut b[..n] {
+            if !matches!(*c, 32..=126 | 8 | 10 | 13) { *c = if *c == 9 { b' ' } else { b'?' }; }
+        }
+        tarefas::escreve(core::str::from_utf8(&b[..n]).unwrap());
+        i += n as u64;
+        pausa();
+    }
+    Ok(tam)
+}
+
+fn write(fd: u64, p: u64, tam: u64, vetor: bool) -> Resultado {
+    if aberto(fd)? == 0 { return Err(EBADF); }
+    if !vetor {
+        if tam > MAX { return Err(EINVAL); }
+        confere(p, tam, false).ok_or(EFAULT)?;
+        return escreve(p, tam);
+    }
+    if tam > 1024 { return Err(EINVAL); }
+    confere(p, tam * 16, false).ok_or(EFAULT)?;
+    let mut total = 0;
+    for i in 0..tam {
+        let [a, n] = numeros(p + i * 16)?;
+        if n > MAX - total { return Err(EINVAL); }
+        confere(a, n, false).ok_or(EFAULT)?;
+        total += n;
+    }
+    for i in 0..tam {
+        let [a, n] = numeros(p + i * 16)?;
+        escreve(a, n)?;
+    }
+    Ok(total)
+}
+
+fn fstat(fd: u64, p: u64) -> Resultado {
+    aberto(fd)?;
+    let mut v = [0; 18];
+    v[..8].copy_from_slice(&[1, 1, 1, 0o20600 | (1000 << 32), 1000, 0x500, 0, QUADRO]);
+    devolve(p, &v)
+}
+
+fn ioctl(fd: u64, ordem: u64, p: u64) -> Resultado {
+    aberto(fd)?;
+    if ordem != 0x5413 { return Err(ENOTTY); } // TIOCGWINSZ
+    let (colunas, linhas) = janela::tamanho();
+    devolve(p, &[linhas as u64 | (colunas as u64) << 16])
+}
+
+// Apenas guarda e devolve as configuracoes. Ctrl+C continua fechando
+// a tarefa e uma falha do processador continua sendo fatal para ela.
+fn acao(s: u64, nova: u64, velha: u64, tam: u64) -> Resultado {
+    if tam != 8 || !(1..=64).contains(&s) || nova != 0 && matches!(s, 9 | 19) { return Err(EINVAL); }
+    let v = (nova != 0).then(|| le(nova)).transpose()?;
+    let a = &mut estado().acoes[s as usize - 1];
+    if velha != 0 { poe(velha, a)?; }
+    if let Some(v) = v { *a = v; }
+    Ok(0)
+}
+
+fn mascara(como: u64, nova: u64, velha: u64, tam: u64) -> Resultado {
+    if tam != 8 { return Err(EINVAL); }
+    let m = estado().mascara;
+    let mut r = m;
+    if nova != 0 {
+        let v = u64::from_le_bytes(le(nova)?);
+        r = match como { 0 => m | v, 1 => m & !v, 2 => v, _ => return Err(EINVAL) };
+    }
+    if velha != 0 { devolve(velha, &[m])?; }
+    estado().mascara = r & !(1 << 8 | 1 << 18);
+    Ok(0)
+}
+
+fn alternativa(nova: u64, velha: u64) -> Resultado {
+    let mut pilha = estado().alternativa;
+    if nova != 0 {
+        let [de, marcas, tam] = numeros(nova)?;
+        pilha = match marcas as u32 {
+            2 => [0, 2, 0],
+            0 if tam < 2048 || tam > PILHA_TAM => return Err(ENOMEM),
+            0 => {
+                confere(de, tam, true).ok_or(EFAULT)?;
+                [de, 0, tam]
+            }
+            _ => return Err(EINVAL),
+        };
+    }
+    if velha != 0 { devolve(velha, &estado().alternativa)?; }
+    estado().alternativa = pilha;
+    Ok(0)
+}
+
+fn arch_prctl(ordem: u64, v: u64) -> Resultado {
+    match ordem {
+        0x1002 => {
+            if !(USUARIO..paginas::FIM).contains(&v) { return Err(EPERM); }
+            unsafe { poe_msr(FS_BASE, v); }
+            Ok(0)
+        }
+        0x1003 => devolve(v, &[unsafe { le_msr(FS_BASE) }]),
+        _ => Err(EINVAL),
+    }
+}
+
+fn relogio_ms(id: u64) -> Resultado {
+    use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    use super::certificado::minutos;
+    static ORIGEM: AtomicU64 = AtomicU64::new(0);
+    let agora = interrupcoes::agora();
+    match id {
+        0 | 5 => {
+            // CMOS como esta na placa, sem correcao de fuso. Entre segundos,
+            // o mesmo contador monotono que o resto do sistema usa.
+            if ORIGEM.load(Relaxed) == 0 {
+                let h = relogio::le().ok_or(EIO)?;
+                let m = minutos(h.ano.into(), h.mes.into(), h.dia.into(), h.hora.into(), h.minuto.into());
+                let s = (m - minutos(1970, 1, 1, 0, 0)) as u64 * 60 + h.segundo as u64;
+                ORIGEM.store(s * 1000 - agora, Relaxed);
+            }
+            Ok(ORIGEM.load(Relaxed) + agora)
+        }
+        1 | 4 | 6 | 7 => Ok(agora),
+        _ => Err(EINVAL),
+    }
+}
+
+fn dorme(id: u64, modo: u64, p: u64) -> Resultado {
+    if !matches!(id, 0 | 1 | 7) || modo > 1 { return Err(EINVAL); }
+    let [s, ns] = numeros(p)?;
+    if (s as i64) < 0 || ns >= 1_000_000_000 { return Err(EINVAL); }
+    let ms = s.saturating_mul(1000).saturating_add(ns.div_ceil(1_000_000));
+    interrupcoes::espera(if modo == 1 { ms.saturating_sub(relogio_ms(id)?) } else { ms });
+    Ok(0)
+}
+
+fn aleatorio(p: u64, tam: u64, marcas: u64) -> Resultado {
+    if tam > MAX || marcas & !7 != 0 || marcas & 6 == 6 { return Err(EINVAL); }
+    confere(p, tam, true).ok_or(EFAULT)?;
+    // O gerador do kernel deu a cada programa uma semente separada do AT_RANDOM.
+    for i in (0..tam).step_by(32) {
+        let chave = estado().sorte;
+        estado().sorte = hmac(&chave, &[b"depois"]);
+        poe(p + i, &hmac(&chave, &[b"sai"])[..(tam - i).min(32) as usize])?;
+        if i % QUADRO == 0 { pausa(); }
+    }
+    Ok(tam)
+}
+
+fn limite(pid: u64, recurso: u64, novo: u64, velho: u64) -> Resultado {
+    if pid != 0 && pid != tarefas::atual().numero { return Err(3); } // ESRCH
+    let max = match recurso {
+        2 => LIMITE, 3 => PILHA_TAM, 4 => 0, 6 => 1, 7 => 3,
+        _ => return Err(EINVAL),
+    };
+    if novo != 0 { return Err(EPERM); }
+    if velho != 0 { devolve(velho, &[max, max])?; }
+    Ok(0)
+}
+
+fn uname(p: u64) -> Resultado {
+    let mut b = [0; 65 * 6];
+    for (parte, s) in b.chunks_mut(65).zip(["Pyxel", "pyxel", env!("CARGO_PKG_VERSION"), "Pyxel OS", "x86_64", ""]) {
+        parte[..s.len()].copy_from_slice(s.as_bytes());
+    }
+    poe(p, &b)
+}
+
+fn falta(n: u64) -> Resultado {
+    let nome = match n {
+        2 => " open", 4 => " stat", 6 => " lstat", 8 => " lseek", 17 => " pread64", 19 => " readv",
+        21 => " access", 22 => " pipe", 25 => " mremap", 35 => " nanosleep", 41 => " socket",
+        56 => " clone", 57 => " fork", 58 => " vfork", 59 => " execve", 61 => " wait4", 62 => " kill",
+        72 => " fcntl", 79 => " getcwd", 89 => " readlink", 97 => " getrlimit", 110 => " getppid",
+        158 => " arch_prctl", 200 => " tkill", 202 => " futex", 204 => " sched_getaffinity",
+        234 => " tgkill", 257 => " openat", 262 => " newfstatat", 273 => " set_robust_list",
+        332 => " statx", 334 => " rseq", 435 => " clone3", _ => "",
+    };
+    // Limita o registro de numeros inventados para nao esgotar o monte.
+    let v = &mut estado().avisos;
+    if v.len() < 1024 && !v.contains(&n) {
+        v.push(n);
+        tarefas::escreve(&format!("[Linux] chamada {n}{nome} ainda nao implementada\n"));
+    }
+    Err(ENOSYS)
+}
+
+fn executa(q: &Quadro) -> Resultado {
+    let (a, b, c, d) = (q.rdi, q.rsi, q.rdx, q.r10);
+    match q.rax {
+        0 => read(a, b, c),
+        1 | 20 => write(a, b, c, q.rax == 20),
+        3 => { let i = aberto(a)?; estado().fechado[i] = true; Ok(0) }
+        5 => fstat(a, b),
+        7 => poll(a, b, c as i32),
+        9 => mmap(a, b, c, d, q.r9),
+        10 => mprotect(a, b, c),
+        11 => munmap(a, b),
+        12 => Ok(brk(a)),
+        13 => acao(a, b, c, d),
+        14 => mascara(a, b, c, d),
+        16 => ioctl(a, b, c),
+        24 => { tarefas::cede(Espera::Nada); Ok(0) }
+        28 => madvise(a, b, c),
+        35 => dorme(1, 0, a),
+        39 | 186 => Ok(tarefas::atual().numero),
+        60 | 231 => tarefas::fecha_atual(Fim::Saiu(a as u8)),
+        63 => uname(a),
+        96 => {
+            let t = relogio_ms(0)?;
+            if a != 0 { devolve(a, &[t / 1000, t % 1000 * 1000])?; }
+            if b != 0 { devolve(b, &[0])?; }
+            Ok(0)
+        }
+        102 | 104 | 107 | 108 => Ok(1000),
+        131 => alternativa(a, b),
+        158 => arch_prctl(a, b),
+        218 => {
+            if a != 0 { confere(a, 4, true).ok_or(EFAULT)?; }
+            estado().tid = a;
+            Ok(tarefas::atual().numero)
+        }
+        228 => { let t = relogio_ms(a)?; devolve(b, &[t / 1000, t % 1000 * 1_000_000]) }
+        229 => { relogio_ms(a)?; if b == 0 { Ok(0) } else { devolve(b, &[0, 1_000_000]) } }
+        230 => dorme(a, b, c),
+        302 => limite(a, b, c, d),
+        318 => aleatorio(a, b, c),
+        n => falta(n),
+    }
+}
+
+pub fn chamada(q: &mut Quadro) {
+    unsafe { asm!("sti", options(nostack)); }
+    q.rax = executa(q).unwrap_or_else(|errno| (-errno) as u64);
+    unsafe { asm!("cli", options(nostack)); }
+    tarefas::confere_vez();
+}
