@@ -680,8 +680,9 @@ impl Tomada {
             }
         }
         if c.mandou_fin && c.voo == 0 && c.recebeu_fin {
-            self.fase = Fase::Tempo;
             c.vence = agora + 2000;
+            c.saida = VecDeque::new(); // tudo ja foi confirmado
+            self.fase = Fase::Tempo;
         }
     }
 }

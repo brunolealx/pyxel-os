@@ -40,7 +40,7 @@ fn udp() -> Resultado {
     manda_para(CLIENTE, estranho, b"engano", origem, p)?;
     manda(CLIENTE, a, b"primeiro")?;
     manda(CLIENTE, a, b"")?;
-    passo();
+    assenta();
     let mut buf = [0; 16];
     confere!(le(CLIENTE, a, &mut buf) == Err(EAGAIN));
     confere!(le_de(SERVIDOR, b, &mut buf[..2]) == Err(EMSGSIZE));
@@ -49,7 +49,7 @@ fn udp() -> Resultado {
     for i in 0..DATAGRAMAS { manda_para(SERVIDOR, b, &[i as u8], origem, p)?; }
     confere!(manda_para(SERVIDOR, b, b"x", origem, p) == Err(EAGAIN));
     fecha_do(SERVIDOR);
-    passo();
+    assenta();
     for i in 0..DATAGRAMAS { confere!(le(CLIENTE, a, &mut buf)? == 1 && buf[0] == i as u8); }
     confere!(le(CLIENTE, a, &mut buf) == Err(EAGAIN));
     fecha_do(CLIENTE);
@@ -184,6 +184,8 @@ fn pacotes() -> Resultado {
 }
 
 fn passo() { espera(1); cuida(); }
+// Cada volta manda pouco, e divide a vez com o que sobrou de conversas anteriores
+fn assenta() { for _ in 0..12 { passo(); } }
 
 fn local_tcp() -> Resultado {
     let s = abre_tcp(SERVIDOR)?;
@@ -194,19 +196,19 @@ fn local_tcp() -> Resultado {
     confere!(prende(CLIENTE, a, AQUI, porta) == Err(EADDRINUSE));
     liga(CLIENTE, a, AQUI, porta)?;
     confere!(resultado(CLIENTE, a).is_none());
-    passo();
+    assenta();
     confere!(resultado(CLIENTE, a) == Some(Err(ECONNREFUSED)) && estado(CLIENTE, a)? & ERRO != 0);
     confere!(erro(CLIENTE, a)? == ECONNREFUSED && erro(CLIENTE, a)? == 0);
     fecha(CLIENTE, a)?;
     escuta(SERVIDOR, s, 1)?;
     for _ in 0..2 { liga(CLIENTE, abre_tcp(CLIENTE)?, AQUI, porta)?; }
-    passo();
+    assenta();
     confere!(estado(SERVIDOR, s)? & LER != 0);
     confere!(aceita(SERVIDOR, s)?.is_some() && aceita(SERVIDOR, s)?.is_none());
     confere!(pilha().todas.iter().any(|t| t.dono == CLIENTE && t.fase == Fase::Falhou(ECONNREFUSED)));
     fecha_do(CLIENTE);
     fecha_do(SERVIDOR);
-    passo();
+    assenta();
     Ok(())
 }
 
@@ -250,7 +252,12 @@ fn conversa(porta: Option<u16>) -> Resultado {
     for &a in &clientes { resultado(CLIENTE, a).ok_or(ETIMEDOUT)??; }
     if !fora {
         for _ in 0..4 {
-            let b = aceita(SERVIDOR, servidor)?.ok_or(EAGAIN)?;
+            // Quem ligou sabe que abriu um passo antes de quem aceita
+            let b = loop {
+                if let Some(b) = aceita(SERVIDOR, servidor)? { break b; }
+                if agora() > fim { return Err(ETIMEDOUT); }
+                passo();
+            };
             let de = de_la(SERVIDOR, b)?;
             let i = clientes.iter().position(|&a| daqui(CLIENTE, a) == Ok(de)).ok_or(EINVAL)?;
             pares[i] = b;

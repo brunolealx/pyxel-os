@@ -40,8 +40,19 @@ Na ficha, uma linha por coisa, `nome = valor`. Hoje só `para` vale: `para = lin
 
 O FAT não tem donos nem permissões: quem guarda essas regras é o kernel. Em outro computador, o Windows mexe no pendrive como quiser.
 
+## O que um programa de Linux vê
+
+Um programa de Linux começa em `/`. Para um programa chamado `notas`, essa raiz é `dados/notas`. Se ele criar `/.config/cor`, a pessoa pode abrir o arquivo no terminal com `open dados/notas/.config/cor`.
+
+O `..` para na raiz. Mesmo `../../eu` só procura uma pasta chamada `eu` dentro de `dados/notas`. O programa não escolhe outro disco. O kernel confere os nomes ao receber o caminho e o terminal confere de novo antes de usar o FAT. Se o programa vier de fora de `programas`, a raiz fica vazia e só para leitura.
+
+O programa pode abrir até 64 descritores, contando teclado e saídas. Cada arquivo aberto cabe inteiro na memória, até 16 MB por arquivo e 32 MB no total por programa. Duas cópias do mesmo programa veem o mesmo conteúdo. Se uma apagar o arquivo, quem já o abriu ainda pode usá-lo até fechar.
+
+O terminal grava quando a última abertura é fechada ou quando o programa pede para sincronizar. Se o programa sair, falhar ou for parado com Ctrl+C, o terminal grava o que ficou pendente antes do próximo comando. Se o disco recusar, aparece um aviso.
+
+Os nomes `/dev/null`, `/dev/zero`, `/dev/tty`, `/dev/random` e `/dev/urandom` funcionam sem criar arquivos no disco. Os nomes no FAT seguem as regras do disco, inclusive para maiúsculas e minúsculas. Ainda não há links nem permissões de Linux.
+
 ## Ainda não existe
 
 - A ficha dizer o que o programa pode usar (internet, um arquivo de `eu`), com a pessoa aceitando.
-- Programas de Linux com arquivos. Eles vão ver uma pasta raiz de mentira, dentro de `dados/NOME`, e não a casa.
 - Uma lixeira, para apagar ter volta.

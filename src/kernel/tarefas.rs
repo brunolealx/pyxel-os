@@ -4,7 +4,7 @@
 //
 // Um programa do Linux pode ter varios fios (threads): cada fio e uma tarefa, e o `grupo` diz qual e a primeira
 // dele. O que e do programa inteiro, como a memoria e o nome, fica na primeira, que so solta a vaga no fim.
-use alloc::{boxed::Box, format, string::String, vec::Vec};
+use alloc::{boxed::Box, format, string::String};
 use core::arch::{asm, global_asm};
 use core::mem::{size_of, take};
 use core::ptr::{addr_of, addr_of_mut};
@@ -18,7 +18,7 @@ use crate::{diz, escreve};
 
 const TERMINAL: usize = 0;
 const MAX: usize = 64;
-const PROGRAMAS_MAX: usize = 15;
+pub const PROGRAMAS_MAX: usize = 15;
 const VEZ: u64 = 5; // batidas do timer, que sao de 1 ms
 const LINHA_MAX: usize = 200; // de um programa que esta atras
 
@@ -40,6 +40,7 @@ pub enum Espera {
     Frente,
     /// O terminal mexer no disco por ela
     Disco,
+    Arquivos,
     /// Outro fio do programa acordar esta, ou chegar a hora
     Fio(u64),
     /// Mais nada: a primeira do grupo terminou antes dos outros fios
@@ -78,7 +79,7 @@ pub struct Tarefa {
     linha: String,
     // O que ela quer do disco, e o que veio. Ficam aqui porque ela pode ser parada enquanto espera.
     pub pedido: Option<Pedido>,
-    pub resposta: Option<Option<Vec<u8>>>,
+    pub resposta: Option<guardados::Resultado>,
     // Nunca se repete, para uma resposta atrasada nao ir para outra na mesma vaga
     pub numero: u64,
 }
@@ -114,6 +115,8 @@ fn grupo() -> usize { atual().grupo }
 pub fn programa() -> &'static mut Tarefa { tarefa(grupo()) }
 /// Os fios do programa que esta rodando, com o proprio
 pub fn fios() -> impl Iterator<Item = &'static mut Tarefa> { let g = grupo(); todas().filter(move |t| t.grupo == g && !matches!(t.espera, Espera::Nunca)) }
+/// O programa de que a tarefa `t` e um fio
+pub fn programa_de(t: &Tarefa) -> &'static Tarefa { tarefa(t.grupo) }
 pub fn no_terminal() -> bool { ATUAL.load(Relaxed) == TERMINAL }
 pub fn na_frente() -> bool { grupo() == FRENTE.load(Relaxed) }
 
@@ -194,6 +197,7 @@ fn pronta(i: usize) -> bool {
         Espera::Letra => chamado || frente && interrupcoes::tem_letra() || sinal(),
         Espera::Frente => chamado || frente,
         Espera::Disco => t.resposta.is_some(),
+        Espera::Arquivos => guardados::livre(),
         Espera::Fio(fim) => t.fio.acordado || interrupcoes::agora() >= fim || sinal(),
         Espera::Nunca => false,
     }
@@ -295,6 +299,7 @@ pub fn fecha_fio(codigo: u8) -> ! {
     let i = ATUAL.load(Relaxed);
     let t = tarefa(i);
     (t.pedido, t.resposta) = (None, None);
+    t.fio = linux::Fio::NOVO;
     unsafe { asm!("cli", options(nomem, nostack)); }
     if t.grupo == i { t.espera = Espera::Nunca; } else { t.nome = String::new(); t.viva = false; }
     despacha();
@@ -324,10 +329,12 @@ pub fn fecha(i: usize, fim: Fim) {
     }
     for f in todas().filter(|f| f.grupo == i) {
         f.viva = false;
+        guardados::sai(f.numero);
+        f.fio = linux::Fio::NOVO;
         (f.pedido, f.resposta) = (None, None);
         if !core::ptr::eq(f, t) { f.nome = String::new(); }
     }
-    t.linux = None;
+    if let Some(e) = t.linux.take() { e.arquivos.fecha(); }
     t.linha = String::new();
     let nome = take(&mut t.nome);
     if FRENTE.load(Relaxed) == i {
@@ -422,7 +429,7 @@ pub fn aberto(i: usize) -> bool { (1..MAX).contains(&i) && tarefa(i).viva && tar
 pub fn abertas() -> impl Iterator<Item = (usize, &'static str, usize, &'static str)> {
     (1..MAX).filter(|&i| aberto(i)).map(|i| {
         let t = tarefa(i);
-        let faz = match t.espera { Espera::Ate(_) => "dormindo", Espera::Letra => "espera voce digitar", Espera::Disco => "usando o disco", _ => "rodando" };
+        let faz = match t.espera { Espera::Ate(_) => "dormindo", Espera::Letra => "espera voce digitar", Espera::Disco | Espera::Arquivos => "usando o disco", _ => "rodando" };
         (i, t.nome.as_str(), t.espaco.quadros, faz)
     })
 }

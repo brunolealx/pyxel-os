@@ -9,7 +9,10 @@ pub type Feito<T = ()> = Result<T, &'static str>;
 
 const NAO_LI: &str = "Nao consegui ler o disco.";
 const NAO_GRAVEI: &str = "O disco nao aceitou a gravacao.";
-const CHEIO: &str = "Nao ha espaco no disco.";
+pub(super) const PASTA_CHEIA: &str = "Essa pasta esta cheia.";
+pub(super) const RAIZ_CHEIA: &str = "A pasta de cima desse disco esta cheia. Grave dentro de outra pasta.";
+pub(super) const SEM_MEMORIA: &str = "Nao ha memoria para isso.";
+pub(super) const CHEIO: &str = "Nao ha espaco no disco.";
 const ESTRAGADO: &str = "Esse disco esta com defeito na tabela de arquivos. Conserte em outro computador antes de gravar.";
 const PASTA_MAX: usize = 2 << 20;
 const ITEM: usize = 32;
@@ -30,6 +33,15 @@ pub fn nome_serve(nome: &str) -> Feito {
 /// O conteudo de uma pasta, do jeito que esta no disco, e em que setor esta cada pedaco
 struct Bruto { bytes: Vec<u8>, setores: Vec<u64> }
 
+impl Bruto {
+    fn copia(&self) -> Feito<Vec<u8>> {
+        let mut v = Vec::new();
+        v.try_reserve_exact(self.bytes.len()).map_err(|_| SEM_MEMORIA)?;
+        v.extend_from_slice(&self.bytes);
+        Ok(v)
+    }
+}
+
 impl Fat {
     fn grava_setores(&self, setor: u64, de: &[u8]) -> Feito {
         // Nem um defeito nos numeros da particao pode levar a gravacao para fora dela
@@ -49,6 +61,7 @@ impl Fat {
         let (mut bloco, mut pagina, mut qual) = (inicio, [0; SETOR], u64::MAX);
         loop {
             if !self.existe(bloco) || v.len() >= self.blocos as usize { return Err(ESTRAGADO); }
+            v.try_reserve(1).map_err(|_| SEM_MEMORIA)?;
             v.push(bloco);
             bloco = self.proximo(bloco, &mut pagina, &mut qual).ok_or(NAO_LI)?;
             if bloco >= self.fim() & !7 { return Ok(v); }
@@ -84,7 +97,7 @@ impl Fat {
 
     fn livres(&self, quantos: usize) -> Feito<Vec<u32>> {
         let mut v = Vec::new();
-        v.try_reserve_exact(quantos).map_err(|_| "Nao ha memoria para isso.")?;
+        v.try_reserve_exact(quantos).map_err(|_| SEM_MEMORIA)?;
         // Um numero inteiro de setores e de blocos, em qualquer tipo de FAT
         const PEDACO: usize = 96;
         let por_pedaco = PEDACO * SETOR * 8 / self.bits;
@@ -144,18 +157,24 @@ impl Fat {
             }
             feito += parte.len();
             i += n;
+            if feito % (1 << 20) < parte.len() { crate::kernel::guardados::pausa(); }
         }
         self.encadeia(&blocos)?;
         Ok(blocos.first().copied().unwrap_or(0))
     }
 
     fn encadeia(&self, blocos: &[u32]) -> Feito {
-        let mut m: Vec<(u32, u32)> = blocos.iter().enumerate().map(|(i, &b)| (b, blocos.get(i + 1).copied().unwrap_or(self.fim()))).collect();
+        let mut m = Vec::new();
+        m.try_reserve_exact(blocos.len()).map_err(|_| SEM_MEMORIA)?;
+        m.extend(blocos.iter().enumerate().map(|(i, &b)| (b, blocos.get(i + 1).copied().unwrap_or(self.fim()))));
         self.muda_tabela(&mut m)
     }
 
     fn solta(&self, inicio: u32) -> Feito {
-        let mut m: Vec<(u32, u32)> = self.elos(inicio)?.into_iter().map(|b| (b, 0)).collect();
+        let blocos = self.elos(inicio)?;
+        let mut m = Vec::new();
+        m.try_reserve_exact(blocos.len()).map_err(|_| SEM_MEMORIA)?;
+        m.extend(blocos.into_iter().map(|b| (b, 0)));
         self.muda_tabela(&mut m)
     }
 
@@ -170,7 +189,9 @@ impl Fat {
             for b in self.elos(if pasta == 0 { self.raiz_bloco } else { pasta })? { setores.extend((0..self.por_bloco as u64).map(|i| self.onde(b) + i)); }
         }
         if setores.len() * SETOR > PASTA_MAX { return Err(ESTRAGADO); }
-        let mut bytes = vec![0; setores.len() * SETOR];
+        let mut bytes = Vec::new();
+        bytes.try_reserve_exact(setores.len() * SETOR).map_err(|_| SEM_MEMORIA)?;
+        bytes.resize(setores.len() * SETOR, 0);
         for (s, p) in setores.iter().zip(bytes.chunks_exact_mut(SETOR)) { self.d.le(*s, p).ok_or(NAO_LI)?; }
         Ok(Bruto { bytes, setores })
     }
@@ -197,17 +218,18 @@ impl Fat {
         let onde = (0..itens).find(|&i| { seguidos = if livre(i) { seguidos + 1 } else { 0 }; seguidos == precisa }).map(|i| i + 1 - precisa);
         let Some(onde) = onde else {
             // A pasta cresce um bloco. A de cima dos discos antigos tem tamanho fixo.
-            if pasta == 0 && self.bits != 32 { return Err("A pasta de cima desse disco esta cheia. Grave dentro de outra pasta."); }
-            if b.bytes.len() + self.por_bloco * SETOR > PASTA_MAX { return Err("Essa pasta esta cheia."); }
+            if pasta == 0 && self.bits != 32 { return Err(RAIZ_CHEIA); }
+            if b.bytes.len() + self.por_bloco * SETOR > PASTA_MAX { return Err(PASTA_CHEIA); }
             let ultimo = *self.elos(if pasta == 0 { self.raiz_bloco } else { pasta })?.last().ok_or(ESTRAGADO)?;
             let novo = self.guarda(&vec![0; self.por_bloco * SETOR])?;
             self.muda_tabela(&mut [(ultimo, novo)])?;
+            drop(b);
             return self.anota(pasta, nome, jeito, inicio, tam);
         };
 
         let curto = nome_curto(nome, |c| b.bytes.chunks_exact(ITEM).take(usados).any(|e| e[0] != 0xE5 && e[11] != 0x0F && e[..11] == *c)).ok_or("Ha nomes parecidos demais nessa pasta.")?;
         let conta = curto.iter().fold(0u8, |s, &c| s.rotate_right(1).wrapping_add(c));
-        let antes = Bruto { bytes: b.bytes.clone(), setores: core::mem::take(&mut b.setores) };
+        let antes = Bruto { bytes: b.copia()?, setores: core::mem::take(&mut b.setores) };
         let fim = onde + precisa;
         if fim > usados && fim < itens { b.bytes[fim * ITEM..(fim + 1) * ITEM].fill(0); }
         for i in 0..precisa - 1 {
@@ -234,7 +256,7 @@ impl Fat {
 
     fn risca(&self, pasta: u32, a: &Arquivo) -> Feito {
         let b = self.bruto(pasta)?;
-        let mut novo = b.bytes.clone();
+        let mut novo = b.copia()?;
         let (de, ate) = a.lugar;
         if ate <= de || ate * ITEM > novo.len() { return Err(ESTRAGADO); }
         for i in de..ate { novo[i * ITEM] = 0xE5; }
@@ -254,7 +276,7 @@ impl Fat {
         self.elos(ja.inicio)?;
         let inicio = self.guarda(dados)?;
         let b = self.bruto(pasta)?;
-        let mut novo = b.bytes.clone();
+        let mut novo = b.copia()?;
         let i = ja.lugar.1.checked_sub(1).filter(|i| (i + 1) * ITEM <= novo.len()).ok_or(ESTRAGADO)?;
         preenche(&mut novo[i * ITEM..(i + 1) * ITEM], inicio, tam);
         self.grava_pasta(&b, &novo)?;
@@ -289,20 +311,36 @@ impl Fat {
 
     /// Muda o nome ou a pasta. O conteudo nao sai do lugar.
     pub fn muda(&self, pasta: u32, a: &Arquivo, para: u32, nome: &str) -> Feito {
+        self.renomeia(pasta, a, para, nome, None)
+    }
+
+    pub(super) fn renomeia(&self, pasta: u32, a: &Arquivo, para: u32, nome: &str, troca: Option<&Arquivo>) -> Feito {
         self.pode()?;
         nome_serve(nome)?;
-        self.anota(para, nome, if a.pasta { PASTA } else { NORMAL }, a.inicio, a.tam as u32)?;
+        if let Some(velho) = troca {
+            // Mesmo sem espaco para outra entrada, o destino continua valendo.
+            self.elos(velho.inicio)?;
+            let b = self.bruto(para)?;
+            let mut novo = b.copia()?;
+            let i = velho.lugar.1.checked_sub(1).ok_or(ESTRAGADO)?;
+            preenche(novo.get_mut(i * ITEM..(i + 1) * ITEM).ok_or(ESTRAGADO)?, a.inicio, a.tam as u32);
+            self.grava_pasta(&b, &novo)?;
+        } else {
+            self.anota(para, nome, if a.pasta { PASTA } else { NORMAL }, a.inicio, a.tam as u32)?;
+        }
         if a.pasta && pasta != para {
             // O `..` dela aponta para a pasta de cima
             let b = self.bruto(a.inicio)?;
-            let mut novo = b.bytes.clone();
-            if novo[ITEM..].starts_with(b"..         ") {
+            let mut novo = b.copia()?;
+            if novo.get(ITEM..).is_some_and(|b| b.starts_with(b"..         ")) {
                 novo[ITEM + 20..ITEM + 22].copy_from_slice(&((para >> 16) as u16).to_le_bytes());
                 novo[ITEM + 26..ITEM + 28].copy_from_slice(&(para as u16).to_le_bytes());
                 self.grava_pasta(&b, &novo)?;
             }
         }
-        self.risca(pasta, a)
+        self.risca(pasta, a)?;
+        if let Some(velho) = troca { self.solta(velho.inicio)?; }
+        Ok(())
     }
 }
 

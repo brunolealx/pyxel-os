@@ -872,7 +872,9 @@ pub fn abre(mapa: &Mapa, limpo: bool) -> ! {
     t.mostra_menu();
     loop {
         super::tomadas::atende();
+        super::guardados::antes_do_comando();
         let linha = t.le_linha();
+        super::guardados::antes_do_comando();
         let linha = linha.trim();
         if linha.is_empty() { t.menu(); continue; }
         if core::mem::take(&mut t.no_menu) {
