@@ -174,7 +174,8 @@ impl Motor for Pro100 {
     }
 
     fn recebe(&mut self, para: &mut [u8]) -> Option<usize> {
-        loop {
+        // Uma fila inteira de erros nao pode prender o kernel aqui.
+        for _ in 0..DE_RECEBER {
             unsafe {
                 let onde = self.lugar(self.prox);
                 let estado = || (onde as *const u16).read_volatile();
@@ -195,5 +196,6 @@ impl Motor for Pro100 {
                 if bom { return Some(tam); }
             }
         }
+        None
     }
 }

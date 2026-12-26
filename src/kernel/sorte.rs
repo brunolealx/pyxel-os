@@ -1,6 +1,5 @@
 // Numeros que ninguem adivinha, para as chaves do HTTPS. Junta o gerador do processador, quando ha, com o instante exato
 // de cada batida do timer: o relogio do processador e o da placa-mae nunca andam juntos ate o ultimo digito.
-use alloc::vec::Vec;
 use core::arch::{asm, x86_64};
 
 use super::{interrupcoes, relogio};
@@ -30,18 +29,18 @@ fn ciclos() -> u64 { unsafe { x86_64::_rdtsc() } }
 /// So o terminal chama
 pub fn sorteia<const N: usize>() -> [u8; N] {
     let gerador = do_processador();
-    let mut junto: Vec<u8> = gerador.iter().flatten().flat_map(|n| n.to_le_bytes()).collect();
+    // Pode ser a primeira tomada de um programa, ja com pouca memoria.
+    let estado = unsafe { &mut *core::ptr::addr_of_mut!(ESTADO) };
+    let mut s = Sha::novo();
+    s.poe(estado);
+    for n in gerador.iter().flatten() { s.poe(&n.to_le_bytes()); }
     for _ in 0..if gerador.is_some() { BATIDAS } else { SEM_GERADOR } {
         let antes = interrupcoes::agora();
         // O limite e para um computador sem timer
         for _ in 0..10_000_000 { if interrupcoes::agora() != antes { break; } core::hint::spin_loop(); }
-        junto.extend(ciclos().to_le_bytes());
+        s.poe(&ciclos().to_le_bytes());
     }
-    if let Some(h) = relogio::le() { junto.extend([h.ano as u8, h.mes, h.dia, h.hora, h.minuto, h.segundo]); }
-    let estado = unsafe { &mut *core::ptr::addr_of_mut!(ESTADO) };
-    let mut s = Sha::novo();
-    s.poe(estado);
-    s.poe(&junto);
+    if let Some(h) = relogio::le() { s.poe(&[h.ano as u8, h.mes, h.dia, h.hora, h.minuto, h.segundo]); }
     let agora = s.fim();
     *estado = hmac(&agora, &[b"depois"]);
     let mut r = [0; N];

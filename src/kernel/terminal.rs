@@ -543,7 +543,7 @@ impl Terminal {
         if !casa::aceita_de_fora(&c) { avisa!("O que vem da internet nao entra direto ai."); diz!("  Baixe em outra pasta e, se confiar, leve com: move X to PASTA"); return; }
         // Melhor saber antes de baixar
         let l = match disco::pode_criar(&c) { Ok(l) => l, Err(e) => { avisa!("{e}"); diz!("  Para dar outro nome: download {} to nome.txt", mostravel(dito)); return; } };
-        match internet::baixa(&mut self.conversa.rede, &e) {
+        match internet::baixa(&e) {
             Ok(b) => if conta(l.cria(&c, &b)) { diz!("  Guardado em /{}, com {} bytes", mostravel(&c), b.len()); },
             Err(e) => { diz!(""); avisa!("{e}"); }
         }
@@ -871,6 +871,7 @@ pub fn abre(mapa: &Mapa, limpo: bool) -> ! {
     let mut t = Terminal { vez: 0, pasta: String::new(), antes: Vec::new(), lista: Vec::new(), historia: Vec::new(), sugestao: String::new(), outra: None, conversa: Conversa::default(), no_menu: false, guiado: false, sai: false, opcoes: false };
     t.mostra_menu();
     loop {
+        super::tomadas::atende();
         super::guardados::antes_do_comando();
         let linha = t.le_linha();
         super::guardados::antes_do_comando();

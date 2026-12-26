@@ -3,7 +3,7 @@ use alloc::boxed::Box;
 
 use super::{Motor, MENOR};
 use crate::kernel::ate;
-use crate::kernel::interrupcoes::espera;
+use crate::kernel::interrupcoes::agora;
 use crate::kernel::pci::Placa;
 use crate::kernel::portas::{manda, manda_varios16, pega, pega_varios16};
 
@@ -58,7 +58,9 @@ impl Ne {
         let p = self.p;
         let v = pega(p + REINICIO);
         manda(p + REINICIO, v);
-        espera(2);
+        // Tambem reinicia no meio de recebe, onde nao se pode ceder.
+        let fim = agora() + 2;
+        while agora() < fim { core::hint::spin_loop(); }
         if !ate(100, || pega(p + AVISOS) & 0x80 != 0) { return None; }
         // De 16 em 16 bits, sem receber nem enviar, para ler o endereco
         for (r, v) in [(ORDEM, PARADA), (JEITO, 0x49), (QUANTOS, 0), (QUANTOS + 1, 0), (QUAIS_AVISOS, 0), (AVISOS, 0xFF), (JEITO_R, 0x20), (JEITO_E, 2)] { manda(p + r, v); }
