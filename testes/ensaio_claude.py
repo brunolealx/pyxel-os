@@ -10,6 +10,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 import kernel as k
 
 AQUI = Path("ensaio").absolute()
+LENTO = "LENTO" in os.environ  # sem a ajuda do processador, como em um computador devagar
 COMANDOS = r'''{"name":"Write","input":{"file_path":"/projeto/conta.sh","content":"#!/bin/sh\necho soma $((2+3))\n"}}
 sh /projeto/conta.sh; chmod +x /projeto/conta.sh; /projeto/conta.sh
 {"name":"Read","input":{"file_path":"/projeto/conta.sh"}}
@@ -40,7 +41,7 @@ def disco(nome, mb):
 class Pyxel:
     def __init__(self):
         shutil.copy(k.OVMF / "OVMF_VARS_4M.fd", AQUI / "vars.fd")
-        self.p = subprocess.Popen(["qemu-system-x86_64", "-accel", "kvm", "-accel", "tcg", "-m", "1200", "-cpu", "max", "-vga", "none", "-display", "none", "-serial", "stdio", "-no-reboot",
+        self.p = subprocess.Popen(["qemu-system-x86_64", *(["-accel", "tcg"] if LENTO else ["-accel", "kvm", "-accel", "tcg"]), "-m", "1200", "-cpu", "max", "-vga", "none", "-display", "none", "-serial", "stdio", "-no-reboot",
             "-drive", f"if=pflash,format=raw,readonly=on,file={k.OVMF}/OVMF_CODE_4M.fd", "-drive", f"if=pflash,format=raw,file={AQUI}/vars.fd",
             "-drive", f"if=none,id=a,format=raw,file=fat:rw:{AQUI}/boot", "-device", "virtio-blk-pci,drive=a,bootindex=0",
             "-drive", f"if=none,id=b,format=raw,file={AQUI}/dados.img", "-device", "virtio-blk-pci,drive=b",
@@ -62,8 +63,8 @@ class Pyxel:
 
     def entra(self):
         """Do comeco ate o prompt do kernel proprio. Uma tecla na abertura deixa o Pyxel na UEFI."""
-        self.faz("", r"pyxel> [^\n]*$", 90)
-        if "Pyxel no comando" not in self.txt: self.faz("kernel", r"Pyxel no comando(.*\n)*[^\n]*pyxel> $", 60)
+        self.faz("", r"pyxel> [^\n]*$", 240)
+        if "Pyxel no comando" not in self.txt: self.faz("kernel", r"Pyxel no comando(.*\n)*[^\n]*pyxel> $", 240)
         if "Pyxel no comando" not in self.txt: sys.exit("nao entrou no kernel:\n" + self.txt)
 
     def fecha(self): self.p.kill(); self.p.wait()
@@ -79,7 +80,7 @@ def main():
     p = Pyxel()
     p.entra()
     t = time.monotonic()
-    r = p.faz("install claude", r"\r\n(.*\n)*[^\n]*pyxel> $", 900) or ""
+    r = p.faz("install claude", r"\r\n(.*\n)*[^\n]*pyxel> $", 2400) or ""
     print(p.txt[-1500:]); print(f"instalou: {"instalado." in r}, em {time.monotonic() - t:.0f} s", flush=True)
     p.fecha()
     if "instalado." not in r: sys.exit(1)
@@ -95,14 +96,14 @@ def main():
             log = AQUI / "api.log"
             api = subprocess.Popen([sys.executable, str(Path(__file__).parent / "api_de_mentira.py"), str(porta), str(log), str(AQUI / "cmd.txt")], stderr=subprocess.DEVNULL)
             time.sleep(.5); t = time.monotonic()
-            r = p.faz(f"start busybox sh -c 'rm -rf /projeto; ANTHROPIC_BASE_URL=http://10.0.2.2:{porta} ANTHROPIC_API_KEY=teste-sem-valor /bin/claude-code -p oi --allowedTools Bash,Write,Edit,Read'", pronto, 150)
+            r = p.faz(f"start busybox sh -c 'rm -rf /projeto; ANTHROPIC_BASE_URL=http://10.0.2.2:{porta} ANTHROPIC_API_KEY=teste-sem-valor /bin/claude-code -p oi --allowedTools Bash,Write,Edit,Read'", pronto, 900 if LENTO else 150)
             api.kill(); api.wait()
             res = [x for x in log.read_text("utf-8").split("\n") if x.startswith("RESULTADO")]
             bom = r is not None and "Resposta de mentira" in r and len(res) == len(CERTOS) and all(re.search(q, x) for q, x in zip(CERTOS, res))
             print(f"ligada {v + 1}, conversa {c + 1}: {'ok' if bom else 'FALHOU'} em {time.monotonic() - t:.0f} s", flush=True)
             if not bom:
                 ruins += 1; print("\n".join(x[:400] for x in res)); print(p.txt[-3000:], flush=True); break
-            m = p.faz("memoria quadros", r"(\d+) quadros livres\r\n[^\n]*pyxel> $", 20)
+            m = p.faz("memoria quadros", r"(\d+) quadros livres\r\n[^\n]*pyxel> $", 240)
             if m: livres.append(int(re.search(r"(\d+) quadros", m)[1]))
         print("  quadros livres:", livres, flush=True)
         p.fecha()
