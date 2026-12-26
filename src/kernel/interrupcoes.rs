@@ -6,7 +6,8 @@ use core::sync::atomic::{AtomicU64, AtomicU8, AtomicUsize, Ordering::{Acquire, R
 
 use super::portas::{manda, pega};
 use super::tarefas::{self, Espera};
-use super::{serial, teclado, usb};
+use super::{apic, serial, teclado, usb};
+use crate::BootServices;
 
 // Primeiro vetor depois das excecoes do processador
 pub const VETOR: u64 = 32;
@@ -31,24 +32,15 @@ static TIQUES: AtomicU64 = AtomicU64::new(0);
 static INICIO: AtomicU64 = AtomicU64::new(0);
 static CICLOS_POR_MS: AtomicU64 = AtomicU64::new(1_000_000);
 
-// Mede o contador com o canal 2 do timer, o do alto-falante, por 50 ms
-unsafe fn mede_ciclos() {
-    const MS: u64 = 50;
-    let n = (PIT_HZ * MS / 1000) as u16;
-    let antes = pega(0x61);
-    manda(0x61, antes & !3 | 1);
-    manda(0x43, 0xB0);
-    manda(0x42, n as u8);
-    manda(0x42, (n >> 8) as u8);
-    let inicio = _rdtsc();
-    // Com limite: sem esse timer, fica o valor de um processador de 1 GHz
-    while pega(0x61) & 0x20 == 0 {
-        if _rdtsc() - inicio > 2_000_000_000 { INICIO.store(_rdtsc(), Relaxed); return; }
-    }
-    let fim = _rdtsc();
-    CICLOS_POR_MS.store(((fim - inicio) / MS).max(1), Relaxed);
+/// Mede o contador com o relogio da UEFI, que conhece o computador. So antes de sair dela.
+pub fn mede_ciclos(bs: &BootServices) {
+    const MS: u64 = 20;
+    let inicio = unsafe { _rdtsc() };
+    (bs.stall)(MS as usize * 1000);
+    let fim = unsafe { _rdtsc() };
+    // Nenhum processador de 64 bits tem menos de 100 MHz
+    CICLOS_POR_MS.store(((fim - inicio) / MS).max(100_000), Relaxed);
     INICIO.store(fim, Relaxed);
-    manda(0x61, antes);
 }
 
 // Quem poe e uma interrupcao, ou o kernel com elas desligadas; quem tira e o kernel
@@ -80,6 +72,7 @@ fn tira() -> Option<u8> {
 /// # Safety
 /// Com a IDT instalada, uma vez so.
 pub unsafe fn instala() -> bool {
+    apic::instala();
     // Os vetores que o PIC usa ao ligar sao os das excecoes: muda para depois delas
     for (porta, v) in [
         (PIC1, 0x11), (PIC2, 0x11),
@@ -95,21 +88,28 @@ pub unsafe fn instala() -> bool {
     manda(0x43, 0x34);
     manda(0x40, divisor as u8);
     manda(0x40, (divisor >> 8) as u8);
-    mede_ciclos();
     teclado::liga();
     serial::escuta();
     asm!("sti", options(nomem, nostack));
 
-    // Sem timer nao da para medir tempo: conta ciclos, mais de um decimo de segundo em qualquer PC
-    let inicio = _rdtsc();
-    while TIQUES.load(Relaxed) < 2 {
-        if _rdtsc() - inicio > 1_000_000_000 { return false; }
-        core::hint::spin_loop();
-    }
-    true
+    let bate = || {
+        let (antes, fim) = (TIQUES.load(Relaxed), agora() + 50);
+        while agora() < fim {
+            if TIQUES.load(Relaxed) >= antes + 2 { return true; }
+            core::hint::spin_loop();
+        }
+        false
+    };
+    if bate() { return true; }
+    // Muitos computadores novos desligam o timer antigo
+    manda(PIC1 + 1, pega(PIC1 + 1) | 1 << TIMER);
+    apic::bate(VETOR + TIMER as u64) && bate()
 }
 
 pub fn trata(vetor: u64) {
+    apic::fim(vetor);
+    // De ninguem: algo que a UEFI deixou ligado
+    if vetor >= VETOR + QUANTAS as u64 { return; }
     let irq = (vetor - VETOR) as u8;
     // 7 e 15 podem ser alarme falso: ai o PIC nao marca nada em servico e nao espera o fim
     if irq == 7 || irq == 15 {

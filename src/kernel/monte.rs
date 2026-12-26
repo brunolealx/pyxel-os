@@ -1,4 +1,5 @@
 // Memoria para Box, Vec e String: lista de buracos em ordem de endereco, que cresce com os quadros.
+// Os pedidos grandes sao quadros so deles, que voltam para todos quando acabam.
 use core::alloc::{GlobalAlloc, Layout};
 use core::ptr::{addr_of_mut, null_mut};
 
@@ -6,6 +7,11 @@ use super::memoria::{self, QUADRO};
 
 const GRAO: usize = 16;
 const CRESCE: usize = 64; // quadros por vez, no minimo
+const GRANDE: usize = CRESCE * QUADRO as usize;
+const RESERVA: usize = 1024; // quadros que um pedido grande nao pode gastar
+
+fn e_grande(l: &Layout) -> bool { l.size() >= GRANDE && l.align() <= QUADRO as usize }
+fn quadros_de(l: &Layout) -> usize { l.size().div_ceil(QUADRO as usize) }
 
 struct Buraco { tam: usize, prox: *mut Buraco }
 static mut BURACOS: *mut Buraco = null_mut();
@@ -65,6 +71,13 @@ unsafe fn poe(inicio: usize, tam: usize) {
 // Um nucleo so, e nenhuma interrupcao aloca. Sem memoria (ou ainda na UEFI), devolve nulo.
 unsafe impl GlobalAlloc for Monte {
     unsafe fn alloc(&self, l: Layout) -> *mut u8 {
+        if e_grande(&l) {
+            let n = quadros_de(&l);
+            if n + RESERVA > memoria::livres() { return null_mut(); }
+            let Some(q) = memoria::pega(n) else { return null_mut() };
+            TOTAL += n * QUADRO as usize;
+            return q as *mut u8;
+        }
         let Some(tam) = arredonda(l.size()) else { return null_mut() };
         let p = tira(tam, l.align());
         if !p.is_null() { return p; }
@@ -78,6 +91,11 @@ unsafe impl GlobalAlloc for Monte {
         tira(tam, l.align())
     }
     unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
+        if e_grande(&l) {
+            memoria::devolve(p as u64, quadros_de(&l));
+            TOTAL -= quadros_de(&l) * QUADRO as usize;
+            return;
+        }
         if let Some(tam) = arredonda(l.size()) { poe(p as usize, tam); }
     }
 }

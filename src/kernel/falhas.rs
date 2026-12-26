@@ -15,7 +15,6 @@ pub const CODIGO_USUARIO: u16 = 0x30 | 3;
 const FALHA_DUPLA: usize = 8;
 // A unica interrupcao que um programa pode chamar
 const CHAMADA: usize = interrupcoes::VETOR as usize + interrupcoes::QUANTAS;
-const VETORES: usize = CHAMADA + 1;
 
 // Pilha so da falha dupla, para quando a pilha normal for o problema
 const PILHA_TAM: usize = 16 * 1024;
@@ -75,7 +74,7 @@ global_asm!(
     "addq $16, %rsp",
     "iretq",
     trata = sym trata,
-    quantas = const VETORES,
+    quantas = const 256,
     options(att_syntax)
 );
 extern "C" { static pyxel_entradas: u8; }
@@ -115,6 +114,7 @@ extern "sysv64" fn trata(q: &mut Quadro) {
         diz!("[falha] ponto de parada capturado em {:#x}; seguindo", q.rip);
         return;
     }
+    janela::liberta();
     janela::cor(janela::AMARELO);
     diz!("\n[falha] {} (vetor {}, erro {:#x})", nome(q.vetor), q.vetor, q.erro);
     // Na falha dupla, o endereco e o da falha de pagina que nao coube na pilha
@@ -159,7 +159,7 @@ pub unsafe fn instala() {
 
     let entradas = addr_of!(pyxel_entradas) as u64;
     let idt = &mut *addr_of_mut!(IDT);
-    for (i, porta) in idt.iter_mut().take(VETORES).enumerate() {
+    for (i, porta) in idt.iter_mut().enumerate() {
         let e = entradas + i as u64 * 16;
         *porta = Porta {
             baixo: e as u16, seletor: CODIGO, ist: (i == FALHA_DUPLA) as u8, tipo: if i == CHAMADA { 0xEE } else { 0x8E },

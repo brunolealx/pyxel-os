@@ -142,11 +142,12 @@ impl Fat {
     fn corrente(&self, inicio: u32, max: usize) -> Option<Vec<u8>> {
         let (mut tudo, mut bloco, mut pagina, mut qual) = (Vec::new(), inicio, [0; SETOR], u64::MAX);
         let um = self.por_bloco * SETOR;
+        // De uma vez: crescer aos poucos gastaria o dobro da memoria
+        tudo.try_reserve_exact(max.checked_next_multiple_of(um)?).ok()?;
         while tudo.len() < max {
             // Fora da faixa e o fim. O `max` tambem para uma corrente em circulo.
             if bloco < 2 || bloco - 2 >= self.blocos { break; }
             let antes = tudo.len();
-            tudo.try_reserve(um).ok()?;
             tudo.resize(antes + um, 0);
             self.d.le(self.dados + (bloco - 2) as u64 * self.por_bloco as u64, &mut tudo[antes..])?;
             let onde = bloco as usize * if self.de_32 { 4 } else { 2 };

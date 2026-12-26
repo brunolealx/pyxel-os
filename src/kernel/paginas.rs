@@ -225,6 +225,8 @@ pub unsafe fn instala(mapa: &Mapa, quadro: Option<&tela::Quadro>, guardas: impl 
     }
     // PAT: o tipo 1, escolhido pelo bit VIDEO, passa a ser write-combining
     asm!("rdmsr", "and eax, 0xFFFF00FF", "or eax, 0x100", "wrmsr", in("ecx") 0x277u32, out("eax") _, out("edx") _, options(nostack));
+    // Sem paginas globais: as da UEFI continuariam valendo depois da troca
+    asm!("mov cr4, {}", in(reg) cr4 & !(1 << 7), options(nostack));
     asm!("mov cr3, {}", in(reg) topo, options(nostack));
     EM_USO = (raiz, dados);
 }

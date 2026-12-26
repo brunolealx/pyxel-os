@@ -89,7 +89,14 @@ pub fn instala() {
 pub fn cuida() {
     if !mudou() || CUIDANDO.swap(true, Relaxed) { return; }
     MUDOU.store(false, Relaxed);
-    for (c, portas) in xhci::portas() {
+    let vivos = xhci::portas();
+    // Um controlador que parou leva junto o que estava nele
+    while let Some(i) = aparelhos().iter().position(|a| !vivos.iter().any(|v| v.0 == a.lugar.controle)) {
+        aviso(&format!("  [usb: {} parou, com o controlador]", aparelhos()[i].nome));
+        let l = aparelhos()[i].lugar;
+        esquece(l);
+    }
+    for (c, portas) in vivos {
         for p in 1..=portas {
             let v = xhci::ve_porta(c, p);
             let lugar = Lugar { controle: c, raiz: p, rota: 0, nivel: 0, hub: 0, porta: p };
