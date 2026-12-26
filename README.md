@@ -13,6 +13,7 @@ Sistema operacional do Bruno, feito do zero em Rust (no_std, direto na UEFI).
 - v1.11 - abre em menos da metade do tempo, com disco virtio (precisa do `Pyxel.exe` novo)
 - v1.12 - USB: teclado, pendrive e hubs, que podem entrar e sair com o Pyxel ligado
 - v1.13 - sem o planeta no fundo
+- v1.14 - lê o SSD NVMe
 
 Nasceu em 25/12/2026. Arquitetura: interface, serviços, kernel e drivers em Rust; Assembly só no baixo nível.
 
@@ -21,8 +22,8 @@ Nasceu em 25/12/2026. Arquitetura: interface, serviços, kernel e drivers em Rus
 O kernel próprio fica em `src/kernel/`. Na abertura ele sai da UEFI e fica com o computador: memória, interrupções, timer, teclado, tela, rede, disco e energia. A janela é desenhada pelo mesmo `linux/programas/nucleo` da versão Linux.
 
 - Ele assume sozinho quando sabe usar a tela e a placa de rede (virtio, a do QEMU). Em outros computadores o Pyxel fica na UEFI, como antes, e o comando `kernel` passa para ele. Para ficar na UEFI no QEMU, segure `u` na abertura.
-- Aparelhos que ele conhece: teclados PS/2 e USB, rede virtio 1.0, discos virtio e IDE e pendrives com FAT16 ou FAT32, só para leitura. O USB é pelo controlador xHCI (USB 3), que também cuida dos aparelhos USB 1 e 2. Ainda não conhece mouse, SATA, NVMe nem placas de rede de verdade.
-- `arquivos pendrive`, `mostra pendrive/X` e `rodar pendrive/X` usam o pendrive; o segundo é `pendrive2`.
+- Aparelhos que ele conhece: teclados PS/2 e USB, rede virtio 1.0, discos virtio, IDE e NVMe e pendrives com FAT16 ou FAT32, só para leitura. O USB é pelo controlador xHCI (USB 3), que também cuida dos aparelhos USB 1 e 2. Ainda não conhece mouse, SATA, NTFS (a do Windows) nem placas de rede de verdade.
+- `arquivos pendrive`, `mostra pendrive/X` e `rodar pendrive/X` usam o pendrive; o segundo é `pendrive2`. Para o SSD, `ssd` no lugar.
 - Roda até 15 programas ao mesmo tempo, dos que vêm com o sistema ou da pasta `programas` do disco. Um programa só mexe na própria memória: se errar, só ele para. Como fazer um está em [`programas/`](programas/).
 
 Para compilar: `cargo build --release --target x86_64-unknown-uefi`. `python3 testes/kernel.py` testa tudo no QEMU, com uma ponte de mentira no lugar do Claude.

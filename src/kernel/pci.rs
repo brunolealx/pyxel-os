@@ -66,6 +66,9 @@ impl Placa {
     /// Controlador USB 3, o unico tipo que `xhci` sabe usar
     pub fn e_xhci(&self) -> bool { self.le(8) >> 8 == 0x0C_0330 }
 
+    /// SSD NVMe, com o jeito de conversar que todos eles usam
+    pub fn e_nvme(&self) -> bool { self.le(8) >> 8 == 0x01_0802 }
+
     pub fn nome(&self) -> &'static str {
         match (self.classe, self.tipo) {
             (1, 1) => "disco IDE",

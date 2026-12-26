@@ -3,7 +3,7 @@ use core::arch::asm;
 use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 use super::portas::{manda, manda16, pega, pega16};
-use super::{interrupcoes, paginas, teclado};
+use super::{interrupcoes, nvme, paginas, teclado};
 use crate::{Guid, SystemTable};
 
 static RAIZ: AtomicU64 = AtomicU64::new(0);
@@ -86,12 +86,14 @@ unsafe fn desliga_por_acpi() -> Option<()> {
 
 /// Volta se o computador nao obedecer
 pub fn desliga() {
+    nvme::despede();
     unsafe { desliga_por_acpi(); }
     interrupcoes::espera(1000);
 }
 
 /// Tres jeitos, do mais comum ao que nenhum processador recusa
 pub fn reinicia() -> ! {
+    nvme::despede();
     teclado::reinicia();
     interrupcoes::espera(500);
     unsafe {

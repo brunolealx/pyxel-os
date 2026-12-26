@@ -45,9 +45,11 @@ PENDRIVE = ["-drive", "if=none,id=pen,format=raw,readonly=on,file={t}/pendrive.i
 NO_USB = ["-device", "usb-storage,bus=x.0,drive=pen,id=p"]
 TECLADO_USB = ["-device", "usb-kbd,bus=x.0,id=k"]
 SEM_PS2 = ["-machine", "pc,i8042=off"]
+SSD = ["-drive", "if=none,id=ssd,format=raw,file={t}/pendrive.img"]
 LER_PENDRIVE = [("arquivos pendrive", r"pasta  programas\r+\n(.*\n)* +\d+  Um livro comprido.txt"), ("mostra pendrive/curto.txt", r"\nso isto\r"),
                 ("mostra pendrive/um livro comprido.txt", r"linha 2999 do livro\r\nfim do livr\?\r"), ("rodar pendrive/programas/testa codigo7", "codigo 7"), ("arquivos pendrive2", "Nao achei essa pasta")]
 LENTO = ["-drive", "if=none,id=pen,format=raw,readonly=on,file={t}/pendrive.img,throttling.bps-read=20000"]
+LER_SSD = [(c.replace("pendrive", "ssd"), r) for c, r in LER_PENDRIVE]
 TROCAS = 24
 TIRA_E_POE = [p for n in range(2, TROCAS + 1) for p in [(Monitor("device_del p"), r"\[usb: saiu pendrive"), (Monitor(f"device_add usb-storage,bus=x.0,drive=pen{n},id=p"), r"\[usb: pendrive"),
                                                        ("mostra pendrive/curto.txt", r"\nso isto\r")]]
@@ -63,6 +65,11 @@ APARELHOS = {
     "por e tirar": SEM_PS2 + XHCI,
     "tirar no meio da leitura": XHCI + LENTO + NO_USB + TECLADO_USB,
     "por e tirar com um programa na frente": SEM_PS2 + XHCI,
+    "SSD NVMe": SSD + ["-device", "nvme,serial=1,drive=ssd"],
+    "SSD NVMe que le pouco por vez": SSD + ["-device", "nvme,serial=1,drive=ssd,mdts=1"],
+    "SSD NVMe com pendrive": XHCI + PENDRIVE + NO_USB + ["-drive", "if=none,id=grande,format=raw,file={t}/grande.img", "-drive", "if=none,id=ssd,format=raw,file={t}/ssd.img",
+        "-device", "nvme,serial=1,id=n", "-device", "nvme-ns,bus=n,drive=grande,nsid=1,logical_block_size=4096,physical_block_size=4096", "-device", "nvme-ns,bus=n,drive=ssd,nsid=3"],
+    "abre pelo SSD, sem mais nada": ["-device", "nvme,serial=1,drive=boot,bootindex=0"],
     "dois controladores e aparelhos estranhos": XHCI + ["-device", "nec-usb-xhci,id=y", "-device", "usb-ehci", "-device", "usb-tablet,bus=x.0", "-device", "usb-kbd,bus=y.0"] + PENDRIVE
         + ["-device", "usb-bot,bus=y.0,id=b", "-device", "scsi-cd,bus=b.0,lun=0", "-device", "scsi-hd,bus=b.0,lun=1,drive=pen"],
 }
@@ -143,6 +150,10 @@ CASOS = {
     "por e tirar com um programa na frente": ("none", [("kernel", "pyxel> "), ("rodar testa laco", "rodando"), (Monitor("device_add usb-kbd,bus=x.0,id=k"), r"\[usb: teclado"), (["ctrl-c"], r"testa parado\]"),
                                               ("eco fim", r"\n  fim")], SAIU),
     "dois controladores e aparelhos estranhos": ("none", [("kernel", "pyxel> "), ("placas", r"USB antigo(.*\n)*.*ainda nao sei usar, (.*\n)*  pendrive de 80 MB")] + LER_PENDRIVE + [(TECLADO, r"\n  Oi_7&/\?;\\5Ab\r")], SAIU),
+    "SSD NVMe": ("std", [(None, "pyxel> "), ("placas", r"disco NVMe(.*\n)*  SSD NVMe de 80 MB")] + LER_SSD * 8 + [("prova memoria", "memoria certa|Pyxel parado")], SAIU + ["memoria certa"]),
+    "SSD NVMe que le pouco por vez": ("none", [("kernel", "pyxel> ")] + LER_SSD, SAIU),
+    "SSD NVMe com pendrive": ("none", [("kernel", "pyxel> "), ("placas", r"  pendrive de 80 MB\r\n  SSD NVMe de 80 MB\r\npyxel")] + LER_SSD + LER_PENDRIVE, SAIU),
+    "abre pelo SSD, sem mais nada": ("std", [(None, "pyxel> "), ("arquivos", "pasta  EFI"), ("mostra curto.txt", r"\nso isto\r"), ("rodar testa codigo7", "codigo 7"), ("reiniciar", "Reiniciando")], SAIU),
     "placas": ("none", [("kernel", "pyxel> "), ("placas", r"disco virtio de \d+ MB")], SAIU + ["1af4:1000  rede", "1af4:1001  disco"]),
     "desligar": ("std", [(None, "pyxel> "), ("sair", "desligando")], SAIU),
     "sem placa virtio": ("std", [(None, "")], []),
@@ -268,8 +279,8 @@ def disco_gpt(pasta, imagem):
     return f"format=raw,file={imagem}"
 
 
-DESLIGA = {"reiniciar", "desligar"}
-COM_ARQUIVOS = ("arquivos", "pendrive", "hubs", "tirar", "controladores")
+DESLIGA = {"reiniciar", "desligar", "abre pelo SSD, sem mais nada"}
+COM_ARQUIVOS = ("SSD", "arquivos", "pendrive", "hubs", "tirar", "controladores")
 
 
 def roda(nome):
@@ -303,6 +314,9 @@ def roda(nome):
         if extra:
             pendrive = disco_gpt(f"{t}/disco", f"{t}/pendrive.img")
             extra = [a.replace("{t}", t) for a in extra]
+            shutil.copy(f"{t}/pendrive.img", f"{t}/ssd.img")
+            shutil.copy(f"{t}/pendrive.img", f"{t}/grande.img")
+            antes = Path(f"{t}/pendrive.img").read_bytes()
         if "sem mais nada" in nome:
             disco = f"if=none,id=boot,{pendrive}"
         # O QEMU esquece um disco quando o aparelho dele sai: um para cada vez
@@ -388,6 +402,8 @@ def roda(nome):
                 livres = [int(n) for n in re.findall(r"\n  (\d+) MB livres", texto())]
                 if nome == "por e tirar" and max(livres, default=0) - min(livres, default=9) > 0:
                     faltou.append(f"memoria perdida: {livres} MB livres")
+                if extra and "sem mais nada" not in nome and any(Path(f"{t}/{i}.img").read_bytes() != antes for i in ("pendrive", "ssd", "grande")):
+                    faltou.append("o Pyxel escreveu em um disco")
                 parada = "Pyxel parado" in texto()
                 if video != "none" and precisa and q.poll() is None:
                     with socket.socket(socket.AF_UNIX) as m:
