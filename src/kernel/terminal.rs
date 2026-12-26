@@ -52,7 +52,7 @@ fn ajuda() {
 
 fn arquivos(pasta: &str) {
     let Some(mut lista) = disco::lista(pasta) else {
-        diz!("  Nao achei essa pasta em um disco que eu saiba ler (IDE, com FAT16 ou FAT32).");
+        diz!("  Nao achei essa pasta em um disco que eu saiba ler (virtio ou IDE, com FAT16 ou FAT32).");
         return;
     };
     lista.sort_by(|a, b| (!a.pasta, &a.nome).cmp(&(!b.pasta, &b.nome)));
@@ -98,7 +98,7 @@ fn escolhido(numero: &str) -> Option<usize> {
 
 fn placas() {
     for p in pci::placas() { diz!("  {:04x}:{:04x}  {}", p.marca, p.modelo, p.nome()); }
-    for setores in disco::tamanhos() { diz!("  disco IDE de {} MB", setores >> 11); }
+    for (tipo, setores) in disco::tamanhos() { diz!("  disco {tipo} de {} MB", setores >> 11); }
 }
 
 pub fn abre(mapa: &Mapa) -> ! {

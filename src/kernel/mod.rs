@@ -7,6 +7,7 @@ use core::ptr::{addr_of, addr_of_mut};
 
 use crate::{cor, print_str, tela, Handle, Sistema, SystemTable, AMARELO, BRANCO, CIANO, VERDE};
 
+mod bloco;
 mod disco;
 mod energia;
 mod falhas;
