@@ -1,7 +1,8 @@
-// Discos IDE, e os arquivos das particoes FAT16 e FAT32 deles. Este driver so le: nao existe
-// aqui nenhuma ordem que escreva no disco.
+// Discos, e os arquivos das particoes FAT16 e FAT32 deles. O driver dos
+// discos IDE fica aqui, e so le: nao existe nenhuma ordem que escreva no disco.
 use alloc::{string::String, vec, vec::Vec};
 
+use super::bloco;
 use super::interrupcoes::agora;
 use super::portas::{manda, pega, pega16};
 
@@ -14,11 +15,11 @@ const DADOS: u8 = 0x08;
 const DEFEITO: u8 = 0x21;
 
 #[derive(Clone, Copy)]
-struct Disco { porta: u16, segundo: u8, setores: u64, usa_48: bool }
+struct Ide { porta: u16, segundo: u8, setores: u64, usa_48: bool }
 
-impl Disco {
-    fn acha(porta: u16, segundo: u8) -> Option<Disco> {
-        let mut d = Disco { porta, segundo, setores: 0, usa_48: false };
+impl Ide {
+    fn acha(porta: u16, segundo: u8) -> Option<Ide> {
+        let mut d = Ide { porta, segundo, setores: 0, usa_48: false };
         let mut v = [0u8; SETOR];
         unsafe {
             if pega(porta + 7) == 0xFF { return None; } // nada ligado nessas portas
@@ -69,7 +70,6 @@ impl Disco {
         for (i, parte) in para.chunks_mut(128 * SETOR).enumerate() {
             let s = setor + i as u64 * 128;
             let n = parte.len() / SETOR;
-            if s.checked_add(n as u64)? > self.setores { return None; }
             unsafe {
                 let r = self.porta;
                 if self.usa_48 {
@@ -88,6 +88,21 @@ impl Disco {
             }
         }
         Some(())
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Disco { Virtio, Ide(Ide) }
+
+impl Disco {
+    fn setores(&self) -> u64 { match self { Disco::Virtio => bloco::setores().unwrap_or(0), Disco::Ide(d) => d.setores } }
+
+    fn le(&self, setor: u64, para: &mut [u8]) -> Option<()> {
+        if setor.checked_add((para.len() / SETOR) as u64)? > self.setores() { return None; }
+        match self {
+            Disco::Virtio => para.chunks_mut(bloco::MAX * SETOR).enumerate().try_for_each(|(i, p)| bloco::le(setor + (i * bloco::MAX) as u64, p)),
+            Disco::Ide(d) => d.le(setor, para),
+        }
     }
 }
 
@@ -208,7 +223,10 @@ fn particoes(d: &Disco) -> Vec<u64> {
     lista
 }
 
-fn discos() -> impl Iterator<Item = Disco> { [(0x1F0, 0), (0x1F0, 1), (0x170, 0), (0x170, 1)].into_iter().filter_map(|(p, s)| Disco::acha(p, s)) }
+fn discos() -> impl Iterator<Item = Disco> {
+    let ides = [(0x1F0, 0), (0x1F0, 1), (0x170, 0), (0x170, 1)].into_iter().filter_map(|(p, s)| Ide::acha(p, s));
+    bloco::setores().map(|_| Disco::Virtio).into_iter().chain(ides.map(Disco::Ide))
+}
 
 // Procura em todas as particoes; vale a primeira que tiver o caminho
 fn procura(caminho: &str) -> Option<(Fat, Arquivo)> {
@@ -219,8 +237,10 @@ fn procura(caminho: &str) -> Option<(Fat, Arquivo)> {
     }))
 }
 
-/// Tamanho de cada disco, em setores
-pub fn tamanhos() -> impl Iterator<Item = u64> { discos().map(|d| d.setores) }
+/// Tipo e tamanho de cada disco, em setores
+pub fn tamanhos() -> impl Iterator<Item = (&'static str, u64)> {
+    discos().map(|d| (if matches!(d, Disco::Virtio) { "virtio" } else { "IDE" }, d.setores()))
+}
 
 pub fn lista(caminho: &str) -> Option<Vec<Arquivo>> {
     let (f, a) = procura(caminho)?;
