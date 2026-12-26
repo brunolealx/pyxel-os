@@ -49,7 +49,7 @@ jobs:
           import os, sys
           sys.path.insert(0, "testes")
           import kernel
-          print(*list(kernel.CASOS)[int(os.environ["PARTE"])::int(os.environ["PARTES"])], sep="\n")
+          print(*(f"={c}" for c in list(kernel.CASOS)[int(os.environ["PARTE"])::int(os.environ["PARTES"])]), sep="\n")
           P
           mapfile -t casos < casos.txt
           [ ${#casos[@]} -gt 0 ]
