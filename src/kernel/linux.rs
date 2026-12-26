@@ -588,6 +588,7 @@ fn executa(q: &Quadro) -> Resultado {
         61 | 247 => processos::espera(q),
         110 => Ok(estado().processo.pai),
         109 | 112 | 121 | 124 => processos::grupo(q),
+        111 => Ok(estado().processo.grupo),
         60 => fios::sai(a as u8),
         62 => sinais::mata(a, b, false),
         200 => sinais::mata(a, b, true),
