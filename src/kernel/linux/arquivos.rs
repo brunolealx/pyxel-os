@@ -18,6 +18,9 @@ pub const NAO_ESPERA: u64 = 0o4000;
 const PASTA: u64 = 0o200000;
 const NAO_SEGUE: u64 = 0o400000;
 pub const CLOEXEC: u64 = 0o2000000;
+const SO_O_LUGAR: u64 = 0o10000000; // O_PATH
+const SEM_EFEITO: u64 = 0o5150000; // O_SYNC, O_DSYNC, O_DIRECT, O_NOATIME e O_LARGEFILE
+const PASTAS_DE_LINUX: [&str; 5] = ["/bin", "/usr", "/usr/bin", "/etc", "/proc"];
 // So os arquivos do proprio programa, sem os que vieram com ele. Nenhum programa consegue pedir isto.
 const SO_DELE: u64 = 1 << 62;
 const ENOENT: i64 = 2;
@@ -287,7 +290,10 @@ pub(super) fn caminho(dir: u64, p: u64) -> Resultado<String> {
     }
     if fim == 0 { return Err(ENOENT); }
     let s = core::str::from_utf8(&b[..fim]).map_err(|_| EINVAL)?;
-    junta(if s.starts_with('/') { "/" } else { base(dir)? }, s)
+    let c = junta(if s.starts_with('/') { "/" } else { base(dir)? }, s)?;
+    // `/proc/self/fd/13/nome` e o que ha com esse nome na pasta aberta como 13
+    let Some((n, resto)) = c.strip_prefix("/proc/self/fd/").and_then(|r| r.split_once('/')) else { return Ok(c) };
+    junta(base(n.parse().map_err(|_| ENOENT)?).map_err(|e| if e == EBADF { ENOENT } else { e })?, resto)
 }
 
 /// Um caminho que comeca na raiz, sem nada para subir
@@ -424,7 +430,9 @@ fn adquire(c: String, m: u64) -> Resultado<Tipo> {
         tabela().caminho = copia(&c)?;
         let r = pede(c, Ordem::Abrir { cria, exclusivo, escrita, trunca, pasta: m & PASTA != 0, cabe });
         let c = take(&mut tabela().caminho);
-        if matches!(r, Err(ENOENT)) && !cria && !escrita && m & (PASTA | SO_DELE) == 0 { return espera::junto(que_veio_junto(&c)?.0); }
+        let so_le = matches!(r, Err(ENOENT)) && !cria && !escrita;
+        if so_le && m & SO_DELE == 0 && PASTAS_DE_LINUX.contains(&c.as_str()) { return Ok(Tipo::Pasta(guardados::novo(c, true, Vec::new())?)); }
+        if so_le && m & (PASTA | SO_DELE) == 0 { return espera::junto(que_veio_junto(&c)?.0); }
         let Resposta::Aberto(pasta, dados) = r? else { return Err(EIO) };
         guardados::novo(c, pasta, dados)?
     };
@@ -434,11 +442,16 @@ fn adquire(c: String, m: u64) -> Resultado<Tipo> {
 }
 
 fn abre(dir: u64, p: u64, m: u64) -> Resultado {
+    let m = if m & SO_O_LUGAR != 0 { m & (PASTA | NAO_SEGUE | CLOEXEC) } else { m & !SEM_EFEITO };
     // O_NOCTTY e O_LARGEFILE nao mudam nada aqui. Nao ha links no FAT.
     if m & !(3 | CRIA | EXCL | 0o400 | TRUNCA | FIM | NAO_ESPERA | 0o100000 | PASTA | NAO_SEGUE | CLOEXEC) != 0
         || m & 3 == 3 || m & (PASTA | CRIA) == (PASTA | CRIA) { return Err(EINVAL); }
     let n = vaga(0)?;
     let c = caminho(dir, p)?;
+    let mut c = c;
+    if let Some(d) = descritor(&c) {
+        if let Some(Tipo::Pasta(i)) = aberto(d).ok().map(|a| a.tipo) { c = copia(&no(i)?.c)?; }
+    }
     if let Some(d) = descritor(&c) { return dup(d, n as u64, m & CLOEXEC, false).map_err(|e| if e == EBADF { ENOENT } else { e }); }
     let tipo = adquire(c, m)?;
     let marcas = m & (3 | FIM | NAO_ESPERA | PASTA | NAO_SEGUE | 0o100000);
@@ -668,7 +681,7 @@ fn ve(dir: u64, p: u64, marcas: u64, escrita: bool) -> Resultado<Item> {
     if c == abre::EU && !escrita { return Ok(item(false, estado().imagem.dados.len(), 6)); }
     // Os programas instalados aparecem em /bin, e o que veio com o programa aparece no lugar, sem poder ser mudado
     let nome = if escrita { String::new() } else { copia(&c)? };
-    let virtual_ = matches!(c.as_str(), "/bin" | "/usr" | "/usr/bin" | "/etc" | "/proc");
+    let virtual_ = PASTAS_DE_LINUX.contains(&c.as_str());
     let r = match pede(c, Ordem::Ver(escrita)) {
         Err(ENOENT) if virtual_ && !escrita => return Ok(item(true, 0, ino)),
         Err(ENOENT) if !escrita => olha_junto(&nome).map(|(onde, p, t)| { ino = numero(&onde); Resposta::Item(p, t) }),
@@ -799,7 +812,21 @@ fn muda(dir: u64, de: u64, outro: u64, para: u64, marcas: u64) -> Resultado {
 fn link(dir: u64, p: u64, saida: u64, tam: u64) -> Resultado {
     if tam == 0 || tam > i32::MAX as u64 { return Err(EINVAL); }
     confere(saida, tam, true).ok_or(EFAULT)?;
-    if caminho(dir, p)? == abre::EU {
+    let c = caminho(dir, p)?;
+    // Para onde um descritor aponta: e assim que muitos programas descobrem o nome inteiro de uma pasta
+    let aponta = if c == "/proc/self/cwd" { Some(copia(base(AT_FDCWD)?)?) } else if let Some(d) = descritor(&c) {
+        let t = aberto(d).map_err(|_| ENOENT)?.tipo;
+        Some(match t.no() {
+            Some(i) => copia(&no(i)?.c)?,
+            None => { let n = do_tipo(t)?.numero; match t { Tipo::Terminal => copia("/dev/tty")?, Tipo::Nulo => copia("/dev/null")?, Tipo::Cano(..) => format!("pipe:[{n}]"), Tipo::Rede(..) => format!("socket:[{n}]"), _ => return Err(ENOENT) } }
+        })
+    } else { None };
+    if let Some(s) = aponta {
+        let n = s.len().min(tam as usize);
+        poe(saida, &s.as_bytes()[..n])?;
+        return Ok(n as u64);
+    }
+    if c == abre::EU {
         let n = estado().exe.len().min(tam as usize);
         poe(saida, &estado().exe.as_bytes()[..n])?;
         return Ok(n as u64);

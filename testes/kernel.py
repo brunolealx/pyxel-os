@@ -600,6 +600,7 @@ CASOS = {
         ("start ola", "Ola, Bruno!"), ("close all", r"2 fios-linux parado"), ("abertos", "Nenhum programa"), QUADROS], SAIU),
     "programa Linux sinais": ("none", [("kernel", "pyxel> "), ("programas", r"sinais-linux  \(Linux\)(.*\n)*pyxel> "), QUADROS,
         ("start sinais-linux", r"mascara certa\r\nsono interrompido certo\r\nsinais do Linux certos\r\npyxel> $"),
+        ("start sinais-linux fios", r"sono dos outros fios certo\r\npyxel> $"),
         ("start sinais-linux educado", "aperte Ctrl.C"), ("\x03", r"recebi o Ctrl.C e guardei tudo\r\npyxel> $"),
         ("start sinais-linux teimoso", "nao saio"), ("\x03", "nem assim"), ("\x03", r"sinais-linux parado\]\r\npyxel> $"),
         ("start sinais-linux estoura", r"has overflowed its stack(.*\n)*.*codigo 134\](.*\n)*pyxel> $"), ("start sinais-linux termina", r"codigo 143\](.*\n)*pyxel> $"),

@@ -460,9 +460,13 @@ fn dorme(id: u64, modo: u64, p: u64, sobra: u64) -> Resultado {
     let ms = s.saturating_mul(1000).saturating_add(ns.div_ceil(1_000_000));
     let falta = if modo == 1 { ms.saturating_sub(relogio_ms(id)?) } else { ms };
     let fim = interrupcoes::agora().saturating_add(falta);
-    interrupcoes::espera(falta);
-    let resta = fim.saturating_sub(interrupcoes::agora());
-    if resta == 0 || !sinais::chegou_para_mim() { return Ok(0); }
+    // Um sinal acorda todos os fios, mas so um o recebe: os outros voltam a dormir
+    let resta = loop {
+        let resta = fim.saturating_sub(interrupcoes::agora());
+        if resta == 0 { return Ok(0); }
+        if sinais::chegou_para_mim() { break resta; }
+        interrupcoes::espera(resta);
+    };
     if modo == 0 && sobra != 0 { devolve(sobra, &[resta / 1000, resta % 1000 * 1_000_000])?; }
     Err(EINTR)
 }
@@ -620,7 +624,7 @@ fn executa(q: &Quadro) -> Resultado {
         204 => fios::nucleos(a, b, c),
         273 => Ok(0),
         // Quem pede sabe viver sem elas: clone3 e rseq
-        334 | 435 => Err(ENOSYS),
+        334 | 434 | 435 => Err(ENOSYS),
         231 => tarefas::fecha_atual(Fim::Saiu(a as u8)),
         63 => uname(a),
         96 => {
@@ -642,6 +646,7 @@ fn executa(q: &Quadro) -> Resultado {
             fio().tid = a;
             Ok(tarefas::atual().numero)
         }
+        201 => { let t = relogio_ms(0)? / 1000; if a != 0 { poe(a, &t.to_le_bytes())?; } Ok(t) }
         228 => { let t = relogio_ms(a)?; devolve(b, &[t / 1000, t % 1000 * 1_000_000]) }
         229 => { relogio_ms(a)?; if b == 0 { Ok(0) } else { devolve(b, &[0, 1_000_000]) } }
         230 => dorme(a, b, c, d),
@@ -662,6 +667,8 @@ pub fn chamada(q: &mut Quadro) {
         q.rax = r.unwrap_or_else(|errno| (-errno) as u64);
     }
     unsafe { asm!("cli", options(nostack)); }
-    tarefas::confere_vez();
+    // Antes de dar a vez: se outro fio ficasse com o sinal, este teria um EINTR sem motivo
     sinais::entrega(q, (n != 15).then_some(n));
+    tarefas::confere_vez();
+    sinais::entrega(q, None);
 }

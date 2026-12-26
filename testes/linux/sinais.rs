@@ -16,6 +16,8 @@ extern "C" {
     fn sigsuspend(m: *const u64) -> c_int;
     fn mmap(a: *mut c_void, n: usize, p: c_int, m: c_int, f: c_int, o: i64) -> *mut c_void;
     fn mprotect(a: *mut c_void, n: usize, p: c_int) -> c_int;
+    fn kill(p: c_int, s: c_int) -> c_int;
+    fn syscall(n: i64, ...) -> i64;
     fn nanosleep(t: *const [i64; 2], sobra: *mut [i64; 2]) -> c_int;
 }
 const COM_INFORMACAO: c_int = 4;
@@ -41,6 +43,32 @@ extern "C" fn pede_para_sair(_s: c_int) { VEIO.store(true, SeqCst); }
 fn trata(s: c_int, f: usize, marcas: c_int) { unsafe { assert_eq!(sigaction(s, &Acao { trata: f, esconde: [0; 16], marcas, volta: 0 }, std::ptr::null_mut()), 0); } }
 
 fn estoura(n: u64) -> u64 { let v = std::hint::black_box([n; 64]); estoura(n + 1) + v[(n % 64) as usize] }
+
+// Um sinal para o programa todo acorda um fio so. Os outros nao podem achar que o prazo deles acabou.
+fn sono_dos_outros() {
+    static VALOR: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let espera = |_| thread::spawn(|| {
+        while VALOR.load(SeqCst) == 0 {
+            let r = unsafe { syscall(202, VALOR.as_ptr(), 128, 0, 0usize) };
+            let e = std::io::Error::last_os_error().raw_os_error();
+            assert!(r == 0 || matches!(e, Some(4 | 11)), "o futex sem prazo voltou com {e:?}");
+        }
+    });
+    let dorme = |_| thread::spawn(|| {
+        let (t, mut sobra) = (Instant::now(), [0i64; 2]);
+        let r = unsafe { nanosleep(&[0, 200_000_000], &mut sobra) };
+        assert!(r != 0 || t.elapsed() >= Duration::from_millis(199), "acordou cedo: {:?}", t.elapsed());
+    });
+    let fios: Vec<_> = (0..4).map(espera).chain((0..3).map(dorme)).collect();
+    sleep(Duration::from_millis(30));
+    let (m, mut antes) = (1u64 << 9, 0u64);
+    unsafe { sigprocmask(0, &m, &mut antes); }
+    for _ in 0..40 { unsafe { kill(std::process::id() as c_int, 10); } sleep(Duration::from_millis(3)); }
+    VALOR.store(1, SeqCst);
+    unsafe { syscall(202, VALOR.as_ptr(), 129, 100); sigprocmask(2, &antes, std::ptr::null_mut()); }
+    for f in fios { f.join().unwrap(); }
+    println!("sono dos outros fios certo");
+}
 
 fn tudo() {
     let f = conta as *const () as usize;
@@ -111,6 +139,7 @@ fn certo() -> (u64, u64) {
 fn main() {
     match std::env::args().nth(1).unwrap_or_default().as_str() {
         "" => tudo(),
+        "fios" => { trata(10, conta as *const () as usize, COM_INFORMACAO); sono_dos_outros(); }
         "educado" => {
             trata(2, pede_para_sair as *const () as usize, 0);
             println!("aperte Ctrl+C");

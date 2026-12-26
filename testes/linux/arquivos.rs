@@ -3,7 +3,7 @@ use std::env;
 use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::FileExt;
+use std::os::unix::fs::{FileExt, OpenOptionsExt};
 
 fn chama(n: u64, a: u64, b: u64, c: u64, d: u64, e: u64, f: u64) -> i64 {
     let r;
@@ -281,6 +281,17 @@ fn main() {
     assert_eq!(fs::remove_dir("/.config").unwrap_err().raw_os_error(), Some(39));
     fs::rename("c", "b").unwrap();
     fs::remove_file("b").unwrap();
+    // Uma pasta aberta: o nome dela, e o que ha dentro dela pelo numero
+    let aberta = OpenOptions::new().read(true).custom_flags(0o10200000).open("/.config").unwrap(); // O_PATH e O_DIRECTORY
+    let n = format!("/proc/self/fd/{}", aberta.as_raw_fd());
+    assert_eq!(fs::read_link(&n).unwrap().to_str(), Some("/.config"));
+    fs::create_dir(format!("{n}/dentro")).unwrap();
+    assert!(fs::metadata("/.config/dentro").unwrap().is_dir());
+    fs::remove_dir("dentro").unwrap();
+    assert_eq!(fs::create_dir("/proc/self/fd/77/x").unwrap_err().kind(), ErrorKind::NotFound);
+    drop(aberta);
+    assert_eq!(fs::read_link("/proc/self/cwd").unwrap().to_str(), Some("/.config"));
+    assert!(fs::metadata("/tmp").unwrap().is_dir());
     env::set_current_dir("..").unwrap();
     fs::remove_dir(".config").unwrap();
     ponteiros();

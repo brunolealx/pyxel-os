@@ -24,6 +24,7 @@ extern "C" {
     fn timerfd_create(r: c_int, m: c_int) -> c_int;
     fn timerfd_settime(f: c_int, m: c_int, n: *const [i64; 4], v: *mut [i64; 4]) -> c_int;
     fn socketpair(f: c_int, t: c_int, p: c_int, s: *mut c_int) -> c_int;
+    fn recv(f: c_int, p: *mut c_void, n: usize, m: c_int) -> isize;
     fn tcgetattr(f: c_int, t: *mut [u32; 16]) -> c_int;
     fn tcsetattr(f: c_int, o: c_int, t: *const [u32; 16]) -> c_int;
 }
@@ -155,6 +156,18 @@ fn esperas() {
     assert_eq!(unsafe { socketpair(1, 1, 0, s.as_mut_ptr()) }, 0);
     poe(s[0], b"ida"); poe(s[1], b"volta");
     assert_eq!((tira(s[1], 9), tira(s[0], 9)), (b"ida".to_vec(), b"volta".to_vec()));
+    // Espiar (MSG_PEEK) nao tira nada de la; vazia, nao espera; e fechada, diz que acabou
+    let mut b = [0u8; 9];
+    let mut espia = |f: c_int| { let n = unsafe { recv(f, b.as_mut_ptr().cast(), 9, 0x42) }; (n, b) };
+    assert_eq!((espia(s[1]).0, erro()), (-1, 11));
+    poe(s[0], b"fica");
+    for _ in 0..2 { let (n, b) = espia(s[1]); assert_eq!((n, &b[..4]), (4, &b"fica"[..])); }
+    assert_eq!(tira(s[1], 9), b"fica");
+    let mut outra = [0; 2];
+    assert_eq!(unsafe { socketpair(1, 1, 0, outra.as_mut_ptr()) }, 0);
+    unsafe { close(outra[0]); }
+    assert_eq!(espia(outra[1]).0, 0);
+    unsafe { close(outra[1]); }
     unsafe { close(p[0]); }
     assert_eq!((poe(p[1], b"x"), erro()), (-1, 32)); // a std ignora o SIGPIPE
     for f in [p[1], e, conta, relogio, s[0], s[1]] { assert_eq!(unsafe { close(f) }, 0); }
