@@ -558,6 +558,9 @@ CASOS = {
     "segurar u fica na UEFI": ("std", [(None, "")], []),
     "arquivos": ("none", [("kernel", "pyxel> ")] + LER, SAIU),
     "arquivos em GPT e FAT32": ("none", [("kernel", "pyxel> ")] + LER, SAIU),
+    # A particao de ligar vem antes no disco, mas o que a pessoa cria vai para a outra
+    "arquivos em GPT separados": ("none", [("kernel", "pyxel> "), ("create folder nova", "Pasta criada"), ("write nova/nota.txt comprar pao", "Guardado"), ("open nova/nota.txt", r"\ncomprar pao\r"),
+        ("arquivos 1:", r"pasta  nova(.*\n)*.*pyxel> $"), ("open 1:nova/nota.txt", r"\ncomprar pao\r"), ("open 2:nova/nota.txt", "Nao achei"), ("arquivos 2:", "pasta  EFI"), ("delete EFI", "Nela eu nao mexo")], SAIU),
     "programas": ("std", [(None, "pyxel> "), ("programas", r"testa  \(do disco\)"), ("rodar ola", "Ola, Bruno!(.*\\n)*pyxel> "), ("rodar ola Fulano de Tal", "Ola, Fulano de Tal!"),
                           ("rodar", "Diga qual"), ("rodar nada", "Nao achei .nada"), ("rodar adivinha", "numero> "), ("abc", "nao e um numero(.*\\n)*.*numero> "), ("0", "E maior que 0"),
                           ("101", "E menor que 101"), ("\x03", r"adivinha parado\](.*\n)*pyxel> "), ("eco fim", r"\n  fim")], SAIU),
@@ -1081,8 +1084,17 @@ class Cabo:
                 self.manda("placa", b)
 
 
-def disco_gpt(pasta, imagem):
-    """Um disco como o de um pendrive de verdade: GPT, com uma particao FAT32."""
+def disco_gpt(pasta, imagem, separado=False):
+    """Um disco como o de um pendrive de verdade: GPT, com uma particao FAT32. Ou duas, e a primeira so liga o computador."""
+    if separado:
+        with open(imagem, "wb") as f:
+            f.truncate(130 << 20)
+        faz("sgdisk", "-n", "1:2048:+45M", "-t", "1:ef00", "-n", "2:0:+70M", "-t", "2:0700", imagem)
+        faz("mkfs.vfat", "-F", "32", "-s", "1", "-n", "LIGA", "--offset", "2048", imagem, str(45 << 10))
+        faz("mkfs.vfat", "-F", "32", "-n", "DADOS", "--offset", str(2048 + (45 << 11)), imagem, str(70 << 10))
+        for p in Path(pasta).iterdir():
+            faz("mcopy", "-s", "-i", f"{imagem}@@{1 if p.name == 'EFI' else 46}M", str(p), "::/")
+        return f"format=raw,file={imagem}"
     with open(imagem, "wb") as f:
         f.truncate(80 << 20)
     faz("sgdisk", "-n", "1:2048:+70M", "-t", "1:ef00", imagem)
@@ -1339,7 +1351,7 @@ def roda(nome):
             portas["@TOMADAS"] = tomadas(faltou)
         if nome == "claude" or "rede em" in nome or "movimentada" in nome or "pacotes" in nome:
             ponte(boot, faltou, nome)
-        disco = disco_gpt(f"{t}/disco", f"{t}/disco.img") if "GPT" in nome else f"format=raw,file=fat:rw:{t}/disco"
+        disco = disco_gpt(f"{t}/disco", f"{t}/disco.img", "separados" in nome) if "GPT" in nome else f"format=raw,file=fat:rw:{t}/disco"
         if aparelhos:
             pendrive = disco_gpt(f"{t}/disco", f"{t}/pendrive.img")
             extras += [a.replace("{t}", t) for a in aparelhos]
