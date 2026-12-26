@@ -252,7 +252,7 @@ fn envia(fd: u64, total: u64, m: u64, para: Option<Endereco>) -> Resultado {
     let a = *aberto(fd)?;
     match a.tipo {
         Tipo::Rede(n, udp) => if total == 0 && !udp { Ok(0) } else { manda(n, udp, com(a.marcas, m), total, para, m & SEM_SINAL != 0) },
-        t @ Tipo::Cano(Some(_), Some(_)) => if total == 0 { Ok(0) } else { espera::transfere_quieto(t, com(a.marcas, m), total, true, m & SEM_SINAL != 0) },
+        t @ Tipo::Cano(Some(_), Some(_)) => if total == 0 { Ok(0) } else { espera::transfere_como(t, com(a.marcas, m), total, true, m & SEM_SINAL != 0, false) },
         _ => Err(ENOTSOCK),
     }
 }
@@ -266,8 +266,7 @@ fn colhe(fd: u64, total: u64, m: u64) -> Resultado<(u64, u64, Option<Endereco>)>
             let (foi, era, de) = recebe(n, udp, com(a.marcas, m), total, m & ESPIA != 0, m & TUDO != 0)?;
             Ok((foi, era, udp.then_some(de)))
         }
-        Tipo::Cano(Some(_), Some(_)) if m & ESPIA != 0 => Err(EOPNOTSUPP),
-        t @ Tipo::Cano(Some(_), Some(_)) => { let n = if total == 0 { 0 } else { espera::transfere(t, com(a.marcas, m), total, false)? }; Ok((n, n, None)) }
+        t @ Tipo::Cano(Some(_), Some(_)) => { let n = if total == 0 { 0 } else { espera::transfere_como(t, com(a.marcas, m), total, false, false, m & ESPIA != 0)? }; Ok((n, n, None)) }
         _ => Err(ENOTSOCK),
     }
 }

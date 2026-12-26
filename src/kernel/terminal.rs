@@ -8,7 +8,7 @@ use super::http::Endereco;
 use super::memoria::{self, Mapa};
 use super::provas::{self, Prova};
 use super::tarefas::{self, Fim};
-use super::{casa, disco, energia, internet, interrupcoes, janela, mb, modelo, pci, programa, rede, relogio, usb};
+use super::{casa, disco, energia, instala, internet, interrupcoes, janela, mb, modelo, pci, programa, rede, relogio, usb};
 use crate::claude::Conversa;
 use crate::{diz, escreve, Sistema};
 
@@ -22,7 +22,7 @@ const ACHADOS_MAX: usize = 50;
 #[derive(Clone, Copy, PartialEq)]
 enum Faz {
     Cria, Escreve, Copia, Move, Apaga, Abre, Comeca, Volta, Fecha, Lista, Programas, Abertos, Frente, Acha, Detalhes, Discos, Placas, Drivers, Rede, Baixa, Claude, Pyxel, Casa,
-    Memoria, Tempo, Data, Historia, Eco, Limpa, Sobre, Prova, Ajuda, Reinicia, Desliga, Kernel, Menu,
+    Memoria, Tempo, Data, Historia, Eco, Limpa, Sobre, Prova, Ajuda, Reinicia, Desliga, Kernel, Menu, Instala,
 }
 use Faz::*;
 
@@ -30,7 +30,7 @@ struct Comando { faz: Faz, nomes: &'static [&'static str], uso: &'static str, oq
 const fn c(faz: Faz, nomes: &'static [&'static str], uso: &'static str, oque: &'static str, exemplo: &'static str) -> Comando { Comando { faz, nomes, uso, oque, exemplo } }
 
 // Os dois primeiros nomes sao os que a ajuda mostra: em ingles e em portugues
-const COMANDOS: [Comando; 36] = [
+const COMANDOS: [Comando; 37] = [
     c(Menu, &["menu", "opcoes", "inicio"], "", "mostra as opcoes, para fazer tudo passo a passo", "menu"),
     c(Abre, &["open", "abrir", "abre", "ver", "mostra", "mostrar", "cat", "type", "cd", "entrar"], "X", "abre uma pasta, um arquivo ou um programa", "open notas.txt em trabalho"),
     c(Volta, &["back", "voltar", "volta"], "", "volta para a pasta de antes", "back"),
@@ -54,6 +54,7 @@ const COMANDOS: [Comando; 36] = [
     c(Claude, &["claude", "perguntar"], "X", "conversa com o Claude", "claude o que e um kernel?"),
     c(Rede, &["net", "rede"], "", "testa a rede", "net"),
     c(Baixa, &["download", "baixar", "baixa", "wget", "curl"], "X", "baixa um arquivo da internet para esta pasta", "download https://site.com/arquivo.txt"),
+    c(Instala, &["install", "instalar", "instala"], "X", "instala um programa da internet. Por enquanto, so o Claude Code", "install claude"),
     c(Memoria, &["memory", "memoria"], "", "quanta memoria ha livre", "memory"),
     c(Data, &["date", "data", "hora", "time"], "", "o dia e a hora", "date"),
     c(Tempo, &["uptime", "tempo"], "", "ha quanto tempo o computador esta ligado", "uptime"),
@@ -69,7 +70,7 @@ const COMANDOS: [Comando; 36] = [
     c(Pyxel, &["pyxel", "oi", "bom", "boa", "tchau", "obrigado", "valeu"], "", "fala com o Pyxel", "pyxel quem e voce"),
     c(Kernel, &["kernel"], "", "voce ja esta nele", "kernel"),
 ];
-const NA_AJUDA: usize = 34;
+const NA_AJUDA: usize = 35;
 
 // Palavras que so ligam a frase: "quero abrir o programa conta"
 const ANTES: [&str; 14] = ["por", "favor", "please", "eu", "i", "quero", "want", "to", "pode", "can", "you", "me", "vamos", "pyxel,"];
@@ -551,6 +552,14 @@ impl Terminal {
         }
     }
 
+    fn instala(&mut self, resto: &str) {
+        if !jeitos(resto).any(|r| ["claude", "claude code", "claude-code"].iter().any(|n| r.eq_ignore_ascii_case(n))) { diz!("  Por enquanto so sei instalar o Claude Code: install claude"); return; }
+        if conta(instala::claude()) {
+            diz!("  Para abrir: start {}", instala::NOME);
+            self.lista.clear();
+        }
+    }
+
     fn apaga(&mut self, resto: &str) {
         if resto.is_empty() { diz!("  Diga qual, assim: delete notas.txt"); return; }
         let Some(c) = self.arquivo_dito(resto) else { return };
@@ -683,6 +692,7 @@ impl Terminal {
             Copia | Move => self.leva(resto, faz == Move),
             Apaga => self.apaga(resto),
             Baixa => self.baixa(resto),
+            Instala => self.instala(resto),
             Comeca => self.comeca(resto),
             Volta => self.volta(),
             Casa => self.casa(),

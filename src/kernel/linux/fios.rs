@@ -66,10 +66,15 @@ pub fn futex(onde: u64, ordem: u32, valor: u32, prazo: u64, onde2: u64, valor3: 
             if agora_vale()? != valor { return Err(EAGAIN); }
             let f = fio();
             (f.dorme, f.acordado) = ((onde, marcas), false);
-            tarefas::cede(Espera::Fio(fim));
-            let f = fio();
-            f.dorme = (0, 0);
-            if core::mem::take(&mut f.acordado) { Ok(0) } else if sinais::chegou_para_mim() { Err(EINTR) } else { Err(ETIMEDOUT) }
+            // Um sinal acorda todos os fios, mas so um o recebe: os outros voltam a dormir
+            let r = loop {
+                tarefas::cede(Espera::Fio(fim));
+                if core::mem::take(&mut fio().acordado) { break Ok(0); }
+                if sinais::chegou_para_mim() { break Err(EINTR); }
+                if interrupcoes::agora() >= fim { break Err(ETIMEDOUT); }
+            };
+            fio().dorme = (0, 0);
+            r
         }
         1 | 10 => { agora_vale()?; Ok(acorda(onde, valor, marcas)) }
         o @ (3 | 4) => {

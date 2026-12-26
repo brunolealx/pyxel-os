@@ -242,5 +242,5 @@ fn item(numero: u64, k: &[u8]) -> Option<Arquivo> {
     let numero = u32::try_from(numero).ok().filter(|&n| n >= DO_SISTEMA)?;
     if k.len() < 66 || k[65] == SO_DOS { return None; }
     let nome: String = char::decode_utf16(pega(k, 66, k[64] as usize * 2)?.chunks_exact(2).map(|p| n16(p, 0) as u16)).map(|c| c.unwrap_or('?')).collect();
-    Some(Arquivo { curto: nome.clone(), nome, pasta: n32(k, 56) & 0x1000_0000 != 0, tam: n64(k, 48) as usize, inicio: numero, lugar: (0, 0), protegido: true })
+    Some(Arquivo { curto: nome.clone(), nome, pasta: n32(k, 56) & 0x1000_0000 != 0, tam: n64(k, 48) as usize, data: 0, inicio: numero, lugar: (0, 0), protegido: true })
 }

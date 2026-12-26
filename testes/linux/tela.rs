@@ -59,6 +59,8 @@ fn main() {
     for i in 0..60 { manda(&format!("\x1b[48;2;{};{};200m ", i * 4, 255 - i * 4)); }
     manda("\x1b[0m\r\n\x1b[38;5;208m╭──────────────────────────╮\x1b[0m\r\n\x1b[38;5;208m│\x1b[0m ✻ Olá, Bruno! Tudo certo \x1b[38;5;208m│\x1b[0m\r\n\x1b[38;5;208m╰──────────────────────────╯\x1b[0m\r\n");
     manda("áéíóú âêô ãõ ç ÁÉÍÓÚ ÂÊÔ ÃÕ Ç º ª ° “aspas” … — ❯ ● ○ ✓ ✗ → ← ↑ ↓ ⎿ ▐▛███▜▌ ▝▜█████▛▘ ░▒▓ ⠋⠙⠹⠸\r\n┌─┬─┐ ╔═╦═╗\r\n├─┼─┤ ╠═╬═╣\r\n└─┴─┘ ╚═╩═╝\r\n");
+    // Um endereco comprido demais para digitar no celular aparece tambem como QR code
+    manda("\x1b]8;id=a;https://exemplo.teste/entrar?codigo=0123456789abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJ\x1b\\https://exemplo.teste/entrar\x1b]8;;\x07\r\n");
     manda("\x1b[?25laperte enter");
     std::io::stdin().read_exact(&mut [0]).unwrap();
     manda("\x1b[?25h\x1b[?1049l");

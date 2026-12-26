@@ -15,9 +15,10 @@ pub enum Pedido { Le(String), Grava(String, Vec<u8>), Apaga(String), Lista, Linu
     Traz(String), Olha(String) }
 pub enum Ordem {
     Ver(bool), Abrir { cria: bool, exclusivo: bool, escrita: bool, trunca: bool, pasta: bool, cabe: usize },
-    Listar, Criar, Apagar(bool), Mudar(String, bool), Salvar(usize),
+    Listar, Criar, Apagar(bool), Mudar(String, bool), Salvar(usize), Data(u64),
 }
-pub enum Resposta { Bytes(Vec<u8>), Item(bool, usize), Pasta(Vec<disco::Arquivo>), Aberto(bool, Vec<u8>), Feito }
+/// Em `Item` e em `Aberto`, o ultimo numero e a data: ms desde 1970, ou zero se ninguem sabe
+pub enum Resposta { Bytes(Vec<u8>), Item(bool, usize, u64), Pasta(Vec<disco::Arquivo>), Aberto(bool, Vec<u8>, u64), Feito }
 pub type Resultado<T = Resposta> = Result<T, i64>;
 
 pub fn pede(p: Pedido) -> Resultado {
@@ -38,7 +39,7 @@ pub fn ha_pedido() -> bool { !ATENDENDO.load(Relaxed) && (pode_gravar() || taref
 
 /// Faz o que os programas pediram. So o terminal chama, e nunca no meio de um uso do disco.
 pub fn atende() {
-    if !ha_pedido() { return; }
+    if !ha_pedido() { sem_programas(); return; }
     ATENDENDO.store(true, Relaxed);
     loop {
         if pode_gravar() { descarrega(); continue; }
@@ -52,7 +53,7 @@ pub fn atende() {
         }) else { break };
         let r = match (pasta, p) {
             (_, Pedido::Traz(c)) => disco::le(&c, linux::TAM_MAX).filter(|(b, tam)| b.len() == *tam).map(|a| Resposta::Bytes(a.0)).ok_or(ENOENT),
-            (_, Pedido::Olha(c)) => disco::acha(&c).filter(|_| c.split('/').nth(1).is_some_and(|n| programa::de_linux(&format!("programas/{n}")))).map(|a| Resposta::Item(a.pasta, a.tam)).ok_or(ENOENT),
+            (_, Pedido::Olha(c)) => disco::acha(&c).filter(|_| c.split('/').nth(1).is_some_and(|n| programa::de_linux(&format!("programas/{n}")))).map(|a| Resposta::Item(a.pasta, a.tam, a.data)).ok_or(ENOENT),
             (Some(pasta), Pedido::Linux(c, o)) => do_linux(&pasta, disco, &c, o),
             (None, Pedido::Linux(c, o)) => sem_disco(&c, o),
             (Some(pasta), p) => faz(&pasta, p).map(Resposta::Bytes).ok_or(EIO),
@@ -72,6 +73,7 @@ pub fn antes_do_comando() {
         atende();
         if FILA.load(Relaxed) { tarefas::cede(tarefas::Espera::Nada); }
     }
+    sem_programas();
 }
 
 fn pasta_de(programa: &str, linux: bool) -> String {
@@ -147,8 +149,8 @@ fn caminho(pasta: &str, c: &str) -> Resultado<String> {
 fn sem_disco(c: &str, o: Ordem) -> Resultado {
     confere(c)?;
     match o {
-        Ordem::Ver(false) if c == "/" => Ok(Resposta::Item(true, 0)),
-        Ordem::Abrir { escrita: false, cria: false, .. } if c == "/" => Ok(Resposta::Aberto(true, Vec::new())),
+        Ordem::Ver(false) if c == "/" => Ok(Resposta::Item(true, 0, 0)),
+        Ordem::Abrir { escrita: false, cria: false, .. } if c == "/" => Ok(Resposta::Aberto(true, Vec::new(), 0)),
         Ordem::Listar if c == "/" => Ok(Resposta::Pasta(Vec::new())),
         Ordem::Ver(false) | Ordem::Abrir { escrita: false, cria: false, .. } | Ordem::Listar => Err(ENOENT),
         _ => Err(EROFS),
@@ -162,46 +164,73 @@ fn do_linux(pasta: &str, disco: Option<disco::Dados>, c: &str, o: Ordem) -> Resu
     let muda = !matches!(o, Ver(false) | Listar | Abrir { escrita: false, cria: false, .. });
     d.confere(muda)?;
     if c == "/" && !matches!(o, Ver(_) | Listar | Abrir { .. }) { return Err(16); }
+    // Todo programa conta com um /tmp. Enquanto ninguem guarda nada nele, ele so parece existir.
+    let tmp = c == "/tmp";
+    if c.starts_with("/tmp/") && matches!(o, Abrir { cria: true, .. } | Criar) || matches!(&o, Mudar(p, _) if p.starts_with("/tmp/")) { d.prepara(&caminho(pasta, "/tmp")?)?; }
+    // A que os programas abertos deram vale mais que a do disco, que so conta de dois em dois segundos
+    let data = data_de(pasta, d, c);
     match o {
         Ver(escrita) => {
-            if c == "/" { return Ok(Resposta::Item(true, 0)); }
+            if c == "/" { return Ok(Resposta::Item(true, 0, data)); }
+            if tmp && matches!(d.ve(&nome, false), Err(ENOENT)) { return Ok(Resposta::Item(true, 0, data)); }
             let a = d.ve(&nome, escrita)?;
-            Ok(Resposta::Item(a.pasta, a.tam))
+            Ok(Resposta::Item(a.pasta, a.tam, if data != 0 { data } else { a.data }))
         }
         Abrir { cria, exclusivo, escrita, trunca, pasta: so_pasta, cabe } => {
             if c == "/" {
                 if exclusivo { return Err(EEXIST); }
                 if escrita || cria { return Err(EISDIR); }
-                return Ok(Resposta::Aberto(true, Vec::new()));
+                return Ok(Resposta::Aberto(true, Vec::new(), data));
             }
             match d.ve(&nome, escrita) {
                 Err(ENOENT) if cria => {
                     d.prepara(pasta)?;
                     d.cria(&nome, false)?;
-                    Ok(Resposta::Aberto(false, Vec::new()))
+                    let agora = linux::data_de_agora();
+                    marca(pasta, d, c, agora);
+                    marca(pasta, d, acima(c), agora);
+                    Ok(Resposta::Aberto(false, Vec::new(), agora))
                 }
+                Err(ENOENT) if tmp => Ok(Resposta::Aberto(true, Vec::new(), data)),
                 Err(e) => Err(e),
                 Ok(_) if exclusivo => Err(EEXIST),
                 Ok(a) if !a.pasta && so_pasta => Err(ENOTDIR),
                 Ok(a) if a.pasta && (escrita || cria) => Err(EISDIR),
-                Ok(a) if a.pasta || trunca => Ok(Resposta::Aberto(a.pasta, Vec::new())),
+                Ok(a) if a.pasta || trunca => Ok(Resposta::Aberto(a.pasta, Vec::new(), if data != 0 { data } else { a.data })),
                 Ok(a) if a.tam > ARQUIVO_MAX => Err(27),
                 Ok(a) if a.tam > cabe => Err(28),
-                Ok(a) => Ok(Resposta::Aberto(false, d.le(&a)?)),
+                Ok(a) => Ok(Resposta::Aberto(false, d.le(&a)?, if data != 0 { data } else { a.data })),
             }
         }
         Listar => {
             let mut v = match d.lista(&nome) {
-                Err(ENOENT) if c == "/" => Vec::new(),
+                Err(ENOENT) if c == "/" || tmp => Vec::new(),
                 r => r?,
             };
             v.retain(|a| parte(&a.nome) && (c != "/" || !disco::comeca_no_disco(&a.nome) && !a.nome.eq_ignore_ascii_case("dev")));
             Ok(Resposta::Pasta(v))
         }
-        Criar => { d.prepara(pasta)?; d.cria(&nome, true)?; Ok(Resposta::Feito) }
+        Criar => {
+            d.prepara(pasta)?;
+            d.cria(&nome, true)?;
+            let agora = linux::data_de_agora();
+            marca(pasta, d, c, agora);
+            marca(pasta, d, acima(c), agora);
+            Ok(Resposta::Feito)
+        }
+        Data(ms) => {
+            if c != "/" {
+                let r = d.data(&nome, ms);
+                if !(tmp && r == Err(ENOENT)) { r?; }
+            }
+            marca(pasta, d, c, ms);
+            Ok(Resposta::Feito)
+        }
         Apagar(p) => {
             d.apaga(&nome, p)?;
             desliga(pasta, d, c);
+            esquece(pasta, d, c);
+            marca(pasta, d, acima(c), linux::data_de_agora());
             Ok(Resposta::Feito)
         }
         Mudar(para, exclusivo) => {
@@ -213,7 +242,24 @@ fn do_linux(pasta: &str, disco: Option<disco::Dados>, c: &str, o: Ordem) -> Resu
                 if tam >= CAMINHO_MAX { return Err(36); }
                 n.c.try_reserve(tam.saturating_sub(n.c.len())).map_err(|_| ENOMEM)?;
             }
+            // Mudar de nome nao muda a data
+            let data = nos().iter().flatten().find(|n| n.da(pasta, d) && n.c.eq_ignore_ascii_case(c)).map_or(data, |n| n.data);
+            let data = if data != 0 { data } else { d.ve(&nome, false)?.data };
             d.muda(&nome, &destino, exclusivo)?;
+            if !c.eq_ignore_ascii_case(&para) {
+                esquece(pasta, d, &para);
+                for a in datas().iter_mut().filter(|a| a.da(pasta, d) && abaixo(&a.c, c)) {
+                    let mut novo = String::new();
+                    if novo.try_reserve_exact(para.len() + a.c.len() - c.len()).is_ok() { novo.push_str(&para); novo.push_str(&a.c[c.len()..]); }
+                    a.c = novo;
+                }
+                esquece(pasta, d, c);
+            }
+            let _ = d.data(&destino, data);
+            marca(pasta, d, &para, data);
+            let agora = linux::data_de_agora();
+            marca(pasta, d, acima(c), agora);
+            marca(pasta, d, acima(&para), agora);
             if !c.eq_ignore_ascii_case(&para) { desliga(pasta, d, &para); }
             for n in nos().iter_mut().flatten().filter(|n| n.da(pasta, d) && (abaixo(&n.c, c) || n.c.eq_ignore_ascii_case(c))) {
                 n.c.replace_range(..c.len(), &para);
@@ -229,10 +275,38 @@ fn do_linux(pasta: &str, disco: Option<disco::Dados>, c: &str, o: Ordem) -> Resu
             let n = no(i)?;
             n.dados = dados;
             if r.is_ok() { n.sujo = false; }
+            // Se a data foi escolhida pelo programa, gravar o conteudo nao a perde
+            if r.is_ok() { let _ = d.data(&nome, n.data); }
             r.map(|_| Resposta::Feito)
         }
     }
 }
+
+fn acima(c: &str) -> &str { match c.rfind('/') { Some(i) if i > 0 => &c[..i], _ => "/" } }
+
+// As datas do que mudou enquanto ha programas abertos, com os milissegundos
+struct Data { raiz: String, disco: disco::Dados, c: String, ms: u64 }
+impl Data { fn da(&self, raiz: &str, d: disco::Dados) -> bool { self.disco == d && self.raiz == raiz } }
+const DATAS_MAX: usize = 2048;
+static mut DATAS: Vec<Data> = Vec::new();
+fn datas() -> &'static mut Vec<Data> { unsafe { &mut *addr_of_mut!(DATAS) } }
+
+fn data_de(raiz: &str, d: disco::Dados, c: &str) -> u64 { datas().iter().find(|a| a.da(raiz, d) && a.c.eq_ignore_ascii_case(c)).map_or(0, |a| a.ms) }
+fn esquece(raiz: &str, d: disco::Dados, c: &str) { datas().retain(|a| !(a.da(raiz, d) && a.c.eq_ignore_ascii_case(c))); }
+
+// Sem memoria, fica valendo a do disco
+fn marca(raiz: &str, d: disco::Dados, c: &str, ms: u64) {
+    for n in nos().iter_mut().flatten().filter(|n| n.da(raiz, d) && n.c.eq_ignore_ascii_case(c)) { n.data = ms; }
+    if let Some(a) = datas().iter_mut().find(|a| a.da(raiz, d) && a.c.eq_ignore_ascii_case(c)) { a.ms = ms; return; }
+    if datas().len() >= DATAS_MAX { datas().remove(0); }
+    let (mut r, mut nome) = (String::new(), String::new());
+    if datas().try_reserve(1).is_err() || r.try_reserve_exact(raiz.len()).is_err() || nome.try_reserve_exact(c.len()).is_err() { return; }
+    r.push_str(raiz);
+    nome.push_str(c);
+    datas().push(Data { raiz: r, disco: d, c: nome, ms });
+}
+
+fn sem_programas() { if !datas().is_empty() && tarefas::todas().all(|t| t.linux.is_none()) { *datas() = Vec::new(); } }
 
 fn abaixo(filho: &str, pai: &str) -> bool {
     filho.as_bytes().get(pai.len()) == Some(&b'/') && filho[..pai.len()].eq_ignore_ascii_case(pai)
@@ -243,10 +317,13 @@ fn abaixo(filho: &str, pai: &str) -> bool {
 pub struct No {
     raiz: String, disco: Option<disco::Dados>, pub c: String, pub pasta: bool,
     pub dados: Vec<u8>, pub sujo: bool, pub usos: usize, fila: bool,
+    pub data: u64, mexeu: bool,
 }
 
 impl No {
     fn da(&self, raiz: &str, d: disco::Dados) -> bool { self.disco == Some(d) && self.raiz == raiz }
+    /// O conteudo mudou agora
+    pub fn mudou(&mut self) { (self.sujo, self.data, self.mexeu) = (!self.c.is_empty(), linux::data_de_agora(), true); }
 }
 
 const QUANTOS: usize = tarefas::PROGRAMAS_MAX * 66;
@@ -265,7 +342,7 @@ pub fn procura(c: &str) -> Option<usize> {
     nos().iter().position(|n| n.as_ref().is_some_and(|n| n.da(&raiz, d) && n.c.eq_ignore_ascii_case(c)))
 }
 
-pub fn novo(c: String, pasta: bool, dados: Vec<u8>) -> Resultado<usize> {
+pub fn novo(c: String, pasta: bool, dados: Vec<u8>, data: u64) -> Resultado<usize> {
     let t = tarefas::programa();
     let i = nos().iter().position(Option::is_none).unwrap_or(nos().len());
     if i == QUANTOS { return Err(ENOMEM); }
@@ -274,7 +351,7 @@ pub fn novo(c: String, pasta: bool, dados: Vec<u8>) -> Resultado<usize> {
         nos().push(None);
     }
     nos()[i] = Some(No { raiz: pasta_de(&t.nome, true), disco: t.linux.as_ref().and_then(|e| e.disco),
-        c, pasta, dados, sujo: false, usos: 1, fila: false });
+        c, pasta, dados, sujo: false, usos: 1, fila: false, data, mexeu: false });
     Ok(i)
 }
 
@@ -324,6 +401,8 @@ fn descarrega() {
 
 // A lista devolve a memoria quando ninguem mais tem um arquivo aberto
 fn larga(i: usize) {
-    nos()[i] = None;
+    if let Some(n) = nos()[i].take() {
+        if let Some(d) = n.disco.filter(|_| n.mexeu && !n.c.is_empty()) { marca(&n.raiz, d, &n.c, n.data); }
+    }
     if nos().iter().all(Option::is_none) { *nos() = Vec::new(); }
 }

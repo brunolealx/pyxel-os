@@ -18,6 +18,9 @@ pub const NAO_ESPERA: u64 = 0o4000;
 const PASTA: u64 = 0o200000;
 const NAO_SEGUE: u64 = 0o400000;
 pub const CLOEXEC: u64 = 0o2000000;
+const SO_O_LUGAR: u64 = 0o10000000; // O_PATH
+const SEM_EFEITO: u64 = 0o5150000; // O_SYNC, O_DSYNC, O_DIRECT, O_NOATIME e O_LARGEFILE
+const PASTAS_DE_LINUX: [&str; 5] = ["/bin", "/usr", "/usr/bin", "/etc", "/proc"];
 // So os arquivos do proprio programa, sem os que vieram com ele. Nenhum programa consegue pedir isto.
 const SO_DELE: u64 = 1 << 62;
 const ENOENT: i64 = 2;
@@ -174,28 +177,55 @@ pub(super) fn para_abrir(c: String) -> Resultado<usize> {
     match adquire(c, SO_DELE)? { Tipo::Arquivo(i) => Ok(i), t => { if let Some(i) = t.no() { guardados::solta(i, false); } else { espera::larga(t); } Err(EACCES) } }
 }
 
-// Onde estaria no disco: em /bin, os programas instalados; o resto, na pasta do proprio programa
-fn junto(c: &str) -> Resultado<String> {
-    let (pasta, resto) = match abre::instalado(c) {
-        Some(n) => (abre::no_disco(n)?, "/programa"),
-        None => (copia(&estado().origem)?, c),
+// Os comandos que o busybox faz. Se ele veio com o programa, cada um deles existe em /bin.
+const DO_BUSYBOX: &str = " [ [[ ash awk base64 basename bc bunzip2 bzcat bzip2 cat chgrp chmod chown cksum clear cmp comm cp cut date dd df diff dirname du echo egrep env expand expr factor false fgrep find fold free getopt grep groups gunzip gzip head hexdump hostname id install kill killall less link ln ls md5sum mkdir mktemp more mv nc nl nohup nproc od paste pgrep pidof pkill printenv printf ps pwd readlink realpath rev rm rmdir sed seq sh sha1sum sha256sum sha512sum shuf sleep sort split stat strings stty sum sync tac tail tar tee test time timeout top touch tr tree true truncate tty uname unexpand uniq unlink unxz unzip uptime usleep vi watch wc wget which whoami xargs xxd xzcat yes zcat ";
+
+/// Onde um arquivo que nao e do programa pode estar no disco: com o primeiro da familia, com ele mesmo, ou em /bin
+fn junto(c: &str, qual: usize) -> Resultado<Option<String>> {
+    let comando = abre::instalado(c);
+    let familia = &tarefas::tarefa(tarefas::familia()).linux.as_deref().ok_or(EIO)?.origem;
+    let (pasta, resto) = match qual {
+        0 => (copia(familia)?, c),
+        1 if *familia != estado().origem => (copia(&estado().origem)?, c),
+        2 if comando.is_some_and(|n| DO_BUSYBOX.split(' ').any(|p| !p.is_empty() && p == n)) => (copia(familia)?, "/bin/busybox"),
+        3 => match comando { Some(n) => (abre::no_disco(n)?, "/programa"), None => return Ok(None) },
+        _ => return Ok(None),
     };
-    if pasta.is_empty() || resto == "/" { return Err(ENOENT); }
+    if pasta.is_empty() || resto == "/" { return Ok(None); }
     let mut s = pasta;
     s.try_reserve(resto.len()).map_err(|_| ENOMEM)?;
     s.push_str(resto);
-    Ok(s)
+    Ok(Some(s))
 }
-fn olha_junto(c: &str) -> Resultado<(bool, usize)> {
-    let Resposta::Item(pasta, tam) = guardados::pede(Pedido::Olha(junto(c)?))? else { return Err(EIO) };
-    Ok((pasta, tam))
+// O caminho no disco, se e pasta, e o tamanho
+fn olha_junto(c: &str) -> Resultado<(String, bool, usize)> {
+    for i in 0..4 {
+        let Some(onde) = junto(c, i)? else { continue };
+        match guardados::pede(Pedido::Olha(copia(&onde)?)) {
+            Ok(Resposta::Item(pasta, tam, _)) => return Ok((onde, pasta, tam)),
+            Err(ENOENT) => {}
+            Err(e) => return Err(e),
+            _ => return Err(EIO),
+        }
+    }
+    Err(ENOENT)
 }
 /// O arquivo, e a pasta do programa de onde ele veio
 pub(super) fn que_veio_junto(c: &str) -> Resultado<(Rc<Imagem>, String)> {
-    let onde = junto(c)?;
+    let (onde, e_pasta, _) = olha_junto(c)?;
+    traz_junto(onde, e_pasta)
+}
+/// O mesmo, so na pasta de um certo programa
+pub(super) fn que_veio_com(programa: &str, c: &str) -> Resultado<(Rc<Imagem>, String)> {
+    let mut onde = copia(programa)?;
+    onde.try_reserve(c.len()).map_err(|_| ENOMEM)?;
+    onde.push_str(c);
+    match guardados::pede(Pedido::Olha(copia(&onde)?))? { Resposta::Item(pasta, ..) => traz_junto(onde, pasta), _ => Err(EIO) }
+}
+fn traz_junto(onde: String, e_pasta: bool) -> Resultado<(Rc<Imagem>, String)> {
     let pasta = copia(&onde[..onde.bytes().enumerate().filter(|b| b.1 == b'/').nth(1).map_or(onde.len(), |b| b.0)])?;
     if let Some(i) = elf::procura(&onde) { return Ok((i, pasta)); }
-    if olha_junto(c)?.0 { return Err(EACCES); }
+    if e_pasta { return Err(EACCES); }
     let Resposta::Bytes(b) = guardados::pede(Pedido::Traz(copia(&onde)?))? else { return Err(EIO) };
     Ok((guarda(onde, b), pasta))
 }
@@ -270,7 +300,10 @@ pub(super) fn caminho(dir: u64, p: u64) -> Resultado<String> {
     }
     if fim == 0 { return Err(ENOENT); }
     let s = core::str::from_utf8(&b[..fim]).map_err(|_| EINVAL)?;
-    junta(if s.starts_with('/') { "/" } else { base(dir)? }, s)
+    let c = junta(if s.starts_with('/') { "/" } else { base(dir)? }, s)?;
+    // `/proc/self/fd/13/nome` e o que ha com esse nome na pasta aberta como 13
+    let Some((n, resto)) = c.strip_prefix("/proc/self/fd/").and_then(|r| r.split_once('/')) else { return Ok(c) };
+    junta(base(n.parse().map_err(|_| ENOENT)?).map_err(|e| if e == EBADF { ENOENT } else { e })?, resto)
 }
 
 /// Um caminho que comeca na raiz, sem nada para subir
@@ -301,6 +334,16 @@ const DISPOSITIVOS: [(&str, Tipo); 5] = [
     ("null", Tipo::Nulo), ("zero", Tipo::Zero), ("tty", Tipo::Terminal),
     ("urandom", Tipo::Sorte), ("random", Tipo::Sorte),
 ];
+
+/// `/dev/fd/3` e o proprio descritor 3, e o bash usa isso em <(comando)
+fn descritor(c: &str) -> Option<u64> {
+    match c {
+        "/dev/stdin" => return Some(0), "/dev/stdout" => return Some(1), "/dev/stderr" => return Some(2),
+        _ => {}
+    }
+    let n = c.strip_prefix("/dev/fd/").or_else(|| c.strip_prefix("/proc/self/fd/"))?;
+    if n.bytes().all(|b| b.is_ascii_digit()) { n.parse().ok() } else { None }
+}
 
 fn dispositivo(c: &str) -> Resultado<Option<Tipo>> {
     let Some(n) = c.strip_prefix("/dev/") else { return Ok(None) };
@@ -391,27 +434,36 @@ fn adquire(c: String, m: u64) -> Resultado<Tipo> {
     } else if c == "/dev" {
         if exclusivo { return Err(EEXIST); }
         if escrita || cria { return Err(EISDIR); }
-        guardados::novo(c, true, Vec::new())?
+        guardados::novo(c, true, Vec::new(), 0)?
     } else {
         let cabe = tabela().cabe(None)?;
         tabela().caminho = copia(&c)?;
         let r = pede(c, Ordem::Abrir { cria, exclusivo, escrita, trunca, pasta: m & PASTA != 0, cabe });
         let c = take(&mut tabela().caminho);
-        if matches!(r, Err(ENOENT)) && !cria && !escrita && m & (PASTA | SO_DELE) == 0 { return espera::junto(que_veio_junto(&c)?.0); }
-        let Resposta::Aberto(pasta, dados) = r? else { return Err(EIO) };
-        guardados::novo(c, pasta, dados)?
+        let so_le = matches!(r, Err(ENOENT)) && !cria && !escrita;
+        if so_le && m & SO_DELE == 0 && PASTAS_DE_LINUX.contains(&c.as_str()) { return Ok(Tipo::Pasta(guardados::novo(c, true, Vec::new(), 0)?)); }
+        if so_le && m & (PASTA | SO_DELE) == 0 { return espera::junto(que_veio_junto(&c)?.0); }
+        let Resposta::Aberto(pasta, dados, data) = r? else { return Err(EIO) };
+        guardados::novo(c, pasta, dados, data)?
     };
     let n = no(i)?;
-    if trunca { n.dados = Vec::new(); n.sujo = true; }
+    if trunca { n.dados = Vec::new(); n.mudou(); }
     Ok(if n.pasta { Tipo::Pasta(i) } else { Tipo::Arquivo(i) })
 }
 
 fn abre(dir: u64, p: u64, m: u64) -> Resultado {
+    let m = if m & SO_O_LUGAR != 0 { m & (PASTA | NAO_SEGUE | CLOEXEC) } else { m & !SEM_EFEITO };
     // O_NOCTTY e O_LARGEFILE nao mudam nada aqui. Nao ha links no FAT.
     if m & !(3 | CRIA | EXCL | 0o400 | TRUNCA | FIM | NAO_ESPERA | 0o100000 | PASTA | NAO_SEGUE | CLOEXEC) != 0
         || m & 3 == 3 || m & (PASTA | CRIA) == (PASTA | CRIA) { return Err(EINVAL); }
     let n = vaga(0)?;
-    let tipo = adquire(caminho(dir, p)?, m)?;
+    let c = caminho(dir, p)?;
+    let mut c = c;
+    if let Some(d) = descritor(&c) {
+        if let Some(Tipo::Pasta(i)) = aberto(d).ok().map(|a| a.tipo) { c = copia(&no(i)?.c)?; }
+    }
+    if let Some(d) = descritor(&c) { return dup(d, n as u64, m & CLOEXEC, false).map_err(|e| if e == EBADF { ENOENT } else { e }); }
+    let tipo = adquire(c, m)?;
     let marcas = m & (3 | FIM | NAO_ESPERA | PASTA | NAO_SEGUE | 0o100000);
     match inclui(tipo, marcas, m & CLOEXEC != 0) {
         Ok(d) => tabela().fds[n] = Some(d),
@@ -458,7 +510,7 @@ fn tamanho(i: usize, tam: u64) -> Resultado {
             let n = no(i)?;
             let fim = tam.min(n.dados.len() + MAX as usize);
             n.dados.resize(fim, 0);
-            n.sujo = !n.c.is_empty();
+            n.mudou();
             if fim < tam { pausa(); }
         }
     } else if tam < antes {
@@ -469,7 +521,7 @@ fn tamanho(i: usize, tam: u64) -> Resultado {
         no(i)?.dados = v;
     }
     let n = no(i)?;
-    n.sujo = !n.c.is_empty();
+    n.mudou();
     Ok(0)
 }
 
@@ -552,7 +604,7 @@ fn transfere(n: u64, p: u64, tam: u64, grava: bool, vetor: bool, pos: Option<u64
                     let b = arq.dados.get_mut(inicio..fim).ok_or(EIO)?;
                     if grava {
                         le_em(aqui, b).ok_or(EFAULT)?;
-                        arq.sujo = !arq.c.is_empty();
+                        arq.mudou();
                     } else { poe(aqui, b)?; }
                     pedaco
                 }
@@ -590,7 +642,7 @@ fn sync() -> Resultado {
     r
 }
 
-struct Item { modo: u64, tam: u64, numero: u64, aparelho: u64, links: u64 }
+struct Item { modo: u64, tam: u64, numero: u64, aparelho: u64, links: u64, /** ms desde 1970, ou zero */ data: u64 }
 
 fn numero(c: &str) -> u64 {
     c.bytes().fold(5381u64, |h, b| h.wrapping_mul(33).wrapping_add(b.to_ascii_lowercase() as u64)).max(2)
@@ -599,25 +651,28 @@ fn numero(c: &str) -> u64 {
 fn item(pasta: bool, tam: usize, numero: u64) -> Item {
     // O FAT nao diz quem pode ser aberto como programa: todos
     let modo = if pasta { 0o40755 } else { 0o100755 };
-    Item { modo, tam: tam as u64, numero, aparelho: 0, links: if pasta { 2 } else { 1 } }
+    Item { modo, tam: tam as u64, numero, aparelho: 0, links: if pasta { 2 } else { 1 }, data: 0 }
 }
 
 fn do_tipo(t: Tipo) -> Resultado<Item> {
     if let Some(i) = t.no() {
         let n = no(i)?;
         let mut a = item(n.pasta, n.dados.len(), numero(&n.c));
+        a.data = n.data;
         if n.c.is_empty() { a.links = 0; }
         return Ok(a);
     }
-    if let Tipo::Junto(p) = t { return Ok(item(false, espera::tamanho(p) as usize, 6)); }
+    if let Tipo::Junto(p) = t { let n = espera::imagem(p).map_or(6, |i| if i.caminho.is_empty() { Rc::as_ptr(&i) as u64 } else { numero(&i.caminho) }); return Ok(item(false, espera::tamanho(p) as usize, n)); }
     if let Some(modo) = match t { Tipo::Cano(Some(_), Some(_)) | Tipo::Rede(..) => Some(0o140777), Tipo::Texto(_) => Some(0o100444), Tipo::Cano(..) => Some(0o10600), Tipo::Conta(_) | Tipo::Relogio(_) | Tipo::Lista(_) => Some(0o600), _ => None } {
-        return Ok(Item { modo, tam: 0, numero: 5, aparelho: 0, links: 1 });
+        // Dois canos diferentes tem numeros diferentes, senao o diff acha que sao o mesmo arquivo
+        let numero = match t { Tipo::Cano(Some(p), _) | Tipo::Cano(_, Some(p)) | Tipo::Conta(p) | Tipo::Relogio(p) | Tipo::Lista(p) => p.serie, Tipo::Rede(s, _) => s, _ => 0 };
+        return Ok(Item { modo, tam: 0, numero: numero.wrapping_add(1 << 32), aparelho: 0, links: 1, data: 0 });
     }
     let (numero, aparelho) = match t {
         Tipo::Terminal => (1, 0x500), Tipo::Nulo => (2, 0x103),
         Tipo::Zero => (3, 0x105), _ => (4, 0x109),
     };
-    Ok(Item { modo: 0o20600, tam: 0, numero, aparelho, links: 1 })
+    Ok(Item { modo: 0o20600, tam: 0, numero, aparelho, links: 1, data: 0 })
 }
 
 fn ve(dir: u64, p: u64, marcas: u64, escrita: bool) -> Resultado<Item> {
@@ -626,8 +681,9 @@ fn ve(dir: u64, p: u64, marcas: u64, escrita: bool) -> Resultado<Item> {
         return Ok(item(true, 0, numero(base(dir)?)));
     }
     let c = caminho(dir, p)?;
+    if let Some(d) = descritor(&c) { return do_tipo(aberto(d).map_err(|_| ENOENT)?.tipo); }
     if let Some(t) = dispositivo(&c)? { return do_tipo(t); }
-    let ino = numero(&c);
+    let mut ino = numero(&c);
     if textos::existe(&c) { return if escrita { Err(EROFS) } else { do_tipo(Tipo::Texto(Ponta::NENHUMA)) }; }
     if c == "/dev" { return if escrita { Err(EROFS) } else { Ok(item(true, 0, ino)) }; }
     if !escrita {
@@ -636,28 +692,34 @@ fn ve(dir: u64, p: u64, marcas: u64, escrita: bool) -> Resultado<Item> {
     if c == abre::EU && !escrita { return Ok(item(false, estado().imagem.dados.len(), 6)); }
     // Os programas instalados aparecem em /bin, e o que veio com o programa aparece no lugar, sem poder ser mudado
     let nome = if escrita { String::new() } else { copia(&c)? };
-    let virtual_ = matches!(c.as_str(), "/bin" | "/usr" | "/usr/bin" | "/etc" | "/proc");
+    let virtual_ = PASTAS_DE_LINUX.contains(&c.as_str());
     let r = match pede(c, Ordem::Ver(escrita)) {
         Err(ENOENT) if virtual_ && !escrita => return Ok(item(true, 0, ino)),
-        Err(ENOENT) if !escrita => olha_junto(&nome).map(|(p, t)| Resposta::Item(p, t)),
+        Err(ENOENT) if !escrita => olha_junto(&nome).map(|(onde, p, t)| { ino = numero(&onde); Resposta::Item(p, t, 0) }),
         r => r,
     };
-    let Resposta::Item(pasta, tam) = r? else { return Err(EIO) };
-    Ok(item(pasta, tam, ino))
+    let Resposta::Item(pasta, tam, data) = r? else { return Err(EIO) };
+    Ok(Item { data, ..item(pasta, tam, ino) })
 }
 
 fn informa(a: Item, p: u64, estendido: bool) -> Resultado {
     let mut v = [0; 32];
     let blocos = a.tam.div_ceil(512);
+    // O que nao tem data, como o que veio com o programa, e de quando o computador ligou. Se fosse de 1970, os programas
+    // que limpam o que e velho apagariam o que estao usando.
+    let ms = if a.data != 0 { a.data } else { data_de_agora().saturating_sub(interrupcoes::agora()) };
+    let data = (ms / 1000, ms % 1000 * 1_000_000);
     if estendido {
         // statx, sem hora de criacao nem atributos especiais.
         v[..7].copy_from_slice(&[0x7ff | QUADRO << 32, 0, a.links | 1000 << 32,
             1000 | a.modo << 32, a.numero, a.tam, blocos]);
         v[16] = a.aparelho >> 8 | (a.aparelho & 255) << 32;
         v[17] = 1 << 32;
+        for i in [8, 12, 14] { (v[i], v[i + 1]) = data; } // usado, mudou de dono ou nome, e mudou por dentro
         devolve(p, &v)
     } else {
         v[..9].copy_from_slice(&[1, a.numero, a.links, a.modo | 1000 << 32, 1000, a.aparelho, a.tam, QUADRO, blocos]);
+        for i in [9, 11, 13] { (v[i], v[i + 1]) = data; }
         devolve(p, &v[..18])
     }
 }
@@ -674,6 +736,33 @@ fn acesso(dir: u64, p: u64, modo: u64, marcas: u64) -> Resultado {
     let a = ve(dir, p, marcas, modo & 2 != 0)?;
     if modo & 1 != 0 && a.modo & 0o111 == 0 { return Err(EACCES); }
     Ok(0)
+}
+
+// utimensat e futimens: so a data da ultima mudanca e guardada
+fn data(dir: u64, nome: u64, quando: u64, marcas: u64) -> Resultado {
+    const AGORA: u64 = 0x3FFF_FFFF;
+    const NAO_MUDA: u64 = 0x3FFF_FFFE;
+    if marcas & !(AT_EMPTY_PATH | 0x100) != 0 { return Err(EINVAL); }
+    let ms = if quando == 0 { Some(data_de_agora()) } else {
+        let [_, _, s, ns] = numeros(quando)?;
+        match ns { AGORA => Some(data_de_agora()), NAO_MUDA => None, ns if ns >= 1_000_000_000 => return Err(EINVAL), _ if (s as i64) < 0 => Some(1), _ => Some(s.saturating_mul(1000).saturating_add(ns / 1_000_000).max(1)) }
+    };
+    let c = if nome == 0 || marcas & AT_EMPTY_PATH != 0 && le::<1>(nome)?[0] == 0 { None } else { Some(caminho(dir, nome)?) };
+    let n = match &c { Some(c) => descritor(c), None => Some(dir) };
+    let c = if let Some(n) = n {
+        let Some(i) = aberto(n)?.tipo.no() else { return Ok(0) };
+        let no = no(i)?;
+        if let (Some(ms), true) = (ms, no.c.is_empty()) { no.data = ms; }
+        if no.c.is_empty() { return Ok(0); }
+        copia(&no.c)?
+    } else { c.ok_or(EINVAL)? };
+    let Some(ms) = ms else { if nome != 0 { ve(dir, nome, marcas, false)?; } return Ok(0) };
+    if !tarefas::atual().guarda { return Err(EROFS); }
+    match pede(copia(&c)?, Ordem::Data(ms)) {
+        // O que nao e do programa fica com a data que tem
+        Err(ENOENT) if PASTAS_DE_LINUX.contains(&c.as_str()) || c.starts_with("/dev/") || olha_junto(&c).is_ok() => Ok(0),
+        r => r.map(|_| 0),
+    }
 }
 
 fn atual(p: u64, tam: u64) -> Resultado {
@@ -767,7 +856,21 @@ fn muda(dir: u64, de: u64, outro: u64, para: u64, marcas: u64) -> Resultado {
 fn link(dir: u64, p: u64, saida: u64, tam: u64) -> Resultado {
     if tam == 0 || tam > i32::MAX as u64 { return Err(EINVAL); }
     confere(saida, tam, true).ok_or(EFAULT)?;
-    if caminho(dir, p)? == abre::EU {
+    let c = caminho(dir, p)?;
+    // Para onde um descritor aponta: e assim que muitos programas descobrem o nome inteiro de uma pasta
+    let aponta = if c == "/proc/self/cwd" { Some(copia(base(AT_FDCWD)?)?) } else if let Some(d) = descritor(&c) {
+        let t = aberto(d).map_err(|_| ENOENT)?.tipo;
+        Some(match t.no() {
+            Some(i) => copia(&no(i)?.c)?,
+            None => { let n = do_tipo(t)?.numero; match t { Tipo::Terminal => copia("/dev/tty")?, Tipo::Nulo => copia("/dev/null")?, Tipo::Cano(..) => format!("pipe:[{n}]"), Tipo::Rede(..) => format!("socket:[{n}]"), _ => return Err(ENOENT) } }
+        })
+    } else { None };
+    if let Some(s) = aponta {
+        let n = s.len().min(tam as usize);
+        poe(saida, &s.as_bytes()[..n])?;
+        return Ok(n as u64);
+    }
+    if c == abre::EU {
         let n = estado().exe.len().min(tam as usize);
         poe(saida, &estado().exe.as_bytes()[..n])?;
         return Ok(n as u64);
@@ -834,10 +937,7 @@ fn aplica(q: &Quadro) -> Resultado {
         267 => link(a, b, c, d),
         268 => acesso(a, b, 0, 0),
         269 => acesso(a, b, c, 0),
-        280 => {
-            if c != 0 { confere(c, 32, false).ok_or(EFAULT)?; }
-            if b == 0 { fd(a)?; Ok(0) } else { acesso(a, b, 0, d) }
-        }
+        280 => data(a, b, c, d),
         292 => dup(a, b, c, false),
         316 => muda(a, b, c, d, e),
         326 => Err(ENOSYS), // copy_file_range

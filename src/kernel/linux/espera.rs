@@ -21,7 +21,7 @@ pub const DESLIGOU: u16 = 16;
 
 /// Uma coisa da lista. A serie nunca se repete: quem dormiu percebe se a vaga ja e de outra.
 #[derive(Clone, Copy, PartialEq)]
-pub struct Ponta { i: usize, serie: u64 }
+pub struct Ponta { i: usize, pub serie: u64 }
 impl Ponta { pub const NENHUMA: Self = Self { i: usize::MAX, serie: 0 }; }
 
 struct Vigiado { fd: u64, serie: u64, indice: usize, eventos: u32, dado: u64, visto: (u64, u64), calado: bool }
@@ -186,10 +186,10 @@ pub fn timerfd_ve(fd: u64, p: u64) -> Resultado {
 }
 
 /// Ler ou escrever em uma dessas coisas. Os pedacos ja estao conferidos em `fio().vetores`.
-pub fn transfere(tipo: Tipo, marcas: u64, total: u64, grava: bool) -> Resultado { transfere_quieto(tipo, marcas, total, grava, false) }
+pub fn transfere(tipo: Tipo, marcas: u64, total: u64, grava: bool) -> Resultado { transfere_como(tipo, marcas, total, grava, false, false) }
 
-/// `quieto`: escrever para quem ja foi so devolve o erro, sem o SIGPIPE
-pub fn transfere_quieto(tipo: Tipo, marcas: u64, total: u64, grava: bool, quieto: bool) -> Resultado {
+/// `quieto`: escrever para quem ja foi so devolve o erro, sem o SIGPIPE. `espia`: ler sem tirar de la, so em um cano.
+pub fn transfere_como(tipo: Tipo, marcas: u64, total: u64, grava: bool, quieto: bool, espia: bool) -> Resultado {
     let espera = marcas & NAO_ESPERA == 0;
     let cede = |v| {
         if !espera { return Err(EAGAIN); }
@@ -226,6 +226,7 @@ pub fn transfere_quieto(tipo: Tipo, marcas: u64, total: u64, grava: bool, quieto
                     Ok(k)
                 });
                 let n = match foi { Ok(n) => n, Err(_) if feito != 0 => return Ok(feito), Err(e) => return Err(e) };
+                if espia { return Ok(n); }
                 if grava { *tem += n as usize; *escritos += 1; } else { (*inicio, *tem) = ((*inicio + n as usize) % CANO, *tem - n as usize); *lidos += 1; }
                 tarefas::mudou();
                 feito += n;

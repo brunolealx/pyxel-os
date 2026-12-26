@@ -4,6 +4,9 @@ use super::*;
 use super::letras::largura;
 
 const NUMEROS: usize = 24;
+const FRASE: usize = 2048;
+// Um endereco maior que isto ninguem digita no celular: vira QR code
+const COMPRIDO: usize = 60;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Onde { Texto, Escape, Ordem, Frase, FraseEscape, Pula }
@@ -26,6 +29,7 @@ pub(super) struct Ansi {
     // Uma letra UTF-8 que ainda nao chegou inteira
     letra: u32, faltam: u8,
     ultima: char,
+    frase: Vec<u8>,
     /// A parte da tela que rola
     topo: usize, base: usize,
     guardado: (usize, usize, Jeito),
@@ -36,7 +40,7 @@ pub(super) struct Ansi {
 }
 impl Ansi {
     pub const NOVO: Self = Ansi {
-        onde: Onde::Texto, jeito: Jeito::COMUM, numeros: [0; NUMEROS], quantos: 0, marca: 0, meio: 0, letra: 0, faltam: 0, ultima: ' ',
+        onde: Onde::Texto, jeito: Jeito::COMUM, numeros: [0; NUMEROS], quantos: 0, marca: 0, meio: 0, letra: 0, faltam: 0, ultima: ' ', frase: Vec::new(),
         topo: 0, base: 0, guardado: (0, 0, Jeito::COMUM), outra: None, escondido: false, segura: false, setas: false, resposta: Vec::new(),
     };
 }
@@ -63,11 +67,24 @@ impl Janela {
                 Onde::Escape => self.escape(b),
                 Onde::Ordem => self.junta(b),
                 // Titulos e outras frases: vao ate um BEL ou ESC \
-                Onde::Frase => match b { 7 => self.ansi.onde = Onde::Texto, 27 => self.ansi.onde = Onde::FraseEscape, _ => {} },
-                Onde::FraseEscape => self.ansi.onde = if b == b'\\' { Onde::Texto } else { Onde::Frase },
+                Onde::Frase => match b {
+                    7 => self.fim_da_frase(),
+                    27 => self.ansi.onde = Onde::FraseEscape,
+                    _ => { let f = &mut self.ansi.frase; if f.len() < FRASE && f.try_reserve(1).is_ok() { f.push(b); } }
+                },
+                Onde::FraseEscape => if b == b'\\' { self.fim_da_frase(); } else { self.ansi.onde = Onde::Frase; },
                 Onde::Pula => self.ansi.onde = Onde::Texto,
             }
         }
+    }
+
+    /// So interessa uma: `8;id;endereco`, que diz para onde leva o texto que vem depois
+    fn fim_da_frase(&mut self) {
+        self.ansi.onde = Onde::Texto;
+        let f = core::mem::take(&mut self.ansi.frase);
+        let mut p = f.splitn(3, |&b| b == b';');
+        if p.next() != Some(b"8") || p.next().is_none() { return; }
+        if let Some(e) = p.next().filter(|e| e.len() > COMPRIDO && e.len() < FRASE - 100 && e.starts_with(b"https://") && e.iter().all(|b| b.is_ascii_graphic())) { self.mostra_qr(e); }
     }
 
     fn texto(&mut self, b: u8, desce: bool) {
@@ -134,7 +151,8 @@ impl Janela {
         self.ansi.onde = Onde::Texto;
         match b {
             b'[' => { let a = &mut self.ansi; (a.onde, a.numeros, a.quantos, a.marca, a.meio) = (Onde::Ordem, [0; NUMEROS], 0, 0, 0); }
-            b']' | b'P' | b'_' | b'^' | b'X' => self.ansi.onde = Onde::Frase,
+            b']' => { self.ansi.frase.clear(); self.ansi.onde = Onde::Frase; }
+            b'P' | b'_' | b'^' | b'X' => { self.ansi.frase.clear(); self.ansi.frase.push(b); self.ansi.onde = Onde::Frase; }
             b'(' | b')' | b'*' | b'+' | b'#' | b'%' | b' ' => self.ansi.onde = Onde::Pula,
             27 => self.ansi.onde = Onde::Escape,
             b'7' => self.guarda(),
@@ -286,6 +304,7 @@ impl Janela {
     /// O programa saiu da frente: a janela volta a ser do Pyxel
     pub(super) fn larga_programa(&mut self) {
         self.modo(1049, false);
+        self.larga_qr();
         self.ansi = Ansi::NOVO;
         self.x = self.x.min(self.m.colunas);
     }

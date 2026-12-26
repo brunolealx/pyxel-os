@@ -8,7 +8,7 @@ pub const COMODOS: [(&str, &str); 4] = [
     ("pyxel", "o que e do sistema: certificados e drivers"),
 ];
 pub const EU: &str = "eu";
-const PROGRAMAS: &str = "programas";
+pub const PROGRAMAS: &str = "programas";
 const DADOS: &str = "dados";
 const PYXEL: &str = "pyxel";
 

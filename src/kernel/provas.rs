@@ -8,10 +8,12 @@ use super::memoria::{Mapa, QUADRO};
 use crate::diz;
 
 #[derive(Clone, Copy, PartialEq)]
-pub enum Prova { Nenhuma, Memoria, Tempo, Tomadas(Option<u16>), Pagina, Nulo, Escrita, Executa, Pilha, Panico, Realtek, Uefi }
+pub enum Prova { Nenhuma, Memoria, Tempo, Tomadas(Option<u16>), Pacote, Qr, Pagina, Nulo, Escrita, Executa, Pilha, Panico, Realtek, Uefi }
 
-pub const NOMES: &str = "memoria, tempo, tomadas, pagina, nulo,\r\n  escrita, executa, pilha ou panico";
+pub const NOMES: &str = "memoria, tempo, tomadas, pacote, qr, pagina, nulo,\r\n  escrita, executa, pilha ou panico";
 
+// Estes desenhos um leitor de verdade ja leu
+const SOMA_DO_QR: u32 = 0x945A4F43;
 // Endereco sem memoria nenhuma por tras
 const VAZIO: u64 = 0x7FFF_0000_0000;
 
@@ -23,6 +25,8 @@ impl Prova {
             b"tempo" => Self::Tempo,
             b"tomadas" => Self::Tomadas(None),
             _ if nome.starts_with(b"tomadas ") => Self::Tomadas(Some(core::str::from_utf8(&nome[8..]).ok()?.parse().ok()?)),
+            b"pacote" => Self::Pacote,
+            b"qr" => Self::Qr,
             b"pagina" => Self::Pagina,
             b"nulo" => Self::Nulo,
             b"escrita" => Self::Escrita,
@@ -39,6 +43,8 @@ impl Prova {
         match self {
             Self::Nenhuma => {}
             Self::Tomadas(porta) => super::tomadas::prova::roda(porta),
+            Self::Pacote => match super::pacote::prova() { Ok(n) => diz!("[prova] pacote certo, com {n} estragos recusados"), Err(e) => diz!("[prova] pacote ERRADO: {e}") },
+            Self::Qr => match super::janela::qr::prova() { SOMA_DO_QR => diz!("[prova] QR code certo"), s => diz!("[prova] QR code ERRADO: {s:#x}") },
             Self::Memoria => {
                 percorre(mapa);
                 quadros();

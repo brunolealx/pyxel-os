@@ -5,8 +5,8 @@ use super::tls::{Cano, Feito, Tls};
 
 const CABECA_MAX: usize = 64 << 10;
 /// O maior arquivo que se baixa: ele fica inteiro na memoria antes de ir para o disco
-pub const MAX: usize = 128 << 20;
-const GRANDE: &str = "Isso e grande demais: passa de 128 MB, ou da memoria que ha.";
+pub const MAX: usize = 512 << 20;
+const GRANDE: &str = "Isso e grande demais: passa de 512 MB, ou da memoria que ha.";
 const ESTRANHO: &str = "Nao entendi a resposta do site.";
 const CORTADO: &str = "A conexao caiu antes do fim. Nada foi guardado.";
 

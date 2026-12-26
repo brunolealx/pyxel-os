@@ -13,6 +13,7 @@ use crate::tela::Quadro;
 
 mod ansi;
 mod letras;
+pub mod qr;
 
 pub const VERDE: u32 = 0x4ADE80;
 pub const AMARELO: u32 = 0xFACC15;
@@ -49,6 +50,8 @@ struct Janela {
     /// O que um clique no texto escrito agora quer dizer, e onde a seta do mouse foi desenhada
     marca: u32, seta: Option<(usize, usize)>,
     ansi: ansi::Ansi,
+    /// O canto de baixo onde ha um QR code, da coluna e da linha que ele diz ate o fim
+    qr: Option<(usize, usize)>, do_qr: u32,
 }
 
 static mut JANELA: Option<Janela> = None;
@@ -82,7 +85,7 @@ pub unsafe fn abre(q: &Quadro) -> bool {
         quer: vec![VAZIA; m.colunas * m.linhas], mostra: vec![VAZIA; m.colunas * m.linhas],
         x: 0, y: 0, cor: NORMAL,
         passado: vec![VAZIA; m.colunas * PASSADO], subiram: 0, recuo: 0,
-        piscando: false, segundo: u64::MAX, marca: 0, seta: None, ansi: ansi::Ansi::NOVO,
+        piscando: false, segundo: u64::MAX, marca: 0, seta: None, ansi: ansi::Ansi::NOVO, qr: None, do_qr: 0,
     };
     j.tela().moldura(&Spleen, "Terminal");
     j.desenha_relogio();
@@ -122,6 +125,9 @@ pub fn larga_programa() -> bool {
     USOU.swap(false, Relaxed)
 }
 
+/// Quem usou o QR code ja nao precisa dele
+pub fn larga_qr() { usa(|j| if j.larga_qr() { j.mostra_texto(); }); }
+
 /// Se as setas devem ir ao programa do outro jeito que os terminais tem
 pub fn setas_de_programa() -> bool { let mut s = false; usa(|j| s = j.ansi.setas); s }
 
@@ -149,6 +155,7 @@ pub fn cor_atual() -> u32 {
 
 pub fn limpa() {
     usa(|j| {
+        j.larga_qr();
         j.quer.fill(VAZIA);
         (j.x, j.y, j.recuo) = (0, 0, 0);
         j.mostra_texto();
@@ -291,6 +298,7 @@ impl Janela {
         let colunas = self.m.colunas;
         for i in 0..self.quer.len() {
             let (linha, coluna) = (i / colunas, i % colunas);
+            if self.qr.is_some_and(|(c, l)| coluna >= c && linha >= l) { continue; }
             let cel = if linha < self.recuo {
                 self.passado[(self.subiram + linha - self.recuo) % PASSADO * colunas + coluna]
             } else {
@@ -305,6 +313,39 @@ impl Janela {
             t.glifo(area.x, area.y, &Spleen.glifo(cel.letra), frente, fundo);
             self.copia(area);
         }
+    }
+
+    /// Mostra o endereco como QR code, no canto de baixo, sem mexer no texto que ha ali
+    fn mostra_qr(&mut self, endereco: &[u8]) {
+        const DIZ: &str = "Celular: aponte a camera";
+        // O programa manda o mesmo endereco uma vez por linha, e de novo cada vez que se redesenha
+        let soma = super::pacote::soma(endereco);
+        if soma == self.do_qr { return; }
+        let Some(q) = qr::Qr::faz(endereco) else { return };
+        let letra = self.tela().area_celula(0, 0, false);
+        let Some((ponto, colunas, linhas)) = (2..=6 * self.m.escala).rev().find_map(|p| {
+            let lado = (q.lado + 8) * p;
+            let (c, l) = (lado.div_ceil(letra.l).max(DIZ.len() + 2), lado.div_ceil(letra.a) + 1);
+            (c <= self.m.colunas / 2 && l <= self.m.linhas * 2 / 3).then_some((p, c, l))
+        }) else { return };
+        self.larga_qr();
+        let (coluna, linha) = (self.m.colunas - colunas, self.m.linhas - linhas);
+        let mut t = self.tela();
+        let a = t.area_celula(coluna, linha, false);
+        let (l, alt) = (colunas * a.l, linhas * a.a);
+        t.caixa(a.x, a.y, l, alt, 0xFF_FFFF);
+        t.texto(&Spleen, a.x + (colunas - DIZ.len()) / 2 * a.l, a.y, DIZ, 0, 0xFF_FFFF);
+        let (x0, y0) = (a.x + (l - q.lado * ponto) / 2, a.y + a.a + (alt - a.a - q.lado * ponto) / 2);
+        for y in 0..q.lado { for x in 0..q.lado { if q.escuro(x, y) { t.caixa(x0 + x * ponto, y0 + y * ponto, ponto, ponto, 0); } } }
+        self.copia(Area { x: a.x, y: a.y, l, a: alt });
+        (self.qr, self.do_qr) = (Some((coluna, linha)), soma);
+    }
+
+    fn larga_qr(&mut self) -> bool {
+        let Some((coluna, linha)) = self.qr.take() else { return false };
+        self.do_qr = 0;
+        for l in linha..self.m.linhas { self.mostra[l * self.m.colunas + coluna..(l + 1) * self.m.colunas].fill(Celula { letra: '\0', ..VAZIA }); }
+        true
     }
 
     fn desenha_relogio(&mut self) -> Area {
