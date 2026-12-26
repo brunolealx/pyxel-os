@@ -1,0 +1,73 @@
+# Compila o kernel proprio e roda testes/kernel.py (no QEMU) e testes/cripto.py, a cada mudanca nele.
+name: testar-kernel
+on:
+  push:
+    branches: [main]
+    paths: &partes
+      - "src/**"
+      - "programas/**"
+      - "testes/**"
+      - "linux/programas/nucleo/**"
+      - "build.rs"
+      - "Cargo.*"
+      - "rust-toolchain.toml"
+      - ".github/workflows/testar-kernel.yml"
+  pull_request:
+    paths: *partes
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: testar-kernel-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  kernel:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      # Uma parte com erro nao esconde o resultado das outras
+      fail-fast: false
+      matrix:
+        parte: [0, 1, 2, 3]
+    env:
+      PARTES: 4
+    steps:
+      - uses: actions/checkout@v4
+      - name: Ferramentas
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq qemu-system-x86 ovmf gdisk fdisk dosfstools mtools e2fsprogs ntfs-3g exfatprogs exfat-fuse xorriso openssl
+          rustup target add x86_64-unknown-uefi x86_64-unknown-none
+          ls -l /dev/kvm
+      - name: Compilar
+        run: cargo build --release --locked --target x86_64-unknown-uefi
+      # Como root, porque alguns casos montam discos de mentira
+      - name: Testar no QEMU
+        run: |
+          mkdir fotos
+          python3 - > casos.txt <<'P'
+          import os, sys
+          sys.path.insert(0, "testes")
+          import kernel
+          print(*list(kernel.CASOS)[int(os.environ["PARTE"])::int(os.environ["PARTES"])], sep="\n")
+          P
+          mapfile -t casos < casos.txt
+          [ ${#casos[@]} -gt 0 ]
+          printf '%s\n' "${casos[@]}"
+          sudo env "PATH=$PATH" "HOME=$HOME" FOTOS="$PWD/fotos" python3 -u testes/kernel.py "${casos[@]}"
+        env:
+          PARTE: ${{ matrix.parte }}
+      - if: always()
+        run: sudo chown -R "$USER" fotos
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: "fotos-${{ matrix.parte }}", path: fotos, retention-days: 3, if-no-files-found: ignore }
+  cripto:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          python3 -m venv /tmp/py
+          /tmp/py/bin/pip install -q cryptography certifi
+      - run: /tmp/py/bin/python -u testes/cripto.py
