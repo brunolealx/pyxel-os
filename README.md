@@ -9,6 +9,7 @@ Sistema operacional do Bruno, feito do zero em Rust (no_std, direto na UEFI).
 - v1.7 - comando `claude`: conversa com o Claude pela rede, com TCP próprio
 - v1.8 - o kernel próprio assume na abertura, com rede, disco e desligamento sem a UEFI
 - v1.9 - o kernel roda programas, isolados dele: `programas` e `rodar`
+- v1.10 - vários programas ao mesmo tempo: `rodar X &`, `abertos`, `frente` e `parar`
 
 Nasceu em 25/12/2026. Arquitetura: interface, serviços, kernel e drivers em Rust; Assembly só no baixo nível.
 
@@ -18,7 +19,7 @@ O kernel próprio fica em `src/kernel/`. Na abertura ele sai da UEFI e fica com 
 
 - Ele assume sozinho quando sabe usar a tela e a placa de rede (virtio, a do QEMU). Em outros computadores o Pyxel fica na UEFI, como antes, e o comando `kernel` passa para ele. Para ficar na UEFI no QEMU, tecle `u` na abertura.
 - Aparelhos que ele conhece: teclado PS/2, rede virtio 1.0 e discos IDE com FAT16 ou FAT32, só para leitura. Ainda não conhece USB, SATA, NVMe nem placas de rede de verdade.
-- Roda um programa por vez, dos que vêm com o sistema ou da pasta `programas` do disco. Um programa só mexe na própria memória: se errar, só ele para. Como fazer um está em [`programas/`](programas/).
+- Roda até 15 programas ao mesmo tempo, dos que vêm com o sistema ou da pasta `programas` do disco. Um programa só mexe na própria memória: se errar, só ele para. Como fazer um está em [`programas/`](programas/).
 
 Para compilar: `cargo build --release --target x86_64-unknown-uefi`. `python3 testes/kernel.py` testa tudo no QEMU, com uma ponte de mentira no lugar do Claude.
 

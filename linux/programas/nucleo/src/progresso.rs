@@ -10,7 +10,8 @@ pub const ETAPAS: [(&str, u32, u32); 12] = [
     ("teclado", 1, 100),
     ("tela", 2, 100),
     ("rodar programas", 5, 100),
-    ("varios programas ao mesmo tempo", 10, 0),
+    // Em um nucleo so do processador, e um programa ainda nao abre outro
+    ("varios programas ao mesmo tempo", 10, 80),
     // So le, e so em disco IDE com FAT
     ("disco e arquivos", 12, 20),
     ("USB", 13, 0),

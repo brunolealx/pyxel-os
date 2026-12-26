@@ -21,6 +21,7 @@ pub fn termina(codigo: u8) -> ! {
 pub fn escreve(texto: &[u8]) -> bool {
     texto.chunks(4096).all(|t| chama(1, t.as_ptr() as u64, t.len() as u64) >= 0)
 }
+/// Se o programa estiver atras, espera ele vir para a frente
 pub fn letra() -> u8 { chama(2, 0, 0) as u8 }
 pub fn letra_pronta() -> Option<u8> { u8::try_from(chama(3, 0, 0)).ok() }
 pub fn tempo() -> u64 { chama(4, 0, 0) as u64 }

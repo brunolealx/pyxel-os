@@ -5,7 +5,8 @@ use core::arch::x86_64::_rdtsc;
 use core::sync::atomic::{AtomicU64, AtomicU8, AtomicUsize, Ordering::{Acquire, Relaxed, Release}};
 
 use super::portas::{manda, pega};
-use super::{janela, programa, serial, teclado};
+use super::tarefas::{self, Espera};
+use super::{serial, teclado};
 
 // Primeiro vetor depois das excecoes do processador
 pub const VETOR: u64 = 32;
@@ -19,6 +20,7 @@ const TECLADO: u8 = 1;
 const SERIAL: u8 = 4;
 
 const CTRL_C: u8 = 3;
+const CTRL_Z: u8 = 26;
 
 // Tambem e o tempo mais curto que o kernel dorme: a rede espera de milissegundo em milissegundo
 const POR_SEGUNDO: u64 = 1000;
@@ -57,11 +59,12 @@ static TIRADAS: AtomicUsize = AtomicUsize::new(0);
 
 // Com a fila cheia, a letra se perde
 fn poe(letra: u8) {
-    if letra == CTRL_C && programa::aberto() { return programa::pede_para_parar(); }
+    if matches!(letra, CTRL_C | CTRL_Z) && tarefas::pede(letra == CTRL_Z) { return; }
     let p = POSTAS.load(Relaxed);
     if p.wrapping_sub(TIRADAS.load(Acquire)) == FILA_TAM { return; }
     FILA[p % FILA_TAM].store(letra, Relaxed);
     POSTAS.store(p.wrapping_add(1), Release);
+    tarefas::chegou_letra();
 }
 
 fn tira() -> Option<u8> {
@@ -118,7 +121,7 @@ pub fn trata(vetor: u64) {
         }
     }
     match irq {
-        TIMER => { TIQUES.fetch_add(1, Relaxed); }
+        TIMER => { TIQUES.fetch_add(1, Relaxed); tarefas::tique(); }
         TECLADO => if let Some(l) = teclado::le() { poe(l); },
         SERIAL => while let Some(l) = serial::le() { poe(l); },
         _ => {}
@@ -130,28 +133,20 @@ pub fn trata(vetor: u64) {
 /// Milissegundos desde que o kernel assumiu
 pub fn agora() -> u64 { (unsafe { _rdtsc() } - INICIO.load(Relaxed)) / CICLOS_POR_MS.load(Relaxed) }
 
-pub fn espera(ms: u64) {
-    let fim = agora() + ms;
-    while agora() < fim {
-        // Sem timer, nada acordaria o processador
-        if TIQUES.load(Relaxed) != 0 { unsafe { asm!("hlt", options(nomem, nostack)); } } else { core::hint::spin_loop(); }
-        janela::anima(agora());
-    }
-}
+pub fn batendo() -> bool { TIQUES.load(Relaxed) != 0 }
+
+/// Dorme, e deixa os programas rodarem enquanto isso
+pub fn espera(ms: u64) { tarefas::cede(Espera::Ate(agora().saturating_add(ms))); }
+
+pub fn tem_letra() -> bool { TIRADAS.load(Relaxed) != POSTAS.load(Acquire) }
 
 /// A proxima letra, se ja chegou alguma
 pub fn letra_pronta() -> Option<u8> { tira() }
 
-/// Dorme ate chegar uma letra, do teclado ou da serial
+/// Dorme ate chegar uma letra, do teclado ou da serial. So o terminal chama.
 pub fn letra() -> u8 {
     loop {
-        // Entre olhar a fila e dormir nao pode chegar nada: o `sti` so vale depois da instrucao seguinte, o `hlt`
-        unsafe { asm!("cli", options(nomem, nostack)); }
-        if let Some(l) = tira() {
-            unsafe { asm!("sti", options(nomem, nostack)); }
-            return l;
-        }
-        unsafe { asm!("sti", "hlt", options(nomem, nostack)); }
-        janela::anima(agora());
+        if let Some(l) = tira() { return l; }
+        tarefas::cede(Espera::Letra);
     }
 }

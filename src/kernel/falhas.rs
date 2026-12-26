@@ -3,7 +3,7 @@ use core::arch::{asm, global_asm};
 use core::mem::size_of;
 use core::ptr::{addr_of, addr_of_mut};
 
-use super::{interrupcoes, janela, programa};
+use super::{interrupcoes, janela, programa, tarefas};
 use crate::diz;
 
 const CODIGO: u16 = 0x08;
@@ -98,7 +98,7 @@ extern "sysv64" fn trata(q: &mut Quadro) {
     if q.vetor as usize == CHAMADA { return programa::chamada(q); }
     if q.vetor >= interrupcoes::VETOR {
         interrupcoes::trata(q.vetor);
-        if do_programa { programa::interrompido(); }
+        if do_programa { tarefas::confere_vez(); }
         return;
     }
     let endereco = || {
@@ -121,7 +121,7 @@ extern "sysv64" fn trata(q: &mut Quadro) {
     if q.vetor == 14 || q.vetor == 8 {
         let cr2 = endereco();
         diz!("  endereco {cr2:#x}");
-        if cr2.wrapping_sub(super::guarda_da_pilha()) < 4096 { diz!("  a pilha do kernel estourou"); }
+        if super::guardas().any(|g| cr2.wrapping_sub(g) < 4096) { diz!("  a pilha do kernel estourou"); }
     }
     diz!("  rip {:#018x}  cs {:#x}  rflags {:#x}", q.rip, q.cs, q.rflags);
     diz!("  rsp {:#018x}  ss {:#x}", q.rsp, q.ss);

@@ -1,0 +1,330 @@
+// Tarefas: a 0 e o terminal, e as outras sao programas. O processador e um so, e passa de uma para
+// outra quando a vez acaba ou quando ela espera algo. Dentro do kernel ninguem e interrompido por outra
+// tarefa: a troca so acontece em `cede`, e quem chama nao pode estar no meio de uma mudanca.
+use alloc::{format, string::String};
+use core::arch::{asm, global_asm};
+use core::mem::{size_of, take};
+use core::ptr::{addr_of, addr_of_mut};
+use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed};
+
+use super::paginas::{self, Espaco};
+use super::{falhas, interrupcoes, janela};
+use crate::{diz, escreve};
+
+const TERMINAL: usize = 0;
+const MAX: usize = 16;
+const VEZ: u64 = 5; // batidas do timer, que sao de 1 ms
+const LINHA_MAX: usize = 200; // de um programa que esta atras
+
+// Uma pilha do kernel para cada programa. A primeira pagina e a guarda, como na do terminal.
+const PILHA_TAM: usize = 32 * 1024;
+#[repr(C, align(4096))]
+struct Pilha { guarda: [u8; 4096], uso: [u8; PILHA_TAM] }
+static mut PILHAS: [Pilha; MAX - 1] = [const { Pilha { guarda: [0; 4096], uso: [0; PILHA_TAM] } }; MAX - 1];
+
+fn pilha(i: usize) -> u64 { addr_of!(PILHAS) as u64 + ((i - 1) * size_of::<Pilha>()) as u64 }
+pub fn guardas() -> impl Iterator<Item = u64> { (1..MAX).map(pilha) }
+
+#[derive(Clone, Copy)]
+pub enum Espera {
+    Nada,
+    Ate(u64),
+    Letra,
+    /// Voltar a ser quem usa o teclado e a tela
+    Frente,
+}
+
+pub enum Fim { Saiu(u8), Parado, Errou }
+
+// Os registradores de conta (x87 e SSE). O kernel nao usa, mas cada programa tem os seus.
+#[repr(C, align(16))]
+struct Fpu([u8; 512]);
+impl Fpu {
+    const fn nova() -> Self {
+        let mut f = [0; 512];
+        // Como o processador liga: todos os erros de conta calados
+        (f[0], f[1], f[24], f[25]) = (0x7F, 0x03, 0x80, 0x1F);
+        Fpu(f)
+    }
+}
+
+pub struct Tarefa {
+    viva: bool,
+    nome: String,
+    espera: Espera,
+    rsp: u64,
+    espaco: Espaco,
+    fpu: Fpu,
+    pub monte_fim: u64,
+    pub cor: u32,
+    // O que ela escreveu atras e ainda nao virou uma linha inteira
+    linha: String,
+}
+impl Tarefa {
+    const fn nova() -> Self {
+        Tarefa {
+            viva: false, nome: String::new(), espera: Espera::Nada, rsp: 0, espaco: Espaco::VAZIO, fpu: Fpu::nova(),
+            monte_fim: 0, cor: janela::NORMAL, linha: String::new(),
+        }
+    }
+}
+
+static mut TAREFAS: [Tarefa; MAX] = {
+    let mut t = [const { Tarefa::nova() }; MAX];
+    t[TERMINAL].viva = true;
+    t
+};
+static ATUAL: AtomicUsize = AtomicUsize::new(TERMINAL);
+// Quem usa o teclado e a tela
+static FRENTE: AtomicUsize = AtomicUsize::new(TERMINAL);
+// Pedidos das interrupcoes, atendidos na proxima troca
+static VENCEU: AtomicBool = AtomicBool::new(false);
+static PARAR: AtomicBool = AtomicBool::new(false);
+static PARA_TRAS: AtomicBool = AtomicBool::new(false);
+static GASTO: AtomicU64 = AtomicU64::new(0);
+
+fn tarefa(i: usize) -> &'static mut Tarefa { unsafe { &mut *addr_of_mut!(TAREFAS[i]) } }
+pub fn atual() -> &'static mut Tarefa { tarefa(ATUAL.load(Relaxed)) }
+pub fn na_frente() -> bool { ATUAL.load(Relaxed) == FRENTE.load(Relaxed) }
+
+// `troca` guarda uma tarefa na pilha dela e retoma a outra. Uma nova comeca por `pyxel_comeca`, com a
+// pilha que `abre` montou.
+global_asm!(
+    "pyxel_troca:", // rdi = onde guardar a pilha desta, rsi = a pilha da outra
+    "push rbx", "push rbp", "push r12", "push r13", "push r14", "push r15",
+    "mov [rdi], rsp",
+    "mov rsp, rsi",
+    "pop r15", "pop r14", "pop r13", "pop r12", "pop rbp", "pop rbx",
+    "ret",
+    "pyxel_comeca:", // rbx = texto, rbp = tamanho do texto
+    "mov rdi, rbx", "mov rsi, rbp",
+    // Nada do kernel sobra nos registradores
+    "xor eax, eax", "xor ebx, ebx", "xor ecx, ecx", "xor edx, edx", "xor ebp, ebp",
+    "xor r8d, r8d", "xor r9d, r9d", "xor r10d, r10d", "xor r11d, r11d",
+    "iretq",
+);
+extern "sysv64" {
+    fn pyxel_troca(guarda: *mut u64, outra: u64);
+    fn pyxel_comeca();
+}
+
+/// Prepara o processador para guardar as contas de cada tarefa.
+///
+/// # Safety
+/// Uma vez so, antes do primeiro programa.
+pub unsafe fn instala() {
+    asm!("mov {t}, cr0", "and {t}, -13", "or {t}, 2", "mov cr0, {t}", t = out(reg) _, options(nostack));
+    // Liga o FXSAVE. Desliga o AVX (OSXSAVE) e o FSGSBASE, que `muda` nao guarda: seriam um jeito de um programa mexer em outro.
+    asm!("mov {t}, cr4", "or {t}, 0x600", "and {t}, {fora}", "mov cr4, {t}", t = out(reg) _, fora = in(reg) !(1u64 << 18 | 1 << 16), options(nostack));
+}
+
+/// O timer bateu
+pub fn tique() { if GASTO.fetch_add(1, Relaxed) + 1 >= VEZ { VENCEU.store(true, Relaxed); } }
+/// Chegou uma letra: quem espera por ela nao precisa aguardar a vez dos outros acabar
+pub fn chegou_letra() { VENCEU.store(true, Relaxed); }
+/// Ctrl+C e Ctrl+Z. Devolve se havia um programa na frente para receber.
+pub fn pede(para_tras: bool) -> bool {
+    if FRENTE.load(Relaxed) == TERMINAL { return false; }
+    if para_tras { PARA_TRAS.store(true, Relaxed); } else { PARAR.store(true, Relaxed); }
+    VENCEU.store(true, Relaxed);
+    true
+}
+
+/// O programa foi interrompido, ou terminou de falar com o kernel. Com as interrupcoes desligadas.
+pub fn confere_vez() {
+    if VENCEU.load(Relaxed) { cede(Espera::Nada); } else { janela::anima(interrupcoes::agora()); }
+}
+
+/// Deixa as outras tarefas rodarem, e volta quando chegar a vez desta e o que ela espera tiver acontecido
+pub fn cede(espera: Espera) {
+    let marcas: u64;
+    unsafe { asm!("pushfq", "pop {}", "cli", out(reg) marcas); }
+    atual().espera = espera;
+    despacha();
+    if marcas & 1 << 9 != 0 { unsafe { asm!("sti", options(nomem, nostack)); } }
+}
+
+fn pronta(i: usize) -> bool {
+    let t = tarefa(i);
+    let frente = FRENTE.load(Relaxed) == i;
+    t.viva && match t.espera {
+        Espera::Nada => true,
+        Espera::Ate(fim) => interrupcoes::agora() >= fim,
+        Espera::Letra => frente && interrupcoes::tem_letra(),
+        Espera::Frente => frente,
+    }
+}
+
+// Com as interrupcoes desligadas
+fn despacha() {
+    let eu = ATUAL.load(Relaxed);
+    let outra = loop {
+        atende_pedidos();
+        janela::anima(interrupcoes::agora());
+        if let Some(i) = (1..=MAX).map(|k| (eu + k) % MAX).find(|&i| pronta(i)) { break i; }
+        // Ninguem quer o processador. O `sti` so vale depois da instrucao seguinte: nada chega antes do `hlt`.
+        if interrupcoes::batendo() {
+            unsafe { asm!("sti", "hlt", "cli", options(nomem, nostack)); }
+        } else {
+            // Sem timer, nada acordaria o processador
+            unsafe { asm!("sti", "pause", "cli", options(nomem, nostack)); }
+        }
+    };
+    GASTO.store(0, Relaxed);
+    VENCEU.store(false, Relaxed);
+    if outra != eu { unsafe { muda(eu, outra); } }
+}
+
+unsafe fn muda(de: usize, para: usize) {
+    let (a, b) = (tarefa(de), tarefa(para));
+    asm!("fxsave64 [{}]", in(reg) &mut a.fpu, options(nostack));
+    asm!("fxrstor64 [{}]", in(reg) &b.fpu, options(nostack));
+    a.espaco = paginas::troca_espaco(take(&mut b.espaco));
+    if para != TERMINAL { falhas::pilha_das_interrupcoes().write_unaligned(pilha(para) + size_of::<Pilha>() as u64); }
+    ATUAL.store(para, Relaxed);
+    pyxel_troca(&mut a.rsp, b.rsp);
+}
+
+fn atende_pedidos() {
+    let (parar, para_tras) = (PARAR.swap(false, Relaxed), PARA_TRAS.swap(false, Relaxed));
+    let i = FRENTE.load(Relaxed);
+    if i == TERMINAL { return; }
+    if parar {
+        fecha(i, Fim::Parado);
+    } else if para_tras {
+        FRENTE.store(TERMINAL, Relaxed);
+        // Para continuar de onde parou, quando voltar
+        tarefa(i).linha = super::linha_aberta();
+        janela::cor(janela::AMARELO);
+        diz!("\n  [{} foi para tras, com o numero {i}. Para voltar: frente {i}]", tarefa(i).nome);
+        janela::cor(janela::NORMAL);
+    }
+}
+
+/// Um lugar para mais um programa
+pub fn vaga() -> Option<usize> { (1..MAX).find(|&i| !tarefa(i).viva) }
+
+/// O programa que esta montado na faixa dos programas vira a tarefa `i`.
+///
+/// # Safety
+/// `i` veio de `vaga`, e os enderecos sao do programa.
+pub unsafe fn abre(i: usize, nome: &str, inicio: u64, pilha_dele: u64, texto: u64, tam: u64, monte: u64) {
+    let rsp = pilha(i) + (size_of::<Pilha>() - 12 * 8) as u64;
+    // O que `pyxel_troca` tira, e depois o que o `iretq` tira
+    (rsp as *mut [u64; 12]).write([
+        0, 0, 0, 0, tam, texto, pyxel_comeca as *const () as u64,
+        inicio, falhas::CODIGO_USUARIO as u64, 0x202, pilha_dele, falhas::DADOS_USUARIO as u64,
+    ]);
+    *tarefa(i) = Tarefa { viva: true, nome: String::from(nome), rsp, espaco: paginas::troca_espaco(Espaco::VAZIO), monte_fim: monte, ..Tarefa::nova() };
+}
+
+/// O programa que esta rodando termina
+pub fn fecha_atual(fim: Fim) -> ! {
+    fecha(ATUAL.load(Relaxed), fim);
+    unreachable!()
+}
+
+/// Termina um programa. Se for o que esta rodando, nao volta.
+pub fn fecha(i: usize, fim: Fim) {
+    let sou_eu = i == ATUAL.load(Relaxed);
+    let t = tarefa(i);
+    if !matches!(fim, Fim::Parado) { solta_linha(i); }
+    unsafe {
+        if sou_eu {
+            paginas::limpa_usuario();
+        } else {
+            let meu = paginas::troca_espaco(take(&mut t.espaco));
+            paginas::limpa_usuario();
+            paginas::troca_espaco(meu);
+        }
+    }
+    t.viva = false;
+    let nome = take(&mut t.nome);
+    if FRENTE.load(Relaxed) == i {
+        janela::cor(janela::AMARELO);
+        match fim {
+            Fim::Saiu(0) => {}
+            Fim::Saiu(n) => diz!("  [{nome} terminou com o codigo {n}]"),
+            Fim::Parado => diz!("\n  [{nome} parado]"),
+            Fim::Errou => diz!("  [{nome} parado; o kernel continua]"),
+        }
+        janela::cor(janela::NORMAL);
+        FRENTE.store(TERMINAL, Relaxed);
+    } else {
+        super::por_cima(janela::AMARELO, &match fim {
+            Fim::Saiu(0) => format!("  [{i} {nome} terminou]"),
+            Fim::Saiu(n) => format!("  [{i} {nome} terminou com o codigo {n}]"),
+            Fim::Parado => format!("  [{i} {nome} parado]"),
+            Fim::Errou => format!("  [{i} {nome} parado; o kernel continua]"),
+        });
+    }
+    // Daqui nao se volta: nada pode ficar para liberar
+    drop(nome);
+    if sou_eu {
+        unsafe { asm!("cli", options(nomem, nostack)); }
+        despacha();
+        unreachable!("um programa terminado voltou a rodar");
+    }
+}
+
+/// O programa que esta rodando escreveu
+pub fn escreve(texto: &str) {
+    if na_frente() { escreve!("{texto}"); return; }
+    let i = ATUAL.load(Relaxed);
+    for c in texto.chars() {
+        let linha = &mut atual().linha;
+        match c {
+            '\n' => solta_linha(i),
+            '\r' => linha.clear(),
+            '\x08' => { linha.pop(); }
+            c => {
+                linha.push(c);
+                if linha.len() >= LINHA_MAX { solta_linha(i); }
+            }
+        }
+    }
+}
+
+// Linhas vazias nao fazem falta la em cima
+fn solta_linha(i: usize) {
+    let t = tarefa(i);
+    let linha = take(&mut t.linha);
+    if !linha.trim().is_empty() { super::por_cima(t.cor, &format!("  [{i} {}] {}", t.nome, linha.trim())); }
+}
+
+/// Espera uma letra para o programa que esta rodando
+pub fn letra() -> u8 {
+    if !na_frente() {
+        let i = ATUAL.load(Relaxed);
+        super::por_cima(janela::AMARELO, &format!("  [{i} {}] espera voce digitar. Use: frente {i}", atual().nome));
+    }
+    loop {
+        // Entre a letra chegar e a vez deste programa, ele pode ter ido para tras
+        if na_frente() { if let Some(l) = interrupcoes::letra_pronta() { return l; } }
+        cede(Espera::Letra);
+    }
+}
+
+/// Entrega o teclado e a tela ao programa `i`, e espera ele devolver. So o terminal chama.
+pub fn leva_para_frente(i: usize) {
+    let t = tarefa(i);
+    PARAR.store(false, Relaxed);
+    PARA_TRAS.store(false, Relaxed);
+    janela::cor(t.cor);
+    let linha = take(&mut t.linha);
+    escreve!("{linha}");
+    drop(linha);
+    FRENTE.store(i, Relaxed);
+    cede(Espera::Frente);
+}
+
+pub fn aberto(i: usize) -> bool { (1..MAX).contains(&i) && tarefa(i).viva }
+
+/// Numero, nome, quadros de memoria e o que esta fazendo
+pub fn abertas() -> impl Iterator<Item = (usize, &'static str, usize, &'static str)> {
+    (1..MAX).filter(|&i| aberto(i)).map(|i| {
+        let t = tarefa(i);
+        let faz = match t.espera { Espera::Ate(_) => "dormindo", Espera::Letra => "espera voce digitar", _ => "rodando" };
+        (i, t.nome.as_str(), t.espaco.quadros, faz)
+    })
+}

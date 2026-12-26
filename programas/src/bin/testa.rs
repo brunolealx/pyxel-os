@@ -53,7 +53,32 @@ fn certo() {
     diz!("  tudo certo");
 }
 
+// Com outros iguais rodando junto: a memoria, os registradores e as contas tem que ser so deste
+fn mistura(n: u64) {
+    let z = unsafe { &mut *core::ptr::addr_of_mut!(ZERADA) };
+    z.fill(n as u8);
+    let meu = n.wrapping_mul(0x0101_0101_0101_0101);
+    let (fim, mut voltas) = (tempo() + 3000, 0u64);
+    while tempo() < fim {
+        let (xmm, reg, x87): (u64, u64, u64);
+        unsafe {
+            asm!(
+                "movq xmm0, {m}", "movq xmm15, {m}", "push {m}", "fild qword ptr [rsp]", "mov r12, {m}",
+                "mov ecx, 300000", "2:", "dec ecx", "jnz 2b",
+                "fistp qword ptr [rsp]", "pop {f}", "pxor xmm0, xmm15", "movq {x}, xmm0", "movq {x2}, xmm15", "xor {x2}, {m}", "or {x}, {x2}",
+                m = in(reg) meu, f = out(reg) x87, x = out(reg) xmm, x2 = out(reg) _, inout("r12") 0u64 => reg, out("ecx") _,
+            );
+        }
+        assert!(xmm == 0 && reg == meu && x87 == meu, "registradores misturados: {xmm:#x} {reg:#x} {x87:#x}");
+        assert!(z.iter().all(|&b| b == n as u8), "memoria misturada");
+        voltas += 1;
+    }
+    assert!(voltas > 1);
+    diz!("  mistura {n} certa");
+}
+
 fn principal(qual: &str) {
+    if let Some(n) = qual.strip_prefix("mistura ") { return mistura(n.parse().unwrap()); }
     match qual {
         "certo" => certo(),
         "kernel" => { le(0x10_0000); }
@@ -71,6 +96,7 @@ fn principal(qual: &str) {
         "panico" => panic!("de proposito"),
         "codigo7" => termina(7),
         "laco" => { diz!("  rodando"); loop { black_box(0); } }
+        "chama" => { diz!("  chamando"); loop { tempo(); } }
         "dorme" => { diz!("  dormindo"); dorme(u64::MAX); }
         "letra" => { diz!("  esperando"); let l = letra(); diz!("  veio {}", l as char); letra(); }
         _ => diz!("  nao conheco {qual}"),
