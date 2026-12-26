@@ -38,6 +38,7 @@ Sistema operacional do Bruno, feito do zero em Rust (no_std, direto na UEFI).
 - v1.36 - programas de Linux ganham arquivos, threads e sinais: cada um guarda as coisas dele em `dados/NOME`, faz várias tarefas ao mesmo tempo, e pode tratar o Ctrl+C
 - v1.37 - um programa de Linux abre outros programas e conversa com eles, e pode ler o teclado letra por letra; a rede do kernel cuida de várias conexões ao mesmo tempo
 - v1.38 - programas de Linux entram na internet: acham sites pelo nome e abrem várias conexões ao mesmo tempo
+- v1.39 - programas grandes de Linux, com bibliotecas e tela completa (cores, cursor, acentos e molduras). O Claude Code já abre no kernel próprio, até a tela de login
 
 A história, o estado de cada parte, as decisões e os próximos passos estão no [dossiê](docs/DOSSIE.md). O [`CLAUDE.md`](CLAUDE.md) é a memória que o Claude Code lê ao abrir o projeto.
 
