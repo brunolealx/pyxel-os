@@ -95,6 +95,7 @@ impl Terminal {
                 DIREITA => l.anda((l.aqui + 1).min(fim)),
                 COMECO | 1 => l.anda(0),
                 FIM | 5 => l.anda(fim),
+                3 if self.guiado => { self.sai = true; diz!(""); return String::new(); }
                 // Esc, Ctrl+U e Ctrl+C apagam tudo
                 ESC | 21 | 3 => l.tudo(""),
                 CIMA | BAIXO => {
@@ -105,7 +106,7 @@ impl Terminal {
                     let nova = self.historia.get(qual).unwrap_or(&guardada).clone();
                     l.tudo(&nova);
                 }
-                b'\t' => self.completa(&mut l),
+                b'\t' if !self.guiado => self.completa(&mut l),
                 32..=126 if fim < LINHA_MAX => {
                     let mut b = [0];
                     l.troca(l.aqui, l.aqui, (t as char).encode_utf8(&mut b));
@@ -122,14 +123,14 @@ impl Terminal {
         let Some((marca, longe)) = janela::em(x, y) else { return false };
         let (qual, n) = (marca >> 16, marca as usize & 0xFFFF);
         // No meio de uma pergunta, um clique nao e resposta
-        let texto = if marca == 0 || self.outra.is_some() {
+        let texto = if marca == 0 || self.outra.is_some() && !self.opcoes {
             let para = l.aqui as isize + longe;
             if (0..=l.texto.len() as isize).contains(&para) { janela::no_fim(); l.anda(para as usize); }
             return false;
         } else if marca & DE_COMANDO == DE_COMANDO {
             let Some(c) = COMANDOS.get(n - 1).filter(|_| l.texto.is_empty()) else { return false };
             format!("{} ", c.nomes[0])
-        } else if qual == self.vez as u32 && n <= self.lista.len() { format!("{n}") } else { return false };
+        } else if qual == self.vez as u32 && n <= self.lista.len() && (n > 0 || self.opcoes) { format!("{n}") } else { return false };
         janela::no_fim();
         let vazia = l.texto.is_empty();
         if l.texto.len() + texto.len() <= LINHA_MAX { l.troca(l.aqui, l.aqui, &texto); }

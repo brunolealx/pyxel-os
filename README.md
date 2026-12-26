@@ -34,6 +34,7 @@ Sistema operacional do Bruno, feito do zero em Rust (no_std, direto na UEFI).
 - v1.32 - apagar, escrever e mover conferem se o pendrive ainda é o mesmo, um número entre aspas é sempre um nome, e o Pyxel avisa se o pendrive não guardou de verdade
 - v1.33 - roda os primeiros programas feitos para Linux, sem mudar nada neles: os que usam só tela, teclado, memória e relógio
 - v1.34 - a casa do Pyxel: quatro pastas, cada uma com um dono, e o arquivo primeiro: `open notas.txt` acha onde ele está
+- v1.35 - o Pyxel atende passo a passo: tudo por opções numeradas, uma pergunta por tela. `0` volta, `menu` vai para o começo, e os comandos digitados continuam valendo
 
 A história, o estado de cada parte, as decisões e os próximos passos estão no [dossiê](docs/DOSSIE.md). O [`CLAUDE.md`](CLAUDE.md) é a memória que o Claude Code lê ao abrir o projeto.
 

@@ -461,6 +461,22 @@ CASOS = {
         ("rename '1' to novo.txt", "Agora esta em"), ("open novo.txt", r"\nnome\r\nliteral\r"), ('rename novo.txt to "1"', "Agora esta em"), ('delete "1"', r"Apagar o arquivo /caixa/1 para sempre"), ("sim", "Apagado"),
         ('open "1"', "Nao achei"), ('write "1 coisa.txt" comeco', "Guardado"), ("list", r"\n +1 +\d+  0.txt\r"), ("write 1 coisa.txt fim", "Guardado em /caixa/1 coisa.txt"),
         ('open "1 coisa.txt"', r"\ncomeco\r\nfim\r\npyxel"), ("open 0.txt", r"\noutro\r\nnumero\r\npyxel")], SAIU),
+    # Um clique em uma opcao responde: a 1 do comeco, e a 0, que volta
+    "mouse nas opcoes": ("std", [(None, "pyxel> $"), (Mouse((100, 72 + 16 * 10 + 8, "clique")), r"MEUS ARQUIVOS(.*\n)*.*numero> $"), (Mouse((100, 72 + 16 * 9 + 8, "clique")), r"^0\r\n(.*\n)*.*O que voce quer(.*\n)*pyxel> $")], SAIU),
+    # Tudo por numeros, como uma pessoa que nao sabe nenhum comando
+    "casa passo a passo": ("std", [(None, r"O que voce quer fazer(.*\n)*.* 7  Desligar(.*\n)*pyxel> $"), ("1", r"MEUS ARQUIVOS(.*\n)*.* 0  Voltar(.*\n)*.*numero> $"),
+        ("2", r"PRIMEIRA VEZ(.*\n)*.*numero> $"), ("1", r"Pronto!(.*\n)*.*continuar> $"), ("\r", "Nome> $"), ("a/b", "nao serve(.*\n)*.*Nome> $"), ("compras", r"Em qual pasta guardo compras.txt(.*\n)*.*numero> $"),
+        ("2", "Nome> $"), ("trabalho", r"  \| $"), ("pao", r"  \| $"), ("0 leite", r"  \| $"), ("\r", r"Guardado em /eu/trabalho/compras.txt(.*\n)*.*continuar> $"), ("\r", r"MEUS ARQUIVOS(.*\n)*.*numero> $"),
+        ("77", "Nao entendi(.*\n)*.*numero> $"), ("ver meus", r" 1  compras.txt +em /eu/trabalho(.*\n)*.*numero> $"), ("1", r"Esta em /eu/trabalho(.*\n)*.*numero> $"), ("1", r"\npao\r\n0 leite\r\n(.*\n)*.*continuar> $"), ("\r", "numero> $"),
+        ("5", "Nome> $"), ("lista", r"Agora esta em: /eu/trabalho/lista.txt(.*\n)*.*continuar> $"), ("\r", r"  lista.txt\r(.*\n)*.*numero> $"), ("3", r"Para onde(.*\n)*.*numero> $"), ("1", r"Copiado para: /eu/lista.txt(.*\n)*.*continuar> $"), ("\r", "numero> $"),
+        ("4", r"Para onde(.*\n)*.*numero> $"), ("1", r"Ja existe(.*\n)*.*continuar> $"), ("\r", "numero> $"), ("6", r"sim ou nao\? $"), ("nao", r"Nao apaguei(.*\n)*.*continuar> $"), ("\r", "numero> $"), ("6", r"sim ou nao\? $"), ("sim", r"Apagado(.*\n)*.*continuar> $"),
+        ("\r", r" 1  lista.txt +em /eu\r\n(.*\n)*.*numero> $"), ("0", "numero> $"), ("0", r"O que voce quer(.*\n)*pyxel> $"),
+        ("5", r"ESTE COMPUTADOR(.*\n)*.*numero> $"), ("3", r"MB livres(.*\n)*.*continuar> $"), ("menu", r"O que voce quer(.*\n)*pyxel> $"),
+        ("2", r"PROGRAMAS(.*\n)*.*numero> $"), ("1", r" 1  ola(.*\n)*.*numero> $"), ("1", "numero> $"), ("2", "a ele\?> $"), ("Ana", r"Ola(.*\n)*.*continuar> $"), ("\r", "numero> $"), ("conta", "numero> $"), ("3", r"continuar> $"), ("\r", "numero> $"), ("0", r"abertos \(1\)(.*\n)*.*numero> $"),
+        ("3", r"conta parado(.*\n)*.*continuar> $"), ("\r", r"abertos \(0\)(.*\n)*.*numero> $"), ("\x03", r"O que voce quer(.*\n)*pyxel> $"),
+        # Desistir no meio de uma nota nao guarda nada, e um comando direto continua valendo
+        ("1", "numero> $"), ("2", "Nome> $"), ("outra", "numero> $"), ("1", r"  \| $"), ("rascunho", r"  \| $"), ("\x03", r"Nada foi guardado(.*\n)*pyxel> $"), ("open eu/outra.txt", "Nao achei"), ("eco 5", r"\n  5\r"), ("5", "Nao conheco"), ("\r", r"O que voce quer(.*\n)*pyxel> $"),
+        ("7", "numero> $"), ("0", r"O que voce quer(.*\n)*pyxel> $")], SAIU),
     "casa e programas": ("none", [("kernel", "pyxel> "), ("casa", r"eu +o que e seu.*falta\)(.*\n)*.*sim ou nao\? $"), ("nao", "Nao criei"), ("casa", r"sim ou nao\? $"), ("sim", "Casa pronta"),
         ("casa", r"\n +1  eu  (.*\n) +2  programas (.*\n) +3  dados (.*\n) +4  pyxel .*\r\npyxel> $"), ("delete eu", "fica onde esta"), ("rename dados to outra", "fica onde esta"), ("delete pyxel", "fica onde esta"),
         # O arquivo primeiro, e a pasta so se fizer falta
@@ -636,6 +652,7 @@ def confere_tela(foto, momento, serial, limpou):
     tela = [foto.texto(40, 72 + n * 16, colunas, JANELA).rstrip() for n in range(linhas)]
     certo = []
     trecho = serial[serial.rindex("limpar\r\n") + 8:] if limpou else serial[serial.index("[memoria]"):]
+    trecho = trecho[trecho.rfind("\f") + 1:]
     x = 0
     certo.append([])
     for c in trecho.replace("\r\n", "\n"):
@@ -1069,7 +1086,7 @@ def roda(nome):
             shutil.copy(f"{t}/p1.img", f"{t}/p2.img")
             for n in (1, 2):
                 extras += ["-drive", f"if=none,id=pen{n},format=raw,file={t}/p{n}.img", "-device", f"usb-storage,bus=x.0,port={n},drive=pen{n},id=p{n}"]
-        if nome in ("casa e programas", "numero entre aspas", "falha ao sincronizar o pendrive"):
+        if nome in ("casa e programas", "casa passo a passo", "numero entre aspas", "falha ao sincronizar o pendrive"):
             iniciador(t, f"{t}/fixo.img")
             extras += ["-drive", f"if=none,id=fixo,format=raw,file={t}/fixo.img", "-device", "virtio-blk-pci,drive=fixo"]
         if nome == "falha ao sincronizar o pendrive":
@@ -1185,7 +1202,8 @@ def roda(nome):
         saida = b""
 
         def texto():
-            return re.sub(r"\x1b\[[0-9;?=]*[A-Za-z]", "", saida.decode("latin-1"))
+            # \f: a tela foi limpa
+            return re.sub(r"\x1b\[[0-9;?=]*[A-Za-z]", "", saida.decode("latin-1").replace("\x1b[2J", "\f"))
 
         def espera(padrao, desde, segundos):
             nonlocal saida
@@ -1282,9 +1300,11 @@ def roda(nome):
                                 com_mouse.sendall(sorte.choice([f"mouse_move {sorte.randint(-300, 300)} {sorte.randint(-200, 200)}", "mouse_button 1", "mouse_button 0", "mouse_move 0 0 1", "mouse_move 0 0 -1"]).encode() + b"\n")
                         if com_mouse:
                             com_mouse.close()
-                        q.stdin.write(b"\x03")
-                        q.stdin.flush()
-                        espera(r"(?!)", 0, 1)
+                        # O primeiro fecha um programa na frente; o segundo sai do passo a passo
+                        for _ in range(2):
+                            q.stdin.write(b"\x03")
+                            q.stdin.flush()
+                            espera(r"(?!)", 0, 1)
                     elif isinstance(comando, Depressa):
                         q.stdin.write(f"{comando}\r".encode())
                         q.stdin.flush()

@@ -12,6 +12,7 @@ use super::{casa, disco, energia, internet, interrupcoes, janela, mb, modelo, pc
 use crate::claude::Conversa;
 use crate::{diz, escreve, Sistema};
 
+mod atendimento;
 mod linha;
 
 const MOSTRA_MAX: usize = 64 * 1024;
@@ -21,7 +22,7 @@ const ACHADOS_MAX: usize = 50;
 #[derive(Clone, Copy, PartialEq)]
 enum Faz {
     Cria, Escreve, Copia, Move, Apaga, Abre, Comeca, Volta, Fecha, Lista, Programas, Abertos, Frente, Acha, Detalhes, Discos, Placas, Drivers, Rede, Baixa, Claude, Pyxel, Casa,
-    Memoria, Tempo, Data, Historia, Eco, Limpa, Sobre, Prova, Ajuda, Reinicia, Desliga, Kernel,
+    Memoria, Tempo, Data, Historia, Eco, Limpa, Sobre, Prova, Ajuda, Reinicia, Desliga, Kernel, Menu,
 }
 use Faz::*;
 
@@ -29,7 +30,8 @@ struct Comando { faz: Faz, nomes: &'static [&'static str], uso: &'static str, oq
 const fn c(faz: Faz, nomes: &'static [&'static str], uso: &'static str, oque: &'static str, exemplo: &'static str) -> Comando { Comando { faz, nomes, uso, oque, exemplo } }
 
 // Os dois primeiros nomes sao os que a ajuda mostra: em ingles e em portugues
-const COMANDOS: [Comando; 35] = [
+const COMANDOS: [Comando; 36] = [
+    c(Menu, &["menu", "opcoes", "inicio"], "", "mostra as opcoes, para fazer tudo passo a passo", "menu"),
     c(Abre, &["open", "abrir", "abre", "ver", "mostra", "mostrar", "cat", "type", "cd", "entrar"], "X", "abre uma pasta, um arquivo ou um programa", "open notas.txt em trabalho"),
     c(Volta, &["back", "voltar", "volta"], "", "volta para a pasta de antes", "back"),
     c(Casa, &["home", "casa"], "", "mostra as quatro pastas do Pyxel, e cria as que faltam", "home"),
@@ -67,7 +69,7 @@ const COMANDOS: [Comando; 35] = [
     c(Pyxel, &["pyxel", "oi", "bom", "boa", "tchau", "obrigado", "valeu"], "", "fala com o Pyxel", "pyxel quem e voce"),
     c(Kernel, &["kernel"], "", "voce ja esta nele", "kernel"),
 ];
-const NA_AJUDA: usize = 33;
+const NA_AJUDA: usize = 34;
 
 // Palavras que so ligam a frase: "quero abrir o programa conta"
 const ANTES: [&str; 14] = ["por", "favor", "please", "eu", "i", "quero", "want", "to", "pode", "can", "you", "me", "vamos", "pyxel,"];
@@ -142,7 +144,8 @@ enum Alvo { Caminho(String), Programa(String), Aberto(usize) }
 /// As marcas dos nomes de comandos na ajuda. As das listas tem o numero da lista em cima.
 const DE_COMANDO: u32 = 0xFFFF_0000;
 
-struct Terminal { /** Qual foi a ultima lista, para um clique em uma antiga nao abrir outra coisa */ vez: u16, pasta: String, antes: Vec<String>, lista: Vec<Alvo>, historia: Vec<String>, sugestao: String, /** O que perguntar no lugar do `pyxel>` */ outra: Option<&'static str>, conversa: Conversa }
+struct Terminal { /** Qual foi a ultima lista, para um clique em uma antiga nao abrir outra coisa */ vez: u16, pasta: String, antes: Vec<String>, lista: Vec<Alvo>, historia: Vec<String>, sugestao: String, /** O que perguntar no lugar do `pyxel>` */ outra: Option<&'static str>, conversa: Conversa,
+    /** As opcoes do comeco estao na tela */ no_menu: bool, /** Dentro do passo a passo */ guiado: bool, /** Pediu para ir ao comeco */ sai: bool, /** A pergunta e uma lista de opcoes, e um clique responde */ opcoes: bool }
 
 impl Terminal {
     /// O caminho inteiro de algo dito nesta pasta. A pasta de cima e o vazio; `2:` e o segundo disco.
@@ -341,13 +344,9 @@ impl Terminal {
 
     fn programas(&mut self) {
         self.lista.clear();
-        for (nome, _) in programa::DE_DENTRO { self.mostra_item(Alvo::Programa(String::from(nome)), format_args!("{nome}")); }
-        for a in disco::lista("programas").unwrap_or_default() {
-            let c = format!("programas/{}", a.nome);
-            if a.pasta && !programa::em_pasta(&c) { continue; }
-            let de = if a.pasta && programa::de_linux(&c) { "Linux" } else { "do disco" };
-            let nome = mostravel(&a.nome);
-            self.mostra_item(Alvo::Programa(a.nome), format_args!("{nome}  ({de})"));
+        for (nome, de) in programas_que_ha() {
+            let texto = if de.is_empty() { mostravel(&nome) } else { format!("{}  ({de})", mostravel(&nome)) };
+            self.mostra_item(Alvo::Programa(nome), format_args!("{texto}"));
         }
         diz!("  Para comecar um: start e o nome, ou so o numero.");
     }
@@ -495,6 +494,7 @@ impl Terminal {
             diz!("  Escreva as linhas. Para guardar, deixe uma linha vazia. Para desistir, escreva cancelar.");
             loop {
                 let l = self.pergunta_algo("  | ");
+                if self.sai { diz!("  Nada foi guardado."); return None; }
                 if l.is_empty() { break; }
                 if l.trim() == "cancelar" { diz!("  Nada foi guardado."); return None; }
                 tudo.extend(l.bytes().chain(*b"\r\n"));
@@ -709,6 +709,7 @@ impl Terminal {
             },
             Historia => for (i, l) in self.historia.iter().enumerate() { diz!("  {:>3}  {l}", i + 1); },
             Ajuda => self.ajuda(resto),
+            Menu => self.menu(),
             Kernel => diz!("  Voce ja esta no kernel."),
             Prova => match Prova::le(resto.as_bytes()) {
                 Some(p) if p != Prova::Nenhuma => p.roda(mapa()),
@@ -757,13 +758,24 @@ impl Terminal {
         let programas = programa::DE_DENTRO.iter().map(|p| p.0);
         match parecido(nome, COMANDOS[..NA_AJUDA].iter().flat_map(|c| c.nomes.iter().copied()).chain(programas)) {
             Some(p) => self.sugere(format!("{p} {resto}")),
-            None => { diz!("  Veja o que da para fazer com: help"); diz!("  Ou pergunte ao Claude: claude e a pergunta"); }
+            None => { diz!("  Veja o que da para fazer com: help"); diz!("  Ou pergunte ao Claude: claude e a pergunta"); diz!("  Ou aperte Enter para ver as opcoes."); }
         }
     }
 }
 
 static mut MAPA: *const Mapa = core::ptr::null();
 fn mapa() -> &'static Mapa { unsafe { &*MAPA } }
+
+/// Os programas que vem no Pyxel, e os do disco, com o que eles sao
+fn programas_que_ha() -> Vec<(String, &'static str)> {
+    let mut todos: Vec<_> = programa::DE_DENTRO.iter().map(|p| (String::from(p.0), "")).collect();
+    for a in disco::lista("programas").unwrap_or_default() {
+        let c = format!("programas/{}", a.nome);
+        if a.pasta && !programa::em_pasta(&c) { continue; }
+        todos.push((a.nome, if a.pasta && programa::de_linux(&c) { "Linux" } else { "do disco" }));
+    }
+    todos
+}
 
 enum Achou { Nada, Um(String), Varios }
 
@@ -851,14 +863,21 @@ static SEM_TECLA: AtomicBool = AtomicBool::new(false);
 /// falta saber para resolver.
 pub fn sem_tecla(vigia: bool) { SEM_TECLA.store(vigia, Relaxed); }
 
-pub fn abre(mapa: &Mapa) -> ! {
+/// `limpo`: nada do que ja esta na tela precisa ficar
+pub fn abre(mapa: &Mapa, limpo: bool) -> ! {
     unsafe { MAPA = mapa; }
+    if limpo { super::limpa_tudo(); }
     crate::banner(&Sistema::Kernel);
-    let mut t = Terminal { vez: 0, pasta: String::new(), antes: Vec::new(), lista: Vec::new(), historia: Vec::new(), sugestao: String::new(), outra: None, conversa: Conversa::default() };
+    let mut t = Terminal { vez: 0, pasta: String::new(), antes: Vec::new(), lista: Vec::new(), historia: Vec::new(), sugestao: String::new(), outra: None, conversa: Conversa::default(), no_menu: false, guiado: false, sai: false, opcoes: false };
+    t.mostra_menu();
     loop {
         let linha = t.le_linha();
         let linha = linha.trim();
-        if linha.is_empty() { continue; }
+        if linha.is_empty() { t.menu(); continue; }
+        if core::mem::take(&mut t.no_menu) {
+            if let Some(n) = linha.parse().ok().filter(|n| (1..=t.lista.len()).contains(n)) { t.setor(n); continue; }
+            t.lista.clear();
+        }
         if t.historia.last().is_none_or(|u| u != linha) {
             if t.historia.len() == 50 { t.historia.remove(0); }
             t.historia.push(String::from(linha));
