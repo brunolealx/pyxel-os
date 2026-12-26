@@ -61,6 +61,8 @@ pub struct Tarefa {
     pub monte_fim: u64,
     pub linux: Option<Box<linux::Estado>>,
     pub cor: u32,
+    /// Se ela tem uma pasta em `dados`
+    pub guarda: bool,
     // O que ela escreveu atras e ainda nao virou uma linha inteira
     linha: String,
     // O que ela quer do disco, e o que veio. Ficam aqui porque ela pode ser parada enquanto espera.
@@ -73,7 +75,7 @@ impl Tarefa {
     const fn nova() -> Self {
         Tarefa {
             viva: false, nome: String::new(), espera: Espera::Nada, rsp: 0, espaco: Espaco::VAZIO, fpu: Fpu::nova(),
-            monte_fim: 0, linux: None, cor: janela::NORMAL, linha: String::new(), pedido: None, resposta: None, numero: 0,
+            monte_fim: 0, linux: None, cor: janela::NORMAL, guarda: false, linha: String::new(), pedido: None, resposta: None, numero: 0,
         }
     }
 }
@@ -226,14 +228,14 @@ pub fn vaga() -> Option<usize> { (1..MAX).find(|&i| !tarefa(i).viva) }
 ///
 /// # Safety
 /// `i` veio de `vaga`, e os enderecos sao do programa.
-pub unsafe fn abre(i: usize, nome: &str, inicio: u64, pilha_dele: u64, texto: u64, tam: u64, monte: u64, linux: Option<Box<linux::Estado>>) {
+pub unsafe fn abre(i: usize, nome: &str, inicio: u64, pilha_dele: u64, texto: u64, tam: u64, monte: u64, linux: Option<Box<linux::Estado>>, guarda: bool) {
     let rsp = pilha(i) + (size_of::<Pilha>() - 12 * 8) as u64;
     // O que `pyxel_troca` tira, e depois o que o `iretq` tira
     (rsp as *mut [u64; 12]).write([
         0, 0, 0, 0, tam, texto, pyxel_comeca as *const () as u64,
         inicio, falhas::CODIGO_USUARIO as u64, 0x202, pilha_dele, falhas::DADOS_USUARIO as u64,
     ]);
-    *tarefa(i) = Tarefa { viva: true, nome: String::from(nome), rsp, espaco: paginas::troca_espaco(Espaco::VAZIO), monte_fim: monte, linux, numero: NUMERO.fetch_add(1, Relaxed) + 1, ..Tarefa::nova() };
+    *tarefa(i) = Tarefa { viva: true, nome: String::from(nome), rsp, espaco: paginas::troca_espaco(Espaco::VAZIO), monte_fim: monte, linux, guarda, numero: NUMERO.fetch_add(1, Relaxed) + 1, ..Tarefa::nova() };
 }
 
 /// O programa que esta rodando termina

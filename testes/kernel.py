@@ -461,6 +461,19 @@ CASOS = {
         ("rename '1' to novo.txt", "Agora esta em"), ("open novo.txt", r"\nnome\r\nliteral\r"), ('rename novo.txt to "1"', "Agora esta em"), ('delete "1"', r"Apagar o arquivo /caixa/1 para sempre"), ("sim", "Apagado"),
         ('open "1"', "Nao achei"), ('write "1 coisa.txt" comeco', "Guardado"), ("list", r"\n +1 +\d+  0.txt\r"), ("write 1 coisa.txt fim", "Guardado em /caixa/1 coisa.txt"),
         ('open "1 coisa.txt"', r"\ncomeco\r\nfim\r\npyxel"), ("open 0.txt", r"\noutro\r\nnumero\r\npyxel")], SAIU),
+    "casa e programas": ("none", [("kernel", "pyxel> "), ("casa", r"eu +o que e seu.*falta\)(.*\n)*.*sim ou nao\? $"), ("nao", "Nao criei"), ("casa", r"sim ou nao\? $"), ("sim", "Casa pronta"),
+        ("casa", r"\n +1  eu  (.*\n) +2  programas (.*\n) +3  dados (.*\n) +4  pyxel .*\r\npyxel> $"), ("delete eu", "fica onde esta"), ("rename dados to outra", "fica onde esta"), ("delete pyxel", "fica onde esta"),
+        # O arquivo primeiro, e a pasta so se fizer falta
+        ("create folder eu/trabalho", "Pasta criada"), ("create folder eu/escola", "Pasta criada"), ("write eu/trabalho/notas.txt do trabalho", "Guardado"), ("write eu/trabalho/ideia.txt so uma", "Guardado"),
+        ("open ideia.txt", r"Esta em /eu/trabalho\r\n(.*\n)*.*so uma"), ("open ideia", "so uma"), ("ideia.txt", "so uma"), ("write eu/escola/notas.txt da escola", "Guardado"),
+        ("open notas.txt", r"Ha mais de um(.*\n)*.* 2  notas.txt  em  /eu/"), ("open notas.txt em trabalho", r"\ndo trabalho\r"), ("open notas.txt em escola", r"\nda escola\r"),
+        ("delete notas.txt", "Nao achei esse arquivo"), ("delete notas.txt em escola", r"/eu/escola/notas.txt para sempre(.*\n)*.*sim ou nao\? $"), ("sim", "Apagado"), ("open notas.txt", r"\ndo trabalho\r"),
+        # Quem mora fora de `programas` nao tem dados, nem com o nome de outro
+        ("rodar testa arquivos", "arquivos certos"), ("open dados/testa/um.txt", r"\noutro\r"), ("copy programas/testa to eu/testa", "Copiado"), ("start eu/testa sem disco", r"\n  sem disco\r"),
+        # Um programa em pasta, com a ficha
+        ("create folder programas/meu", "Pasta criada"), ("copy programas/testa to programas/meu/programa", "Copiado"), ("write programas/meu/ficha.txt para = pyxel", "Guardado"),
+        ("programs", r"meu  \(do disco\)"), ("start meu arquivos", "arquivos certos"), ("open dados/meu/um.txt", r"\noutro\r"), ("start programas/meu codigo7", "codigo 7"),
+        ("download https://10.0.2.2/x to programas", "nao entra direto")], SAIU),
     "falha ao sincronizar o pendrive": ("none", [("kernel", "pyxel> "), ("write origem.txt salvo", "Guardado em"), ("write pendrive/novo.txt teste", "O disco nao aceitou a gravacao"),
         ("move origem.txt to pendrive", "O disco nao aceitou a gravacao"), ("open origem.txt", r"\nsalvo\r")], SAIU),
     **{f"exFAT em {k}": ("none", [("kernel", "pyxel> "), ("disks", r"\d  exFAT"), ("open pequeno.txt", r"\ncabe no registro\r"), ("open Users/Bruno/um documento comprido.txt", r"linha 2999 do livro\r\nfim do livr\?\r"),
@@ -1009,7 +1022,10 @@ def roda(nome):
             pasta.mkdir()
             shutil.copy(TESTA, pasta / "testa")
             if "Linux" in nome:
-                shutil.copytree(LINUX, pasta / "linux")
+                for f in LINUX.iterdir():
+                    (pasta / f.name).mkdir()
+                    shutil.copy(f, pasta / f.name / "programa")
+                    (pasta / f.name / "ficha.txt").write_text("para = linux\n")
             Path(t, "disco/curto.txt").write_text("so isto\n")
             if "enorme" in nome:
                 with open(pasta / "enorme", "wb") as f:
@@ -1052,7 +1068,7 @@ def roda(nome):
             shutil.copy(f"{t}/p1.img", f"{t}/p2.img")
             for n in (1, 2):
                 extras += ["-drive", f"if=none,id=pen{n},format=raw,file={t}/p{n}.img", "-device", f"usb-storage,bus=x.0,port={n},drive=pen{n},id=p{n}"]
-        if nome in ("numero entre aspas", "falha ao sincronizar o pendrive"):
+        if nome in ("casa e programas", "numero entre aspas", "falha ao sincronizar o pendrive"):
             iniciador(t, f"{t}/fixo.img")
             extras += ["-drive", f"if=none,id=fixo,format=raw,file={t}/fixo.img", "-device", "virtio-blk-pci,drive=fixo"]
         if nome == "falha ao sincronizar o pendrive":

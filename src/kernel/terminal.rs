@@ -8,7 +8,7 @@ use super::http::Endereco;
 use super::memoria::{self, Mapa};
 use super::provas::{self, Prova};
 use super::tarefas::{self, Fim};
-use super::{disco, energia, internet, interrupcoes, janela, mb, modelo, pci, programa, rede, relogio, usb};
+use super::{casa, disco, energia, internet, interrupcoes, janela, mb, modelo, pci, programa, rede, relogio, usb};
 use crate::claude::Conversa;
 use crate::{diz, escreve, Sistema};
 
@@ -20,7 +20,7 @@ const ACHADOS_MAX: usize = 50;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Faz {
-    Cria, Escreve, Copia, Move, Apaga, Abre, Comeca, Volta, Fecha, Lista, Programas, Abertos, Frente, Acha, Detalhes, Discos, Placas, Drivers, Rede, Baixa, Claude, Pyxel,
+    Cria, Escreve, Copia, Move, Apaga, Abre, Comeca, Volta, Fecha, Lista, Programas, Abertos, Frente, Acha, Detalhes, Discos, Placas, Drivers, Rede, Baixa, Claude, Pyxel, Casa,
     Memoria, Tempo, Data, Historia, Eco, Limpa, Sobre, Prova, Ajuda, Reinicia, Desliga, Kernel,
 }
 use Faz::*;
@@ -29,9 +29,10 @@ struct Comando { faz: Faz, nomes: &'static [&'static str], uso: &'static str, oq
 const fn c(faz: Faz, nomes: &'static [&'static str], uso: &'static str, oque: &'static str, exemplo: &'static str) -> Comando { Comando { faz, nomes, uso, oque, exemplo } }
 
 // Os dois primeiros nomes sao os que a ajuda mostra: em ingles e em portugues
-const COMANDOS: [Comando; 34] = [
-    c(Abre, &["open", "abrir", "abre", "ver", "mostra", "mostrar", "cat", "type", "cd", "entrar"], "X", "abre uma pasta, um arquivo ou um programa", "open programas"),
+const COMANDOS: [Comando; 35] = [
+    c(Abre, &["open", "abrir", "abre", "ver", "mostra", "mostrar", "cat", "type", "cd", "entrar"], "X", "abre uma pasta, um arquivo ou um programa", "open notas.txt em trabalho"),
     c(Volta, &["back", "voltar", "volta"], "", "volta para a pasta de antes", "back"),
+    c(Casa, &["home", "casa"], "", "mostra as quatro pastas do Pyxel, e cria as que faltam", "home"),
     c(Comeca, &["start", "iniciar", "inicia", "rodar", "roda", "run", "comecar", "executar"], "X", "comeca o programa X. Com & no fim, ele roda atras", "start \"adivinha\""),
     c(Fecha, &["close", "fechar", "fecha", "parar", "stop", "kill"], "X", "fecha o programa X. Sem nada, fecha o que estiver aberto; `close all` fecha todos", "close conta"),
     c(Abertos, &["running", "abertos", "ps", "tarefas"], "", "mostra os programas abertos", "running"),
@@ -66,7 +67,7 @@ const COMANDOS: [Comando; 34] = [
     c(Pyxel, &["pyxel", "oi", "bom", "boa", "tchau", "obrigado", "valeu"], "", "fala com o Pyxel", "pyxel quem e voce"),
     c(Kernel, &["kernel"], "", "voce ja esta nele", "kernel"),
 ];
-const NA_AJUDA: usize = 32;
+const NA_AJUDA: usize = 33;
 
 // Palavras que so ligam a frase: "quero abrir o programa conta"
 const ANTES: [&str; 14] = ["por", "favor", "please", "eu", "i", "quero", "want", "to", "pode", "can", "you", "me", "vamos", "pyxel,"];
@@ -220,7 +221,13 @@ impl Terminal {
             let c = self.caminho(j);
             if disco::acha(&c).is_some() { return self.abre_alvo(Alvo::Caminho(c)); }
         }
+        if let Some(c) = jeitos(resto).find_map(|j| self.no_lugar(j)) { return self.abre_alvo(Alvo::Caminho(c)); }
         if jeitos(resto).any(|j| programa::acha(separa(j).0).is_some()) { return self.comeca(resto); }
+        match self.pelo_nome(resto) {
+            Achou::Um(c) => return self.abre_alvo(Alvo::Caminho(c)),
+            Achou::Varios => return,
+            Achou::Nada => {}
+        }
         self.nao_achei("open", resto);
     }
 
@@ -256,15 +263,20 @@ impl Terminal {
             Alvo::Caminho(c) => c,
         };
         let Some(a) = disco::acha(&c) else { avisa!("Esse arquivo nao esta mais ai."); return };
+        if a.pasta && programa::em_pasta(&c) { return self.comeca_de(&c); }
         if a.pasta { return if termina_kext(&c) { self.driver_de(&c) } else { self.entra(c) }; }
         let Some((b, tam)) = disco::le(&c, ARQUIVO_MAX) else { avisa!("Nao consegui ler esse arquivo."); return };
         match formatos::identifica(&a.nome, &b) {
-            Tipo::Pyxel => programa::roda(&mostravel(&a.nome), (b, programa::de_linux(&c)), "", false),
+            Tipo::Pyxel => { drop(b); self.comeca_de(&c) }
             Tipo::Texto => mostra_texto(&b, tam),
             Tipo::Driver(d) => explica(&d),
             Tipo::Outro(o) => { diz!("  Isso e {o}."); diz!("  O Pyxel ainda nao abre esse tipo."); }
             Tipo::Desconhecido => diz!("  Esse arquivo nao e de texto ({tam} bytes), e nao sei o que e."),
         }
+    }
+
+    fn comeca_de(&mut self, c: &str) {
+        match programa::le(c) { Some(p) => programa::roda(&mostravel(&p.nome.clone()), p, "", false), None => avisa!("Nao consegui ler esse programa.") }
     }
 
     fn comeca(&mut self, resto: &str) {
@@ -274,18 +286,16 @@ impl Terminal {
             let (dito, texto) = separa_dito(j);
             let nome = sem_aspas(dito);
             if nome.eq_ignore_ascii_case("claude") { return self.faz(Claude, texto, "claude"); }
-            let (nome, arquivo) = match self.numero(dito) {
-                Some(Alvo::Programa(p)) => { let b = programa::acha(&p); (p, b) }
-                Some(Alvo::Caminho(c)) => { let b = programa::le(&c); (String::from(c.rsplit('/').next().unwrap_or(&c)), b) }
+            let achado = match self.numero(dito) {
+                Some(Alvo::Programa(p)) => programa::acha(&p),
+                Some(Alvo::Caminho(c)) => programa::le(&c),
                 Some(a) => return self.abre_alvo(a),
-                None => {
-                    let b = programa::acha(nome).or_else(|| programa::le(&self.caminho(nome)));
-                    (String::from(nome.rsplit(['/', '\\']).next().unwrap_or(nome)), b)
-                }
+                None => programa::acha(nome).or_else(|| programa::le(&self.caminho(nome))),
             };
-            let Some(b) = arquivo else { continue };
-            return match formatos::identifica(&nome, &b.0) {
-                Tipo::Pyxel | Tipo::Desconhecido => programa::roda(&mostravel(&nome), b, texto, atras),
+            let Some(p) = achado else { continue };
+            let nome = p.nome.clone();
+            return match formatos::identifica(&nome, &p.bytes) {
+                Tipo::Pyxel | Tipo::Desconhecido => programa::roda(&mostravel(&nome), p, texto, atras),
                 Tipo::Texto => { diz!("  Isso nao e um programa, e um texto. Para ler: open {}", mostravel(&nome)); }
                 Tipo::Driver(d) => explica(&d),
                 Tipo::Outro(o) => { diz!("  Isso nao e um programa do Pyxel: e {o}."); }
@@ -332,15 +342,58 @@ impl Terminal {
     fn programas(&mut self) {
         self.lista.clear();
         for (nome, _) in programa::DE_DENTRO { self.mostra_item(Alvo::Programa(String::from(nome)), format_args!("{nome}")); }
-        for a in disco::lista("programas").unwrap_or_default().into_iter().filter(|a| !a.pasta) {
+        for a in disco::lista("programas").unwrap_or_default() {
+            let c = format!("programas/{}", a.nome);
+            if a.pasta && !programa::em_pasta(&c) { continue; }
+            let de = if a.pasta && programa::de_linux(&c) { "Linux" } else { "do disco" };
             let nome = mostravel(&a.nome);
-            self.mostra_item(Alvo::Programa(a.nome), format_args!("{nome}  (do disco)"));
-        }
-        for a in disco::lista("programas/linux").unwrap_or_default().into_iter().filter(|a| !a.pasta) {
-            let nome = mostravel(&a.nome);
-            self.mostra_item(Alvo::Caminho(format!("programas/linux/{}", a.nome)), format_args!("{nome}  (Linux)"));
+            self.mostra_item(Alvo::Programa(a.nome), format_args!("{nome}  ({de})"));
         }
         diz!("  Para comecar um: start e o nome, ou so o numero.");
+    }
+
+    /// As quatro pastas, e a pergunta para criar as que faltam
+    fn casa(&mut self) {
+        self.lista.clear();
+        let mut faltam = Vec::new();
+        for (nome, oque) in casa::COMODOS {
+            match disco::pode_criar(nome) {
+                Ok(_) => { diz!("    -  {nome:<10} {oque} (falta)"); faltam.push(nome); }
+                Err(_) if disco::acha(nome).is_some_and(|a| a.pasta) => self.mostra_item(Alvo::Caminho(String::from(nome)), format_args!("{nome:<10} {oque}")),
+                Err(e) => { avisa!("{nome}: {e}"); }
+            }
+        }
+        if faltam.is_empty() { return; }
+        diz!("  Crio as que faltam? O que ja existe fica como esta.");
+        if !e_sim(&self.pergunta_algo("  sim ou nao? ")) { diz!("  Nao criei nada."); return; }
+        if faltam.iter().all(|n| conta(disco::cria_pasta(n))) { diz!("  Casa pronta. O que e seu vai em: eu"); }
+    }
+
+    /// "notas.txt em trabalho": o arquivo primeiro, e a pasta so para dizer qual
+    fn no_lugar(&self, dito: &str) -> Option<String> {
+        let (i, n) = [" em ", " in "].iter().filter_map(|m| dito.rfind(m).map(|i| (i, m.len()))).max()?;
+        let (nome, lugar) = (sem_aspas(dito[..i].trim()), sem_aspas(dito[i + n..].trim()));
+        if nome.is_empty() || lugar.is_empty() { return None; }
+        let e_pasta = |c: &String| disco::acha(c).is_some_and(|a| a.pasta);
+        let pastas = match self.caminho(lugar) { c if e_pasta(&c) => vec![c], _ => onde_esta(lugar, casa::EU, true) };
+        let mut achados: Vec<String> = pastas.iter().map(|p| self.caminho(&format!("/{p}/{nome}"))).filter(|c| disco::acha(c).is_some()).collect();
+        if achados.is_empty() { achados = pastas.iter().flat_map(|p| onde_esta(nome, p, false)).collect(); }
+        if achados.len() == 1 { achados.pop() } else { None }
+    }
+
+    /// So o nome, sem dizer a pasta: procura no que e da pessoa
+    fn pelo_nome(&mut self, dito: &str) -> Achou {
+        let mut achados = jeitos(dito).map(sem_aspas).filter(|j| !j.contains(['/', '\\', ':'])).map(|j| onde_esta(j, casa::EU, false)).find(|l| !l.is_empty()).unwrap_or_default();
+        match achados.len() {
+            0 => Achou::Nada,
+            1 => { let c = achados.remove(0); diz!("  Esta em /{}", mostravel(acima(&c))); Achou::Um(c) }
+            _ => {
+                diz!("  Ha mais de um. Digite o numero do certo, ou diga a pasta: open X em PASTA");
+                self.lista.clear();
+                for c in achados { let t = format!("{}  em  /{}", mostravel(c.rsplit('/').next().unwrap_or(&c)), mostravel(acima(&c))); self.mostra_item(Alvo::Caminho(c), format_args!("{t}")); }
+                Achou::Varios
+            }
+        }
     }
 
     fn lista_pasta(&mut self, pasta: &str) {
@@ -487,6 +540,7 @@ impl Terminal {
             c => c,
         };
         let c = self.caminho(&format!("/{c}"));
+        if !casa::aceita_de_fora(&c) { avisa!("O que vem da internet nao entra direto ai."); diz!("  Baixe em outra pasta e, se confiar, leve com: move X to PASTA"); return; }
         // Melhor saber antes de baixar
         let l = match disco::pode_criar(&c) { Ok(l) => l, Err(e) => { avisa!("{e}"); diz!("  Para dar outro nome: download {} to nome.txt", mostravel(dito)); return; } };
         match internet::baixa(&mut self.conversa.rede, &e) {
@@ -503,7 +557,7 @@ impl Terminal {
         let junto = match n { 0 => String::new(), 1 => String::from(", com 1 coisa dentro,"), n => format!(", com {n} coisas dentro,") };
         avisa!("Apagar {} /{}{junto} para sempre? Escreva sim para confirmar.", if l.item.pasta { "a pasta" } else { "o arquivo" }, mostravel(&c));
         let resposta = self.pergunta_algo("  sim ou nao? ");
-        if !["sim", "s", "yes", "y"].iter().any(|s| s.eq_ignore_ascii_case(resposta.trim())) { diz!("  Nao apaguei."); return; }
+        if !e_sim(&resposta) { diz!("  Nao apaguei."); return; }
         if conta(l.apaga(&c, n)) {
             diz!("  Apagado.");
             self.lista.clear();
@@ -514,7 +568,7 @@ impl Terminal {
     fn arquivo_dito(&mut self, dito: &str) -> Option<String> {
         let c = jeitos(dito).find_map(|j| match self.numero(j) {
             Some(Alvo::Caminho(c)) => Some(c),
-            _ => Some(self.caminho(sem_aspas(j))).filter(|c| disco::acha(c).is_some()),
+            _ => Some(self.caminho(sem_aspas(j))).filter(|c| disco::acha(c).is_some()).or_else(|| self.no_lugar(j)),
         });
         if c.is_none() { avisa!("Nao achei esse arquivo. Veja os nomes com: list"); }
         c
@@ -534,7 +588,7 @@ impl Terminal {
         diz!("  Tamanho:  {} bytes", a.tam);
         let Some((b, _)) = disco::le(&c, ARQUIVO_MAX) else { avisa!("Nao consegui ler esse arquivo."); return };
         match formatos::identifica(&a.nome, &b) {
-            Tipo::Pyxel if programa::de_linux(&c) => diz!("  Programa do Linux. Para comecar: start"),
+            Tipo::Pyxel if programa::le(&c).is_some_and(|p| p.linux) => diz!("  Programa do Linux. Para comecar: start"),
             Tipo::Pyxel => diz!("  E um programa do Pyxel. Para comecar: start"),
             Tipo::Texto => diz!("  E um texto, com {} linhas", formatos::texto(&b).lines().count()),
             Tipo::Driver(d) => explica(&d),
@@ -565,7 +619,7 @@ impl Terminal {
         diz!("  Drivers do proprio Pyxel, nas pecas deste computador:");
         for p in pci::placas() { if let Some(d) = driver_do_pyxel(&p) { diz!("       {d}, para {:04x}:{:04x} {}", p.marca, p.modelo, p.nome()); } }
         self.lista.clear();
-        for pasta in ["drivers", ""] {
+        for pasta in casa::DRIVERS.into_iter().chain([""]) {
             for a in disco::lista(pasta).unwrap_or_default() {
                 let c = if pasta.is_empty() { a.nome.clone() } else { format!("{pasta}/{}", a.nome) };
                 let e = if a.pasta { termina_kext(&c) } else { [".ko", ".ko.xz", ".ko.zst", ".ko.gz", ".sys", ".inf", ".vxd", ".drv"].iter().any(|f| c.to_ascii_lowercase().ends_with(f)) };
@@ -576,7 +630,7 @@ impl Terminal {
         }
         if self.lista.is_empty() {
             diz!("  Para eu reconhecer um driver do Linux (.ko), do Windows (.sys, .inf) ou do Mac (.kext),");
-            diz!("  ponha ele na pasta drivers do disco.");
+            diz!("  ponha ele na pasta pyxel/drivers do disco.");
         } else { diz!("  Para saber sobre um, digite o numero dele."); }
     }
 
@@ -629,6 +683,7 @@ impl Terminal {
             Baixa => self.baixa(resto),
             Comeca => self.comeca(resto),
             Volta => self.volta(),
+            Casa => self.casa(),
             Fecha => self.fecha(resto),
             Lista => {
                 let c = match self.numero(resto) { Some(Alvo::Caminho(c)) => c, _ => self.caminho(sem_aspas(resto)) };
@@ -693,6 +748,11 @@ impl Terminal {
         if programa::acha(nome).is_some() { return self.comeca(linha); }
         let c = self.caminho(sem_aspas(linha));
         if !c.is_empty() && disco::acha(&c).is_some() { return self.abre_alvo(Alvo::Caminho(c)); }
+        if linha.contains('.') { match self.pelo_nome(linha) {
+            Achou::Um(c) => return self.abre_alvo(Alvo::Caminho(c)),
+            Achou::Varios => return,
+            Achou::Nada => {}
+        } }
         avisa!("Nao conheco \"{}\".", mostravel(nome));
         let programas = programa::DE_DENTRO.iter().map(|p| p.0);
         match parecido(nome, COMANDOS[..NA_AJUDA].iter().flat_map(|c| c.nomes.iter().copied()).chain(programas)) {
@@ -704,6 +764,29 @@ impl Terminal {
 
 static mut MAPA: *const Mapa = core::ptr::null();
 fn mapa() -> &'static Mapa { unsafe { &*MAPA } }
+
+enum Achou { Nada, Um(String), Varios }
+
+fn e_sim(r: &str) -> bool { ["sim", "s", "yes", "y"].iter().any(|s| s.eq_ignore_ascii_case(r.trim())) }
+fn acima(c: &str) -> &str { c.rsplit_once('/').map_or("", |c| c.0) }
+
+/// Onde ha um arquivo com esse nome, com ou sem o final (`notas` acha `notas.txt`), da pasta `raiz` para dentro
+fn onde_esta(nome: &str, raiz: &str, so_pasta: bool) -> Vec<String> {
+    let mut achados = Vec::new();
+    let mut faltam = vec![String::from(raiz)];
+    let mut vistas = 0;
+    while let Some(p) = faltam.pop() {
+        vistas += 1;
+        if vistas > 2000 || achados.len() >= ACHADOS_MAX || interrupcoes::pediu_para_parar() { break; }
+        for a in disco::lista(&p).unwrap_or_default() {
+            let c = format!("{p}/{}", a.nome);
+            let igual = a.nome.eq_ignore_ascii_case(nome) || !a.pasta && a.nome.rsplit_once('.').is_some_and(|n| n.0.eq_ignore_ascii_case(nome));
+            if igual && (a.pasta || !so_pasta) { achados.push(c.clone()); }
+            if a.pasta && c.split('/').count() < 16 { faltam.push(c); }
+        }
+    }
+    achados
+}
 
 /// Diz o que deu errado, se deu
 fn conta(feito: disco::Feito) -> bool {

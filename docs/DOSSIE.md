@@ -2,7 +2,7 @@
 
 A história, o estado e o rumo do projeto, para o Bruno e para qualquer Claude que comece sem ter visto as conversas. As regras de trabalho estão no [`CLAUDE.md`](../CLAUDE.md), e o que cada comando faz, no [`README.md`](../README.md).
 
-Retrato de 26/12/2026, com o Pyxel OS na v1.33 e o Pyxel Linux na 0.1.9. Se o `git log` mostrar versões mais novas, ele vale mais que este texto.
+Retrato de 26/12/2026, com o Pyxel OS na v1.34 e o Pyxel Linux na 0.1.9. Se o `git log` mostrar versões mais novas, ele vale mais que este texto.
 
 ## Em resumo
 
@@ -31,6 +31,7 @@ Tudo começou em 25/12/2026. As horas são as de Brasília.
 | 26/12, 9h | O Bruno abre a v1.28 pelo `Pyxel.exe`: o kernel assume sozinho e `placas` funciona, no QEMU |
 | 26/12, 9h06 a 9h50 | v1.29: internet segura (HTTPS), o comando `baixar` e arquivos para os programas |
 | 26/12, 10h | v1.30: comando comprido não perde letras, e testes de gravação ao acaso, com disco cheio e queda de luz |
+| 26/12, 12h | v1.34: a casa do Pyxel, com quatro pastas e o arquivo primeiro (`docs/CASA.md`) |
 | 26/12, 11h30 | v1.33: o primeiro programa de Linux roda no kernel próprio |
 | 26/12, 11h | v1.32: o Pyxel não apaga nem escreve no pendrive errado, e não diz "Guardado" sem estar |
 | 26/12, 10h30 | O kernel passa a ser testado no GitHub a cada PR. A v1.31 conserta os defeitos de rede que isso mostrou |
@@ -137,7 +138,7 @@ O caminho até o Claude Code rodar no kernel próprio:
 
 1. **Rede:** feita no QEMU, com DHCP, DNS e TCP.
 2. **Internet segura e arquivos dos programas:** feitos na v1.29 e testados no QEMU, com TLS 1.3, o comando `baixar`, e programas que guardam arquivos em `dados/NOME`.
-3. **Imitar o Linux:** o kernel aceitar programas feitos para Linux, até rodar o Claude Code. É a parte maior, e a v1.33 fez a primeira etapa: programas estáticos e realocáveis (static-pie), com tela, teclado, memória e relógio, em `src/kernel/linux.rs`. Eles ficam na pasta `programas/linux` do disco, e é a pasta que diz que são de Linux. Faltam arquivos, depois processos e threads, rede, e programas grandes. Sinais só são anotados, nunca entregues. Vai precisar de um formato de disco com permissões e links, que o FAT não tem. Antes dela, convém usar mais de um núcleo e deixar um programa abrir outro.
+3. **Imitar o Linux:** o kernel aceitar programas feitos para Linux, até rodar o Claude Code. É a parte maior, e a v1.33 fez a primeira etapa: programas estáticos e realocáveis (static-pie), com tela, teclado, memória e relógio, em `src/kernel/linux.rs`. Eles ficam em `programas/NOME`, com uma ficha que diz `para = linux` (`docs/CASA.md`). Faltam arquivos, depois processos e threads, rede, e programas grandes. Sinais só são anotados, nunca entregues. Vai precisar de um formato de disco com permissões e links, que o FAT não tem. Antes dela, convém usar mais de um núcleo e deixar um programa abrir outro.
 4. **O kernel próprio no menu do pendrive:** feito no Pyxel Linux 0.1.9 e testado no QEMU. Falta ver em um computador de verdade. Ele ainda não se atualiza sem passar pelo Pyxel Linux.
 
 Em qualquer ordem:

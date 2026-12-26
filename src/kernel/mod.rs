@@ -8,6 +8,7 @@ use core::ptr::{addr_of, addr_of_mut};
 use crate::{cor, print_str, tela, Handle, Sistema, SystemTable, AMARELO, BRANCO, CIANO, VERDE};
 
 mod apic;
+mod casa;
 mod certificado;
 mod controlador;
 mod cripto;

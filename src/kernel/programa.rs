@@ -8,7 +8,7 @@ use super::memoria::QUADRO;
 use super::paginas::{self, CODIGO, DADOS, ESCRITA};
 use super::tarefas::{self, Espera, Fim};
 use super::guardados::{self, Pedido};
-use super::{disco, interrupcoes, janela, linux};
+use super::{casa, disco, interrupcoes, janela, linux};
 use crate::diz;
 
 pub const DE_DENTRO: [(&str, &[u8]); 3] = [
@@ -253,24 +253,40 @@ fn copia(para: u64, dados: &[u8]) -> Option<()> {
     Some(())
 }
 
-// Os dois alvos podem produzir o mesmo cabecalho ELF. A pasta escolhe a ABI,
-// sem mudar o arquivo nem adivinhar pelas instrucoes ou pelo nome.
-pub fn de_linux(caminho: &str) -> bool {
-    let mut partes = caminho.rsplit(['/', '\\']).skip(1);
-    partes.next().is_some_and(|p| p.eq_ignore_ascii_case("linux"))
-        && partes.next().is_some_and(|p| p.eq_ignore_ascii_case("programas"))
+/// Um programa pronto para comecar. `guarda`: se ele tem uma pasta em `dados`.
+pub struct Programa { pub nome: String, pub bytes: Vec<u8>, pub linux: bool, pub guarda: bool }
+
+/// Se a pasta e um programa: o ELF e a ficha dele, lado a lado
+pub fn em_pasta(c: &str) -> bool { [casa::PROGRAMA, casa::FICHA].iter().all(|n| disco::acha(&format!("{c}/{n}")).is_some_and(|a| !a.pasta)) }
+
+/// Os que vem com o sistema tem preferencia; depois, a pasta `programas` do disco
+pub fn acha(nome: &str) -> Option<Programa> {
+    if let Some((n, b)) = DE_DENTRO.iter().find(|p| p.0.eq_ignore_ascii_case(nome)) { return Some(Programa { nome: String::from(*n), bytes: b.to_vec(), linux: false, guarda: true }); }
+    if nome.is_empty() || nome.starts_with('.') || nome.contains(['/', '\\', ':']) { return None; }
+    le(&format!("programas/{nome}"))
 }
 
-pub fn acha(nome: &str) -> Option<(Vec<u8>, bool)> {
-    if let Some((_, b)) = DE_DENTRO.iter().find(|p| p.0.eq_ignore_ascii_case(nome)) { return Some((b.to_vec(), false)); }
-    le(&format!("programas/{nome}")).or_else(|| le(&format!("programas/linux/{nome}")))
+/// Os do Linux e os do Pyxel podem ter o mesmo cabecalho: quem diz e a ficha, na linha `para = linux`
+pub fn de_linux(pasta: &str) -> bool {
+    disco::le(&format!("{pasta}/{}", casa::FICHA), 4096).is_some_and(|(b, _)| {
+        String::from_utf8_lossy(&b).lines().filter_map(|l| l.split_once('=')).any(|(a, b)| a.trim().eq_ignore_ascii_case("para") && b.trim().eq_ignore_ascii_case("linux"))
+    })
 }
-pub fn le(caminho: &str) -> Option<(Vec<u8>, bool)> {
-    disco::le(caminho, TAM_MAX as usize).map(|a| (a.0, de_linux(caminho)))
+
+/// Um arquivo, ou a pasta de um programa
+pub fn le(caminho: &str) -> Option<Programa> {
+    let c = caminho.trim_matches('/');
+    let (acima, ultimo) = c.rsplit_once('/').unwrap_or(("", c));
+    let pasta = if em_pasta(c) { Some(c) } else { Some(acima).filter(|a| !a.is_empty() && ultimo.eq_ignore_ascii_case(casa::PROGRAMA) && em_pasta(a)) };
+    let arquivo = pasta.map_or(String::from(c), |p| format!("{p}/{}", casa::PROGRAMA));
+    let bytes = disco::le(&arquivo, TAM_MAX as usize)?.0;
+    let nome = String::from(pasta.map_or(ultimo, |p| p.rsplit('/').next().unwrap_or(p)));
+    Some(Programa { nome, bytes, linux: pasta.is_some_and(de_linux), guarda: casa::tem_dados(&arquivo) })
 }
 
 /// Abre o programa. Atras, o terminal continua livre; senao, so volta quando o programa sair da frente.
-pub fn roda(nome: &str, (arquivo, linux): (Vec<u8>, bool), texto: &str, atras: bool) {
+pub fn roda(nome: &str, p: Programa, texto: &str, atras: bool) {
+    let Programa { bytes: arquivo, linux, guarda, .. } = p;
     let Some(vaga) = tarefas::vaga() else {
         diz!("  Ha programas demais abertos. Feche um deles: close");
         return;
@@ -295,6 +311,6 @@ pub fn roda(nome: &str, (arquivo, linux): (Vec<u8>, bool), texto: &str, atras: b
         unsafe { paginas::limpa_usuario(); }
         return;
     };
-    unsafe { tarefas::abre(vaga, nome, inicio, rsp, onde, tam, MONTE, estado); }
+    unsafe { tarefas::abre(vaga, nome, inicio, rsp, onde, tam, MONTE, estado, guarda); }
     if atras { diz!("  [{nome} rodando atras, com o numero {vaga}]"); } else { tarefas::leva_para_frente(vaga); }
 }
