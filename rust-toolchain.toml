@@ -1,0 +1,3 @@
+# O rustup baixa sozinho o que faltar: o sistema usa o primeiro alvo, e os programas dele o segundo.
+[toolchain]
+targets = ["x86_64-unknown-uefi", "x86_64-unknown-none"]

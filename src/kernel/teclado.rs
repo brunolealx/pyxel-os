@@ -1,5 +1,5 @@
 // Teclado PS/2 (o dos notebooks quase sempre e), no padrao brasileiro ABNT2.
-// So letras ASCII por enquanto: acentos saem soltos, e o c cedilha nao sai.
+// So letras ASCII, como a fonte da tela: acentos saem soltos, e o c cedilha nao sai.
 use core::sync::atomic::{AtomicBool, AtomicU8, Ordering::Relaxed};
 
 use super::portas::{manda, pega};
@@ -12,6 +12,8 @@ const OCUPADO: u8 = 2;
 const SHIFT_E: u8 = 1;
 const SHIFT_D: u8 = 2;
 const ALTGR: u8 = 4;
+const CTRL_E: u8 = 8;
+const CTRL_D: u8 = 16;
 static SEGURAS: AtomicU8 = AtomicU8::new(0);
 static MAIUSCULAS: AtomicBool = AtomicBool::new(false);
 static ESPECIAL: AtomicBool = AtomicBool::new(false);
@@ -70,6 +72,8 @@ pub fn le() -> Option<u8> {
         (false, 0x2A) => SHIFT_E,
         (false, 0x36) => SHIFT_D,
         (true, 0x38) => ALTGR,
+        (false, 0x1D) => CTRL_E,
+        (true, 0x1D) => CTRL_D,
         _ => 0,
     };
     if modo != 0 {
@@ -82,6 +86,11 @@ pub fn le() -> Option<u8> {
     }
     if tecla == 0x3A { MAIUSCULAS.fetch_xor(true, Relaxed); return None; }
     let seguras = SEGURAS.load(Relaxed);
+    if seguras & (CTRL_E | CTRL_D) != 0 {
+        // Ctrl com uma letra: 1 para A, 2 para B...
+        let l = *NORMAL.get(tecla as usize)?;
+        return l.is_ascii_lowercase().then_some(l & 0x1F);
+    }
     let shift = seguras & (SHIFT_E | SHIFT_D) != 0;
     let letra = match tecla {
         // Notebooks sem a tecla da barra usam AltGr com Q e W
