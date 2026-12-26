@@ -1,0 +1,26 @@
+name: iniciador
+
+# Monta o Pyxel.exe, para nao precisar das ferramentas do ícone em cada computador
+on:
+  pull_request:
+    paths: [iniciador/**, .github/workflows/iniciador.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  monta:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          sudo apt-get update -q >/dev/null
+          sudo apt-get install -yq gcc-mingw-w64-x86-64 >/dev/null
+          rustup target add x86_64-pc-windows-gnu
+          cargo build --release --target x86_64-pc-windows-gnu
+          sha256sum target/x86_64-pc-windows-gnu/release/*.exe
+        working-directory: iniciador
+      - uses: actions/upload-artifact@v4
+        with: { name: Pyxel.exe, path: iniciador/target/x86_64-pc-windows-gnu/release/*.exe, retention-days: 30, if-no-files-found: error }
