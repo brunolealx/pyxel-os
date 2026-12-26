@@ -19,6 +19,9 @@ const POR_PORTA: usize = 2; // um receptor sem fio e um teclado e um mouse
 static mut TECLADOS: Vec<Aparelho> = Vec::new();
 static PRONTOS: AtomicBool = AtomicBool::new(false);
 
+/// Se ha algum destes no computador
+pub fn ha() -> bool { PRONTOS.load(Acquire) }
+
 pub fn instala() {
     let antigos: Vec<Placa> = pci::placas().filter(|p| p.e_usb(JEITO)).collect();
     if antigos.is_empty() { return; }
