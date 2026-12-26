@@ -1,0 +1,59 @@
+# Testa o Pyxel Linux inteiro no QEMU: o menu com o kernel proprio, o download dele e a atualizacao.
+name: linux-menu
+on:
+  pull_request:
+    paths: ["linux/**", "!linux/**.md", "!linux/abrir-no-windows/**", "!linux/gravar-pendrive/**", "!linux/preparar-ssd/**", ".github/workflows/linux-menu.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: linux-menu-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  rapido:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update -q && sudo apt-get install -yq grub-common
+      - run: linux/testar-kernel-proprio.sh
+      - run: cargo test --locked
+        working-directory: linux/programas
+  imagem:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        # Uma imagem nova, e uma da versao que as pessoas usam hoje, com a atualizacao por cima
+        caso: [nova, atualizada]
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - name: Ferramentas
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/hostedtoolcache/CodeQL
+          sudo apt-get update -q
+          sudo apt-get install -yq mmdebstrap qemu-utils qemu-system-x86 ovmf mtools dosfstools gdisk zstd \
+            grub-efi-amd64-signed grub-pc-bin shim-signed console-setup-linux
+          sudo mkdir -p /mnt/w && sudo chown "$USER" /mnt/w
+          df -h / /mnt; ls -l /dev/kvm
+      - name: Imagem
+        run: |
+          fonte=.
+          if [ ${{ matrix.caso }} = atualizada ]; then
+            git worktree add /mnt/w/antiga linux-v0.1.8
+            fonte=/mnt/w/antiga
+            linux/empacotar-atualizacao.sh /mnt/w/pacote
+          fi
+          sudo env "PATH=$PATH" "HOME=$HOME" TMPDIR=/mnt/w $fonte/linux/construir.sh /mnt/w/pyxel
+      - name: Ligar no QEMU
+        run: |
+          git config --global --add safe.directory "$PWD"
+          sudo env "PATH=$PATH" "HOME=$HOME" python3 -u linux/testar-menu.py /mnt/w/pc /mnt/w/pyxel/PyxelLinux-*.qcow2 \
+            $(ls /mnt/w/pacote/*.tar.gz 2>/dev/null || true)
+      - if: always()
+        run: sudo chown -R "$USER" /mnt/w/pc || true
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: "menu-${{ matrix.caso }}", path: "/mnt/w/pc/*.png\n/mnt/w/pc/*.txt", retention-days: 3, if-no-files-found: ignore }

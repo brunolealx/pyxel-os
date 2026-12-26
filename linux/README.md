@@ -50,6 +50,12 @@ Na primeira vez que liga, o Pyxel cresce até ocupar o pendrive todo.
 
 O `testar.ps1` testa o gravador com discos virtuais. Ele roda no GitHub Actions a cada mudança.
 
+## Kernel próprio no menu de boot
+
+Em UEFI, a primeira opção continua abrindo o Pyxel Linux. Escolha `Pyxel (kernel proprio)` para abrir o Pyxel OS feito do zero. **Com o Secure Boot ligado, o kernel próprio não abre por esse menu porque não é assinado.**
+
+A imagem já traz o kernel próprio. Ao ligar com internet, o Pyxel Linux baixa a versão do GitHub e guarda a anterior no menu se o arquivo mudou. O comando `atualizar` também faz isso. Para o próprio Pyxel Linux, `ajuda` e `sobre` avisam quando há uma versão nova. Só `atualizar` instala essa versão.
+
 ## Mudar o Pyxel com ele ligado
 
 `aplicar`, dentro do Pyxel, compila o código desta pasta e troca no sistema em uso o que mudou. `desfazer` volta ao que era antes do último `aplicar` ou `atualizar`. Nada do que está aberto fecha:

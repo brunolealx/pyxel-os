@@ -1,0 +1,11 @@
+#!/bin/bash
+# Como em atualizar, segue o link da ultima versao, sem baixar o pacote.
+set -euo pipefail
+site=https://github.com/brunolealx/pyxel-os/releases/latest
+aviso=/run/pyxel-versao-nova
+rm -f "$aviso"
+nova=$(curl -fsLo /dev/null --proto '=https' --max-time 30 -w '%{url_effective}' "$site")
+nova=${nova##*/linux-v}
+[[ $nova =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+atual=$(cut -d' ' -f1 /usr/lib/pyxel/versao)
+[ "$nova" = "$atual" ] || echo "$nova" > "$aviso"

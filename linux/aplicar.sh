@@ -21,6 +21,10 @@ done < <(grep -rlI '^#!/bin/\(ba\)\?sh' "$aqui")
 "$aqui/bin/pyxel-guarda" versao >/dev/null || { echo "O guarda da tela não funciona. Nada foi mudado."; exit 1; }
 
 mountpoint -q /boot/efi || mount /boot/efi
+uuid=$(findmnt -no UUID / || true)
+[ -n "$uuid" ] || { echo "Não achei o UUID do sistema. Mantive o menu de boot."; exit 1; }
+boot=$(findmnt -no UUID -t vfat /boot/efi || true)
+windows=$(cat /etc/pyxel/windows 2>/dev/null || true)
 soma() { (cd / && find "$@" -type f -exec sha256sum {} + 2>/dev/null | sort -k2) || true; }
 tela_antes=$(soma usr/lib/pyxel/pyxel-tela usr/share/pyxel/fontes)
 servico_antes=$(soma etc/systemd/system/pyxel-tela.service)
@@ -37,6 +41,9 @@ mkdir -p $novo
   printf 'usr/lib/pyxel/%s\n' pyxel-tela pyxel-tela.anterior pyxel-guarda grub.sh versao
   printf 'usr/local/bin/%s\n' $("$aqui/instalar.sh" comandos) pyxel
   echo usr/lib/os-release
+  echo etc/systemd/system/multi-user.target.wants/pyxel-kernel.service
+  echo boot/grub/grub.cfg
+  echo boot/efi/EFI/ubuntu/grub.cfg
 } | sort -u | while read -r f; do
   if [ -e "/$f" ] || [ -L "/$f" ]; then echo "$f" >&3; else echo "$f"; fi
 done 3> $novo/havia > $novo/novos
@@ -68,7 +75,7 @@ fi
 reserva=
 [ ! -e /boot/initrd.img-reserva ] || reserva=initrd.img-reserva
 for menu in /boot/grub/grub.cfg /boot/efi/EFI/ubuntu/grub.cfg; do
-  "$aqui/grub.sh" "$(findmnt -no UUID /)" "$reserva" "$(cat /etc/pyxel/windows 2>/dev/null)" > "$menu.novo"
+  "$aqui/grub.sh" "$uuid" "$reserva" "$windows" "$boot" > "$menu.novo"
   sync "$menu.novo"
   mv "$menu.novo" "$menu"
 done

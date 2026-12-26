@@ -2,7 +2,7 @@
 
 A história, o estado e o rumo do projeto, para o Bruno e para qualquer Claude que comece sem ter visto as conversas. As regras de trabalho estão no [`CLAUDE.md`](../CLAUDE.md), e o que cada comando faz, no [`README.md`](../README.md).
 
-Retrato de 26/12/2026, com o Pyxel OS na v1.30 e o Pyxel Linux na 0.1.8. Se o `git log` mostrar versões mais novas, ele vale mais que este texto.
+Retrato de 26/12/2026, com o Pyxel OS na v1.30 e o Pyxel Linux na 0.1.9. Se o `git log` mostrar versões mais novas, ele vale mais que este texto.
 
 ## Em resumo
 
@@ -31,6 +31,7 @@ Tudo começou em 25/12/2026. As horas são as de Brasília.
 | 26/12, 9h | O Bruno abre a v1.28 pelo `Pyxel.exe`: o kernel assume sozinho e `placas` funciona, no QEMU |
 | 26/12, 9h06 a 9h50 | v1.29: internet segura (HTTPS), o comando `baixar` e arquivos para os programas |
 | 26/12, 10h | v1.30: comando comprido não perde letras, e testes de gravação ao acaso, com disco cheio e queda de luz |
+| 26/12, 10h | Pyxel Linux 0.1.9: o kernel próprio entra no menu do pendrive e se atualiza sozinho |
 
 A lista de versões está no `README.md`, e o que cada uma mudou e testou, nos [PRs](https://github.com/brunolealx/pyxel-os/pulls?q=is%3Apr+is%3Amerged).
 
@@ -75,6 +76,8 @@ Baixa o sistema do `main` e abre no QEMU. Ele não atualiza a si mesmo: um `Pyxe
 
 - `aplicar` muda o sistema ligado, `desfazer` volta, `atualizar` baixa a versão nova, e `discos` mostra a proteção dos discos internos, que ficam só para leitura.
 - O Claude Code é baixado na primeira vez, porque a licença não deixa pôr na imagem.
+- Desde a 0.1.9, cada vez que liga com internet ele baixa o `BOOTX64.EFI.b64` do `main` para `EFI/pyxel/`, na partição de boot, e guarda o anterior. **O que entra no `main` chega sozinho ao pendrive.** Com Secure Boot ligado, essas opções do menu não devem abrir, porque o kernel não é assinado.
+- O workflow `linux-menu` monta a imagem e a liga no QEMU: uma nova, e uma 0.1.8 atualizada, com o `desfazer`.
 - O `/etc/claude-code/CLAUDE.md` da imagem (`linux/raiz/etc/claude-code/CLAUDE.md`) explica o sistema ao Claude de dentro.
 - **Falta testar:** Wi-Fi em um computador de verdade, e trocar a tela com uma conversa do Claude aberta.
 
@@ -91,7 +94,7 @@ Armadilhas que já custaram tempo:
 
 **Estado:** pronto e usado de verdade.
 
-O `PyxelPendrive.exe` apaga o pendrive e instala o Pyxel Linux. O pendrive do Bruno hoje tem só o Pyxel Linux, sem o Pyxel OS. O Windows não lê o formato e oferece formatar: é normal, e a resposta é cancelar.
+O `PyxelPendrive.exe` apaga o pendrive e instala o Pyxel Linux. O pendrive do Bruno tem o Pyxel Linux. Da 0.1.9 em diante, o menu dele abre também o kernel próprio. O Windows não lê o formato e oferece formatar: é normal, e a resposta é cancelar.
 
 Existe um rascunho não testado, para abrir esse pendrive no QEMU do Windows, no branch `claude/project-thread-wfn1hm`.
 
@@ -119,7 +122,7 @@ Existe um rascunho não testado, para abrir esse pendrive no QEMU do Windows, no
 | 25/12 | Instalação no SSD pausada |
 | 26/12 | O planeta do fundo saiu, porque ele não gostou. Não ponha de volta, nem mostre porcentagem no fundo |
 | 26/12 | Os comandos ficam em português |
-| 26/12 | O kernel próprio só entra no menu do pendrive quando o Claude rodar nele |
+| 26/12 | O kernel próprio entra já no menu do pendrive, para testar em um computador de verdade, e se atualiza ao ligar. Antes, ele esperaria o Claude rodar nele |
 
 ## Próximos passos
 
@@ -128,7 +131,7 @@ O caminho até o Claude Code rodar no kernel próprio:
 1. **Rede:** feita no QEMU, com DHCP, DNS e TCP.
 2. **Internet segura e arquivos dos programas:** feitos na v1.29 e testados no QEMU, com TLS 1.3, o comando `baixar`, e programas que guardam arquivos em `dados/NOME`.
 3. **Imitar o Linux:** o kernel aceitar programas feitos para Linux, até rodar o Claude Code. É a parte maior e não começou. Vai precisar de um formato de disco com permissões e links, que o FAT não tem. Antes dela, convém usar mais de um núcleo e deixar um programa abrir outro.
-4. **Pôr o kernel próprio no menu do pendrive**, ao lado do Pyxel Linux, quando o passo 3 funcionar.
+4. **O kernel próprio no menu do pendrive:** feito no Pyxel Linux 0.1.9 e testado no QEMU. Falta ver em um computador de verdade. Ele ainda não se atualiza sem passar pelo Pyxel Linux.
 
 Em qualquer ordem:
 
