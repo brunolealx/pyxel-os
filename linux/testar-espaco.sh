@@ -18,10 +18,19 @@ enche() {
   for n in $(seq 5); do head -c 700M /dev/urandom > "$m/home/pyxel/treino/grande$n"; done
   head -c 60M /dev/urandom | split -b 9000 -a 5 - "$m/home/pyxel/treino/muitos/a"
   rm "$m/home/pyxel/treino/grande2"
-  fallocate -l 14G "$m/tapa"; head -c 900M /dev/urandom > "$m/home/pyxel/treino/longe"; rm "$m/tapa"
+  # Os ultimos arquivos ficam onde vai ser o espaco novo: o que sobra livre depois do tapa e so o fim
+  fallocate -l $(($(df --output=avail -BM "$m" | tail -1 | tr -d ' M') - 3000))M "$m/tapa"
+  for n in $(seq 900); do head -c 1M /dev/urandom > "$m/home/pyxel/treino/longe$n"; done
+  sync; no_fim; rm "$m/tapa"
   mkdir -p "$m/var/lib/pyxel"; touch "$m/var/lib/pyxel/cresceu"
 }
+# Quantos dos arquivos tem pedacos nos ultimos 4 GB do Linux
+no_fim() {
+  local limite=$(( ($(blockdev --getsize64 "${d}p3") >> 12) - (4096 << 8) ))
+  filefrag -v "$m"/home/pyxel/treino/longe* | awk -v l=$limite '/^ *[0-9]+:/ { split($0, c, ":"); split(c[3], f, "\\.\\."); if (f[2] + 0 >= l) n++ } END { print n + 0 }' > /tmp/no-fim
+}
 com monta enche
+[ "$(cat /tmp/no-fim)" -gt 100 ]; certo "$(cat /tmp/no-fim) pedacos de arquivos estao onde vai ser o espaco novo"
 # Conteudo, donos, permissoes e datas de tudo o que o Linux tem
 retrato() { (cd "$m"; find . -xdev -type f -print0 | sort -z | xargs -0 sha256sum; find . -xdev -printf '%p %y %m %U %G %s %T@ %l\n' | grep -v '^./lost+found ' | sort) > "$1"; }
 com monta retrato /tmp/antes
