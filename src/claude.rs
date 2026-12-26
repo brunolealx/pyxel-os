@@ -13,7 +13,7 @@ const RECUO: usize = 2;
 struct Ponte { ip: [u8; 4], porta: u16, senha: [u8; 64] }
 
 #[derive(Default)]
-pub struct Conversa { pub rede: Option<Rede>, comecou: bool }
+pub struct Conversa { rede_uefi: Option<Rede>, comecou: bool }
 
 // ponte.txt: "ip:porta" na primeira linha, senha de 64 letras na segunda
 fn le_ponte(texto: &[u8]) -> Option<Ponte> {
@@ -147,19 +147,23 @@ fn pergunta(st: &Sistema, conversa: &mut Conversa, texto: &[u8]) {
             None => { aviso(st, "  Nao entendi o arquivo EFI\\boot\\ponte.txt.\r\n  Feche e abra o Pyxel.exe de novo.\r\n"); return; }
         },
     };
-    if conversa.rede.is_none() {
+    let kernel = matches!(st, Sistema::Kernel);
+    let _uso = kernel.then(crate::kernel::rede::uso_antigo);
+    let mut rede = if kernel { crate::kernel::tomadas::rede() } else { conversa.rede_uefi };
+    if rede.is_none() {
         cor(st, CIANO);
         print_str(st, "  Ligando a rede...\r\n");
         cor(st, BRANCO);
-        conversa.rede = crate::liga_rede(st, false);
+        rede = crate::liga_rede(st, false);
+        if !kernel { conversa.rede_uefi = rede; }
     }
-    let rede = match conversa.rede { Some(r) => r, None => return };
+    let Some(rede) = rede else { return };
 
     let mut con = match Conexao::abre(st, &rede, ponte.ip, ponte.porta) {
         Ok(c) => c,
         Err(f) => {
             // a rede pode ter mudado: pede outro IP na proxima vez
-            conversa.rede = None;
+            if kernel { crate::kernel::tomadas::esquece(); } else { conversa.rede_uefi = None; }
             cor(st, AMARELO);
             print_str(st, "  Nao achei a ponte em ");
             for i in 0..4 { print_num(st, ponte.ip[i] as u32); print_str(st, if i < 3 { "." } else { ".\r\n" }); }

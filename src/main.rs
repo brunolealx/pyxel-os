@@ -484,6 +484,7 @@ fn conversa_dhcp(st: &Sistema, placa: Placa, mac: &[u8], oferta: Option<&Respost
 
 // Acorda a placa de rede e pega um IP. `detalhes` mostra tudo que recebeu.
 fn liga_rede(st: &Sistema, detalhes: bool) -> Option<tcp::Rede> {
+    let _uso = matches!(st, Sistema::Kernel).then(kernel::rede::uso_antigo);
     let achada = match st {
         Sistema::Uefi(st, imagem) => acha_placa(st, *imagem),
         Sistema::Kernel => kernel::rede::acorda().map(|mac| (Placa::Kernel, mac)),
@@ -494,6 +495,7 @@ fn liga_rede(st: &Sistema, detalhes: bool) -> Option<tcp::Rede> {
         None => { print_str(st, "  Pyxel: Sem rede por aqui ainda, Bruno.\r\n  Nao achei uma placa que eu saiba usar.\r\n"); None }
     };
     cor(st, BRANCO);
+    if matches!(st, Sistema::Kernel) { kernel::tomadas::configura(rede); }
     rede
 }
 

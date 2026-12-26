@@ -8,9 +8,9 @@ use super::memoria::{Mapa, QUADRO};
 use crate::diz;
 
 #[derive(Clone, Copy, PartialEq)]
-pub enum Prova { Nenhuma, Memoria, Tempo, Pagina, Nulo, Escrita, Executa, Pilha, Panico, Realtek, Uefi }
+pub enum Prova { Nenhuma, Memoria, Tempo, Tomadas(Option<u16>), Pagina, Nulo, Escrita, Executa, Pilha, Panico, Realtek, Uefi }
 
-pub const NOMES: &str = "memoria, tempo, pagina, nulo,\r\n  escrita, executa, pilha ou panico";
+pub const NOMES: &str = "memoria, tempo, tomadas, pagina, nulo,\r\n  escrita, executa, pilha ou panico";
 
 // Endereco sem memoria nenhuma por tras
 const VAZIO: u64 = 0x7FFF_0000_0000;
@@ -21,6 +21,8 @@ impl Prova {
             b"" => Self::Nenhuma,
             b"memoria" => Self::Memoria,
             b"tempo" => Self::Tempo,
+            b"tomadas" => Self::Tomadas(None),
+            _ if nome.starts_with(b"tomadas ") => Self::Tomadas(Some(core::str::from_utf8(&nome[8..]).ok()?.parse().ok()?)),
             b"pagina" => Self::Pagina,
             b"nulo" => Self::Nulo,
             b"escrita" => Self::Escrita,
@@ -36,6 +38,7 @@ impl Prova {
     pub fn roda(self, mapa: &Mapa) {
         match self {
             Self::Nenhuma => {}
+            Self::Tomadas(porta) => super::tomadas::prova::roda(porta),
             Self::Memoria => {
                 percorre(mapa);
                 quadros();

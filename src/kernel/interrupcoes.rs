@@ -139,7 +139,7 @@ pub fn agora() -> u64 { (unsafe { _rdtsc() } - INICIO.load(Relaxed)) / CICLOS_PO
 pub fn batendo() -> bool { TIQUES.load(Relaxed) != 0 }
 
 // Desligadas, pode ser no meio de uma delas
-fn ligadas() -> bool {
+pub fn ligadas() -> bool {
     let marcas: u64;
     unsafe { asm!("pushfq", "pop {}", out(reg) marcas); }
     marcas & 1 << 9 != 0
@@ -156,7 +156,7 @@ pub fn sem_interrupcoes<R>(f: impl FnOnce() -> R) -> R {
 
 /// Dorme, e deixa os programas rodarem enquanto isso
 pub fn espera(ms: u64) {
-    if tarefas::no_terminal() { usb::cuida(); guardados::atende(); }
+    if tarefas::no_terminal() { usb::cuida(); guardados::atende(); super::tomadas::atende(); }
     tarefas::cede(Espera::Ate(agora().saturating_add(ms)));
 }
 
@@ -209,6 +209,7 @@ pub fn letra() -> u8 {
     loop {
         usb::cuida();
         guardados::atende();
+        super::tomadas::atende();
         if let Some(l) = tira() { return l; }
         tarefas::cede(Espera::Letra);
     }

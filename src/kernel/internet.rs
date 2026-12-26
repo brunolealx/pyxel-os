@@ -5,8 +5,8 @@ use super::certificado::{self, minutos, Raiz};
 use super::http::{self, Endereco, Resposta};
 use super::interrupcoes::agora;
 use super::tls::{Cano, Feito, Tls};
-use super::{casa, disco, dns, relogio, sorte};
-use crate::tcp::{Conexao, Estado, Falha, Rede};
+use super::{casa, disco, dns, relogio, sorte, tomadas};
+use crate::tcp::{Conexao, Estado, Falha};
 use crate::{diz, escreve, Sistema, ESC};
 
 const DESISTIU: &str = "Cancelado.";
@@ -34,20 +34,19 @@ impl Cano for Fio {
 
 fn ip_escrito(ip: [u8; 4]) -> String { format!("{}.{}.{}.{}", ip[0], ip[1], ip[2], ip[3]) }
 
-fn conecta(rede: &mut Option<Rede>, e: &Endereco) -> Feito<Conexao> {
+fn conecta(e: &Endereco) -> Feito<Conexao> {
     let st = &Sistema::Kernel;
-    if rede.is_none() {
+    let r = tomadas::rede().or_else(|| {
         diz!("  Ligando a rede...");
-        *rede = crate::liga_rede(st, false);
-    }
-    let r = rede.ok_or("Sem rede. Confira o cabo, e teste com: net")?;
+        crate::liga_rede(st, false)
+    }).ok_or("Sem rede. Confira o cabo, e teste com: net")?;
     let ips = match e.ip() {
         Some(ip) => vec![ip],
         None => match dns::acha(&r, &e.site) {
             Ok(v) => v,
             Err(dns::Falha::NaoExiste) => return Err("Nao existe um site com esse nome."),
             // A rede pode ter mudado: pede outro IP na proxima vez
-            Err(_) => { *rede = None; return Err("Quem sabe os nomes dos sites (DNS) nao respondeu. Tente de novo."); }
+            Err(_) => { tomadas::esquece(); return Err("Quem sabe os nomes dos sites (DNS) nao respondeu. Tente de novo."); }
         },
     };
     let mut falha = Falha::SemResposta;
@@ -55,7 +54,7 @@ fn conecta(rede: &mut Option<Rede>, e: &Endereco) -> Feito<Conexao> {
         diz!("  {} fica em {}", e.site, ip_escrito(ip));
         match Conexao::abre(st, &r, ip, e.porta) { Ok(c) => return Ok(c), Err(f) => falha = f }
     }
-    if falha == Falha::SemMaquina { *rede = None; }
+    if falha == Falha::SemMaquina { tomadas::esquece(); }
     Err(match falha { Falha::SemMaquina => "A rede nao respondeu. Confira o cabo.", Falha::SemResposta => "O site nao respondeu.", Falha::Recusou => "O site recusou a conexao." })
 }
 
@@ -79,7 +78,7 @@ fn autoridades_da_pessoa() -> Vec<Vec<u8>> {
 }
 
 /// O conteudo de um endereco. So o terminal chama.
-pub fn baixa(rede: &mut Option<Rede>, onde: &Endereco) -> Feito<Vec<u8>> {
+pub fn baixa(onde: &Endereco) -> Feito<Vec<u8>> {
     let h = relogio::le().ok_or("O relogio do computador nao respondeu, e sem ele nao da para conferir o site.")?;
     let hoje = minutos(h.ano as i64, h.mes as i64, h.dia as i64, h.hora as i64, h.minuto as i64);
     let da_pessoa = autoridades_da_pessoa();
@@ -87,7 +86,8 @@ pub fn baixa(rede: &mut Option<Rede>, onde: &Endereco) -> Feito<Vec<u8>> {
     if !mais.is_empty() { diz!("  Aceitando tambem {} da pasta certificados", mais.len()); }
     let mut e = onde.clone();
     for _ in 0..VOLTAS {
-        let fio = Fio(conecta(rede, &e)?);
+        let _uso = super::rede::uso_antigo();
+        let fio = Fio(conecta(&e)?);
         // Se nao der certo, a conexao e esquecida, e o outro lado percebe sozinho
         let mut t = Tls::abre(fio, &e.site, e.ip(), &mais, hoje, &sorte::sorteia())?;
         diz!("  Conexao segura, e o certificado e mesmo de {}", e.site);

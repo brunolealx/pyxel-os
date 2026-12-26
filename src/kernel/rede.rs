@@ -1,11 +1,11 @@
 // A rede: escolhe o driver certo para a placa do computador. Cada driver fica em `rede/`.
 use alloc::{boxed::Box, vec::Vec};
 use core::ptr::addr_of_mut;
-use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed};
 
 use super::interrupcoes::{agora, espera};
 use super::pci::{self, Placa};
-use super::{memoria, virtio};
+use super::{memoria, tomadas, virtio};
 
 mod amd;
 mod intel;
@@ -55,37 +55,58 @@ pub fn driver(p: &Placa) -> Option<&'static str> { DRIVERS.iter().find(|d| (d.se
 pub fn testa_realtek() { realtek_giga::COM_8139.store(true, core::sync::atomic::Ordering::Relaxed); }
 pub fn existe() -> bool { pci::placas().any(|p| driver(&p).is_some()) }
 
+// Enquanto DHCP, DNS ou TCP antigo esperam, so eles tiram pacotes da placa.
+// Um download pode chamar o DHCP, por isso o contador.
+static USOS: AtomicUsize = AtomicUsize::new(0);
+pub struct Uso;
+impl Drop for Uso { fn drop(&mut self) { USOS.fetch_sub(1, Relaxed); } }
+pub fn uso_antigo() -> Uso { USOS.fetch_add(1, Relaxed); Uso }
+pub fn em_uso() -> bool { USOS.load(Relaxed) != 0 }
+
+// A partida de um driver pode ceder a vez com PLACAS emprestada.
+static LIGANDO: AtomicBool = AtomicBool::new(false);
+pub fn ligando() -> bool { LIGANDO.load(Relaxed) }
+
 /// Fica com uma placa que tenha cabo, ligando as outras so se precisar, e devolve o endereco dela. Sem nenhum cabo,
 /// fica com a primeira que funcionar.
 pub fn acorda() -> Option<[u8; 6]> {
+    LIGANDO.store(true, Relaxed);
     if !placa().is_some_and(|p| p.tem_cabo()) {
         let (todas, qual) = unsafe { &mut *addr_of_mut!(PLACAS) };
         let com_driver = pci::placas().filter_map(|p| DRIVERS.iter().find(|d| (d.serve)(&p)).map(|d| (p, d)));
         let mut com_cabo = todas.iter().position(|p| p.as_ref().is_some_and(|p| p.tem_cabo()));
         for (p, d) in com_driver.skip(todas.len()) {
-            if com_cabo.is_some() { break; }
+            if com_cabo.is_some() || todas.try_reserve(1).is_err() { break; }
             let nova = unsafe { (d.liga)(&p) };
             if nova.as_ref().is_some_and(|p| p.tem_cabo()) { com_cabo = Some(todas.len()); }
             todas.push(nova);
         }
         *qual = com_cabo.or_else(|| todas.iter().position(Option::is_some)).unwrap_or(0);
     }
+    LIGANDO.store(false, Relaxed);
     placa().map(|p| p.mac())
 }
 
 pub fn manda(pacote: &[u8]) -> bool { pacote.len() <= PACOTE && placa().is_some_and(|p| p.manda(pacote)) }
 pub fn cabem() -> usize { placa().map_or(8192, |p| p.cabem()) }
 
+// Sem ceder. Nem aqui nem em manda o driver pode trocar de tarefa.
+pub fn tira(para: &mut [u8]) -> Option<usize> { placa()?.recebe(para) }
+
 /// O proximo pacote, se houver. Quem chama so espera quando nao ha nenhum, e em uma rede cheia sempre ha: de vez em
 /// quando a vez passa aqui mesmo, para o relogio e os programas nao pararem.
 pub fn recebe(para: &mut [u8]) -> Option<usize> {
     static DESDE: AtomicU64 = AtomicU64::new(0);
-    let n = placa()?.recebe(para);
-    if n.is_none() { DESDE.store(agora(), Relaxed); } else if agora() > DESDE.load(Relaxed) + 50 {
-        espera(1);
-        DESDE.store(agora(), Relaxed);
+    for _ in 0..32 {
+        let Some(n) = tira(para) else { DESDE.store(agora(), Relaxed); return None };
+        let delas = tomadas::recebeu(&para[..n]);
+        if agora() > DESDE.load(Relaxed) + 50 {
+            espera(1);
+            DESDE.store(agora(), Relaxed);
+        } else { tomadas::cuida(); }
+        if !delas { return Some(n); }
     }
-    n
+    None
 }
 
 /// Memoria seguida e zerada que uma placa antiga, de 32 bits, alcanca

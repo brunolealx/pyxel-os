@@ -47,6 +47,7 @@ mod tarefas;
 mod teclado;
 mod terminal;
 mod tls;
+pub mod tomadas;
 mod usb;
 mod uhci;
 mod virtio;

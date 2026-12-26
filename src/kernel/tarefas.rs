@@ -13,7 +13,7 @@ use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed};
 use super::paginas::{self, Espaco};
 use super::guardados::{self, Pedido};
 use super::falhas::Quadro;
-use super::{falhas, interrupcoes, janela, linux, usb};
+use super::{falhas, interrupcoes, janela, linux, tomadas, usb};
 use crate::{diz, escreve};
 
 const TERMINAL: usize = 0;
@@ -168,22 +168,29 @@ pub fn confere_vez() {
 
 /// Deixa as outras tarefas rodarem, e volta quando chegar a vez desta e o que ela espera tiver acontecido
 pub fn cede(espera: Espera) {
-    interrupcoes::sem_interrupcoes(|| {
-        atual().espera = espera;
-        despacha();
-    });
+    loop {
+        // confere_vez tambem chega aqui pela interrupcao do timer, com IF desligada.
+        if interrupcoes::ligadas() { tomadas::cuida(); }
+        interrupcoes::sem_interrupcoes(|| {
+            atual().espera = espera;
+            despacha();
+        });
+        // O terminal pode ter acordado so para cuidar da rede.
+        if !no_terminal() || !matches!(espera, Espera::Ate(fim) if interrupcoes::agora() < fim) { break; }
+    }
 }
 
 fn pronta(i: usize) -> bool {
     let t = tarefa(i);
     let frente = FRENTE.load(Relaxed) == t.grupo;
     // Quem cuida do USB e do disco e o terminal, mesmo com um programa na frente
-    let chamado = i == TERMINAL && (usb::mudou() || guardados::ha_pedido());
+    let rede = i == TERMINAL && tomadas::na_hora();
+    let chamado = i == TERMINAL && (rede || tomadas::ha_pedido() || usb::mudou() || guardados::ha_pedido());
     // Um sinal interrompe o que pode demorar para sempre
     let sinal = || linux::sinais::chegou(tarefa(t.grupo).linux.as_deref(), &t.fio);
     t.viva && match t.espera {
         Espera::Nada => true,
-        Espera::Ate(fim) => interrupcoes::agora() >= fim || sinal(),
+        Espera::Ate(fim) => rede || interrupcoes::agora() >= fim || sinal(),
         Espera::Letra => chamado || frente && interrupcoes::tem_letra() || sinal(),
         Espera::Frente => chamado || frente,
         Espera::Disco => t.resposta.is_some(),
@@ -253,6 +260,7 @@ fn livres() -> impl DoubleEndedIterator<Item = usize> { (1..MAX).filter(|&i| !ta
 /// # Safety
 /// `i` veio de `vaga`, e os enderecos sao do programa.
 pub unsafe fn abre(i: usize, nome: &str, inicio: u64, pilha_dele: u64, texto: u64, tam: u64, monte: u64, linux: Option<Box<linux::Estado>>, guarda: bool) {
+    tomadas::prepara();
     let rsp = pilha(i) + (size_of::<Pilha>() - 12 * 8) as u64;
     // O que `pyxel_troca` tira, e depois o que o `iretq` tira
     (rsp as *mut [u64; 12]).write([
@@ -303,6 +311,7 @@ pub fn fecha_atual(fim: Fim) -> ! {
 pub fn fecha(i: usize, fim: Fim) {
     let sou_eu = i == grupo();
     let t = tarefa(i);
+    tomadas::fecha_do(t.numero);
     if !matches!(fim, Fim::Parado) { solta_linha(i); }
     unsafe {
         if sou_eu {
@@ -403,6 +412,7 @@ pub fn leva_para_frente(i: usize) {
         cede(Espera::Frente);
         usb::cuida();
         guardados::atende();
+        tomadas::atende();
     }
 }
 

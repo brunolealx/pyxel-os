@@ -138,7 +138,8 @@ Existe um rascunho não testado, para abrir esse pendrive no QEMU do Windows, no
 
 O caminho até o Claude Code rodar no kernel próprio:
 
-1. **Rede:** feita no QEMU, com DHCP, DNS e TCP.
+1. **Rede:** DHCP, DNS e TCP já funcionam no QEMU. A nova pilha IPv4 em `src/kernel/tomadas.rs` compartilha a placa com `claude` e `baixar`. Aceita 32 tomadas por programa e 128 ao todo, com TCP e UDP. Só abre servidores TCP locais.
+   - `test tomadas` confere a volta local, os limites e pacotes inválidos. O caso `tomadas na rede movimentada` de `testes/kernel.py` acrescenta quatro conexões simultâneas com o computador de fora. Falta rodar essa prova no QEMU e ligar as tomadas às chamadas do Linux.
 2. **Internet segura e arquivos dos programas:** feitos na v1.29 e testados no QEMU, com TLS 1.3, o comando `baixar`, e programas que guardam arquivos em `dados/NOME`.
 3. **Imitar o Linux:** o kernel aceitar programas feitos para Linux, até rodar o Claude Code. É a parte maior, e a v1.33 fez a primeira etapa: programas estáticos e realocáveis (static-pie), com tela, teclado, memória e relógio, em `src/kernel/linux.rs`. Eles ficam em `programas/NOME`, com uma ficha que diz `para = linux` (`docs/CASA.md`). Os fios (threads) também funcionam: cada um é uma tarefa do mesmo grupo, em `src/kernel/linux/fios.rs`, com `clone` e `futex`. Faltam arquivos, depois processos, rede, e programas grandes. Os sinais chegam ao programa (`src/kernel/linux/sinais.rs`): ele pode tratar o Ctrl+C, e um segundo Ctrl+C em até 3 segundos o fecha de qualquer jeito. Vai precisar de um formato de disco com permissões e links, que o FAT não tem. Antes dela, convém usar mais de um núcleo e deixar um programa abrir outro.
 4. **O kernel próprio no menu do pendrive:** feito no Pyxel Linux 0.1.9 e testado no QEMU. Falta ver em um computador de verdade. Ele ainda não se atualiza sem passar pelo Pyxel Linux.
