@@ -9,11 +9,13 @@ pub const ETAPAS: [(&str, u32, u32); 12] = [
     ("relogio", 1, 100),
     ("teclado", 1, 100),
     ("tela", 2, 100),
-    ("rodar programas", 5, 40),
+    ("rodar programas", 5, 100),
     ("varios programas ao mesmo tempo", 10, 0),
-    ("disco e arquivos", 12, 0),
+    // So le, e so em disco IDE com FAT
+    ("disco e arquivos", 12, 20),
     ("USB", 13, 0),
-    ("rede", 13, 0),
+    // So a placa virtual do QEMU
+    ("rede", 13, 10),
     ("internet segura", 10, 0),
     ("imitar o Linux para o Claude Code abrir", 30, 0),
 ];
