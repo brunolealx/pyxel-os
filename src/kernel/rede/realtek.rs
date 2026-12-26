@@ -17,6 +17,7 @@ const JEITO_E: u16 = 0x40;
 const JEITO_R: u16 = 0x44;
 const ENERGIA: u16 = 0x52;
 const VAZIO: u8 = 1;
+const ENCHEU: u16 = 1 << 4 | 1 << 6; // a fila, ou a memoria de dentro da placa
 const LIGADO: u8 = 0x0C;
 const REINICIA: u8 = 0x10;
 const ESTA_COMIGO: u32 = 1 << 13;
@@ -53,6 +54,13 @@ impl Realtek {
         manda32(p + JEITO_R, 2 | 4 | 8 | 1 << 7 | 7 << 8 | 7 << 13);
         manda32(p + JEITO_E, 6 << 8 | 3 << 24);
         self.li = 0;
+        self.leu();
+    }
+
+    /// Diz ate onde foi lido. Se a fila encheu, a placa so volta a receber depois disto, com o aviso confirmado.
+    unsafe fn leu(&self) {
+        manda16(self.p + LI_ATE, (self.li as u16).wrapping_sub(16));
+        manda16(self.p + AVISOS, pega16(self.p + AVISOS));
     }
 }
 
@@ -74,7 +82,10 @@ impl Motor for Realtek {
 
     fn recebe(&mut self, para: &mut [u8]) -> Option<usize> {
         unsafe {
-            if pega(self.p + ORDEM) & VAZIO != 0 { return None; }
+            if pega(self.p + ORDEM) & VAZIO != 0 {
+                if pega16(self.p + AVISOS) & ENCHEU != 0 { self.leu(); }
+                return None;
+            }
             fence(SeqCst);
             let onde = (self.recebidos as usize + self.li) as *const u8;
             let (estado, tam) = ((onde as *const u16).read_volatile(), (onde as *const u16).add(1).read_volatile() as usize);
@@ -83,8 +94,7 @@ impl Motor for Realtek {
             let util = (tam - 4).min(para.len());
             core::ptr::copy_nonoverlapping(onde.add(4), para.as_mut_ptr(), util);
             self.li = (self.li + tam + 4).next_multiple_of(4) % VOLTA;
-            manda16(self.p + LI_ATE, (self.li as u16).wrapping_sub(16));
-            let _ = pega16(self.p + AVISOS);
+            self.leu();
             Some(util)
         }
     }

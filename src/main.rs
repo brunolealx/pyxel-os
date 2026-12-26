@@ -7,6 +7,7 @@ extern crate alloc;
 use core::ffi::c_void;
 use core::panic::PanicInfo;
 use core::ptr::null_mut;
+use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 mod arquivo;
 mod claude;
@@ -134,6 +135,20 @@ fn espera(st: &Sistema, ms: usize) {
     tela::passa_tempo(st, ms);
 }
 
+// Milissegundos que passaram, para os prazos. Contar esperas nao serve: em uma rede movimentada sempre ha um pacote
+// para ler, e nunca se espera.
+fn agora(st: &Sistema) -> u64 {
+    if let Sistema::Kernel = st { return kernel::agora(); }
+    static CICLOS_POR_MS: AtomicU64 = AtomicU64::new(0);
+    let ciclos = || unsafe { core::arch::x86_64::_rdtsc() };
+    if CICLOS_POR_MS.load(Relaxed) == 0 {
+        let inicio = ciclos();
+        espera(st, 20);
+        CICLOS_POR_MS.store((ciclos().wrapping_sub(inicio) / 20).max(1), Relaxed);
+    }
+    ciclos() / CICLOS_POR_MS.load(Relaxed)
+}
+
 fn print_str(st: &Sistema, s: &str) {
     for parte in s.as_bytes().chunks(159) {
         let mut buf = [0u16; 160];
@@ -155,7 +170,7 @@ fn banner(st: &Sistema) {
     cor(st, VERDE);
     print_str(st, "\r\n  ================================\r\n");
     cor(st, BRANCO);
-    print_str(st, "        PYXEL OS - v1.25\r\n");
+    print_str(st, "        PYXEL OS - v1.26\r\n");
     cor(st, CIANO);
     print_str(st, "   o sistema operacional do Bruno\r\n");
     cor(st, VERDE);
@@ -189,7 +204,7 @@ fn comando(st: &Sistema, conversa: &mut claude::Conversa, linha: &[u8]) -> bool 
         print_str(st, "    kernel  - passa o comando para o kernel\r\n");
     } else if igual(linha, "sobre") {
         cor(st, CIANO);
-        print_str(st, "  Pyxel OS v1.25 - feito do zero pelo Bruno\r\n");
+        print_str(st, "  Pyxel OS v1.26 - feito do zero pelo Bruno\r\n");
         print_str(st, "  em Rust, sem biblioteca. Nasceu em 25/12/2026.\r\n");
         print_str(st, match st {
             Sistema::Uefi(..) => "  No comando: a UEFI. O kernel do Pyxel abre\r\n  com o comando kernel.\r\n",
@@ -220,7 +235,7 @@ fn comando(st: &Sistema, conversa: &mut claude::Conversa, linha: &[u8]) -> bool 
         } else if contem(linha, "quem") {
             print_str(st, "  Pyxel: Sou o Pyxel, o assistente do Bruno,\r\n  agora dentro do Pyxel OS.\r\n");
         } else if contem(linha, "versao") {
-            print_str(st, "  Pyxel: Estamos na v1.25, Bruno.\r\n");
+            print_str(st, "  Pyxel: Estamos na v1.26, Bruno.\r\n");
         } else if contem(linha, "tchau") {
             print_str(st, "  Pyxel: Tchau, Bruno! Digita 'sair'\r\n  pra desligar.\r\n");
         } else if contem(linha, "obrigado") || contem(linha, "valeu") {
@@ -299,6 +314,17 @@ fn soma16(dados: &[u8]) -> u16 {
     !(soma as u16)
 }
 
+// Soma de verificacao do TCP e do UDP, que inclui os enderecos; da zero quando o pacote recebido esta certo
+fn soma_com_enderecos(qual: u8, de: &[u8], para: &[u8], seg: &[u8]) -> u16 {
+    let mut p = [0u8; 12];
+    p[..4].copy_from_slice(de);
+    p[4..8].copy_from_slice(para);
+    p[9] = qual;
+    p[10..12].copy_from_slice(&(seg.len() as u16).to_be_bytes());
+    let s = !soma16(&p) as u32 + !soma16(seg) as u32;
+    !((s & 0xFFFF) + (s >> 16)) as u16
+}
+
 fn print_num(st: &Sistema, mut n: u32) {
     if n == 0 { print_str(st, "0"); return; }
     let mut buf = [0u8; 10];
@@ -366,6 +392,12 @@ fn le_dhcp(q: &[u8], mac: &[u8]) -> Option<Resposta> {
     if q.len() < 34 || q[12] != 0x08 || q[13] != 0x00 || q[14] >> 4 != 4 || q[23] != 17 { return None; }
     let udp = 14 + ((q[14] & 0x0F) as usize) * 4;
     let d = udp + 8;
+    // So o que o pacote diz que tem: depois dele pode vir enchimento
+    let q = q.get(..14 + u16::from_be_bytes([q[16], q[17]]) as usize)?;
+    if udp < 34 || q.len() < d || soma16(&q[14..udp]) != 0 { return None; }
+    let q = q.get(..udp + u16::from_be_bytes([q[udp + 4], q[udp + 5]]) as usize)?;
+    // A soma e opcional: zero quer dizer que nao foi feita
+    if q.len() < d || q[udp + 6..d] != [0, 0] && soma_com_enderecos(17, &q[26..30], &q[30..34], &q[udp..]) != 0 { return None; }
     if q.len() < d + 240 || q[udp + 2] != 0 || q[udp + 3] != 68 { return None; }
     if q[d] != 2 || q[d + 4..d + 8] != DHCP_XID || q[d + 28..d + 34] != *mac { return None; }
     if q[d + 236..d + 240] != DHCP_COOKIE { return None; }
@@ -430,8 +462,9 @@ fn conversa_dhcp(st: &Sistema, placa: Placa, mac: &[u8], oferta: Option<&Respost
     let pkt = monta_dhcp(mac, oferta);
     let mut buf = [0u8; 1514];
     for _ in 0..4 {
-        if !envia(st, placa, &pkt) { continue; }
-        for _ in 0..2000 {
+        let fim = agora(st) + 2000;
+        envia(st, placa, &pkt);
+        while agora(st) < fim {
             let Some(tam) = recebe(placa, &mut buf) else { espera(st, 1); continue };
             *vistos += 1;
             if let Some(resp) = le_dhcp(&buf[..tam], mac) {

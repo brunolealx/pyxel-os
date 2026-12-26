@@ -126,6 +126,7 @@ pub fn muda_cor(c: usize) {
 }
 pub fn limpa() { janela::limpa(); }
 pub fn tamanho() -> (usize, usize) { janela::tamanho() }
+pub fn agora() -> u64 { interrupcoes::agora() }
 pub fn espera(ms: usize) { interrupcoes::espera(ms as u64); }
 
 /// A proxima tecla, com os codigos que a UEFI daria
