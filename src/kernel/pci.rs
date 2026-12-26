@@ -93,6 +93,9 @@ impl Placa {
 
     pub fn e_usb(&self, jeito: u8) -> bool { (self.classe, self.tipo, self.jeito()) == (0x0C, 3, jeito) }
 
+    /// SSD NVMe, com o jeito de conversar que todos eles usam
+    pub fn e_nvme(&self) -> bool { self.le(8) >> 8 == 0x01_0802 }
+
     pub fn nome(&self) -> &'static str {
         match (self.classe, self.tipo) {
             (1, 1) => "disco IDE",

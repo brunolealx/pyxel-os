@@ -7,14 +7,16 @@ use core::ptr::{addr_of, addr_of_mut};
 
 use crate::{cor, print_str, tela, Handle, Sistema, SystemTable, AMARELO, BRANCO, CIANO, VERDE};
 
+mod apic;
 mod disco;
 mod energia;
 mod falhas;
 mod formatos;
 mod interrupcoes;
-mod janela;
+pub mod janela;
 mod memoria;
 mod monte;
+mod nvme;
 mod paginas;
 mod pci;
 mod pendrive;
@@ -172,6 +174,7 @@ pub fn comando(sis: &Sistema, resto: &[u8]) {
     print_str(sis, "  Saindo da UEFI. Para voltar, reinicie.\r\n");
     let quadro = tela::quadro();
     energia::anota(st);
+    interrupcoes::mede_ciclos(unsafe { &*st.boot_services });
     if quadro.is_none() { print_str(sis, "  Sem memoria de video: daqui em diante o\r\n  Pyxel escreve so na porta serial.\r\n"); }
     cor(sis, BRANCO);
     let Some(mapa) = sai_da_uefi(st, imagem) else {

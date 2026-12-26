@@ -3,12 +3,12 @@
 use alloc::{boxed::Box, string::String, vec, vec::Vec};
 use core::ptr::addr_of_mut;
 
+use super::nvme::{self, Nvme};
 use super::pendrive::{self, Pendrive};
 
 mod cd;
 mod ide;
 mod iso;
-mod nvme;
 mod sata;
 mod virtio;
 
@@ -24,13 +24,19 @@ trait Leitor {
 
 static mut DISCOS: Option<Vec<Box<dyn Leitor>>> = None;
 pub const PENDRIVE: &str = "pendrive";
+pub const SSD: &str = "NVMe";
+// Quantos sao virtio, os primeiros, e quantos nao saem do lugar
+static mut VIRTIO: usize = 0;
 static mut FIXOS: usize = 0;
 
 // Procura os discos uma vez so. Apenas o terminal chega aqui.
 fn todos() -> &'static mut Vec<Box<dyn Leitor>> {
     unsafe { &mut *addr_of_mut!(DISCOS) }.get_or_insert_with(|| {
         let mut v = Vec::new();
-        for acha in [virtio::acha, nvme::acha, sata::acha, ide::acha] { acha(&mut v); }
+        virtio::acha(&mut v);
+        unsafe { VIRTIO = v.len(); }
+        for acha in [ide::acha, sata::acha] { acha(&mut v); }
+        v.extend(nvme::todos().map(|d| Box::new(d) as Box<dyn Leitor>));
         unsafe { FIXOS = v.len(); }
         v
     })
@@ -42,6 +48,12 @@ impl Leitor for Pendrive {
     fn le(&mut self, setor: u64, para: &mut [u8]) -> Option<()> { Pendrive::le(self, setor, para) }
 }
 
+impl Leitor for Nvme {
+    fn tipo(&self) -> &'static str { SSD }
+    fn setores(&self) -> u64 { self.setores }
+    fn le(&mut self, setor: u64, para: &mut [u8]) -> Option<()> { Nvme::le(self, setor, para) }
+}
+
 /// Todos os discos de agora: os pendrives entram e saem
 fn discos() -> impl Iterator<Item = Disco> {
     let v = todos();
@@ -50,13 +62,21 @@ fn discos() -> impl Iterator<Item = Disco> {
     (0..v.len()).map(Disco)
 }
 
+// A ordem de procurar um arquivo: em um computador de verdade o Pyxel abre pelo pendrive, entao ele vem
+// antes dos discos de dentro. A dos numeros nao pode ser essa, porque mudaria com um pendrive.
+fn preferidos() -> impl Iterator<Item = Disco> {
+    let (virtio, fixos) = unsafe { (VIRTIO, FIXOS) };
+    let n = discos().count();
+    (0..virtio).chain(fixos..n).chain(virtio..fixos).map(Disco)
+}
+
 /// Se ha um driver para esse tipo de placa
 pub fn driver(p: &super::pci::Placa) -> Option<&'static str> {
     match (p.classe, p.tipo) {
         _ if p.marca == 0x1AF4 && matches!(p.modelo, 0x1001 | 0x1042) => Some("disco virtio"),
         (1, 1) => Some("IDE"),
         (1, 6) => Some("SATA AHCI"),
-        (1, 8) => Some("NVMe"),
+        (1, 8) if p.e_nvme() => Some("NVMe"),
         _ => None,
     }
 }
@@ -287,26 +307,40 @@ fn volumes(discos: impl Iterator<Item = Disco>) -> impl Iterator<Item = Volume> 
     discos.flat_map(|d| particoes(&d).into_iter().filter_map(move |p| Volume::abre(d, p)))
 }
 
-// `pendrive/pasta`, ou `pendrive2/pasta` para o segundo: qual deles, e o resto do caminho
-fn so_do_pendrive(caminho: &str) -> Option<(usize, &str)> {
+const COM_NOME: [(&str, &str); 2] = [("pendrive", PENDRIVE), ("ssd", SSD)];
+
+/// Se o caminho comeca pelo nome de um disco, e nao por uma pasta: `2:`, `pendrive`, `ssd2`
+pub fn comeca_no_disco(caminho: &str) -> bool {
+    caminho.split(['/', '\\']).next().is_some_and(|p| p.contains(':')) || COM_NOME.iter().any(|n| so_do(n.0, caminho).is_some())
+}
+
+// `pendrive/pasta`, ou `pendrive2/pasta` para o segundo, e o mesmo com `ssd`: qual deles, e o resto do caminho
+fn so_do<'a>(tipo: &str, caminho: &'a str) -> Option<(usize, &'a str)> {
     let caminho = caminho.trim_start_matches(['/', '\\']);
     let (nome, resto) = caminho.split_once(['/', '\\']).unwrap_or((caminho, ""));
-    if !nome.get(..PENDRIVE.len())?.eq_ignore_ascii_case(PENDRIVE) { return None; }
-    let qual = match &nome[PENDRIVE.len()..] { "" => 1, n => n.parse().ok().filter(|&n| n > 0)? };
+    let (comeco, numero) = nome.split_at_checked(tipo.len())?;
+    if !comeco.eq_ignore_ascii_case(tipo) { return None; }
+    let qual = if numero.is_empty() { 1 } else { numero.parse().ok().filter(|&n| n > 0)? };
     Some((qual - 1, resto))
 }
 
 // Procura em todas as particoes; vale a primeira que tiver o caminho. `2:pasta` procura so na segunda.
 fn procura(caminho: &str) -> Option<(Volume, Arquivo)> {
-    if let Some((qual, resto)) = so_do_pendrive(caminho) {
-        let d = discos().filter(|d| todos()[d.0].tipo() == PENDRIVE).nth(qual)?;
+    for (nome, tipo) in COM_NOME {
+        let Some((qual, resto)) = so_do(nome, caminho) else { continue };
+        let d = discos().filter(|d| todos()[d.0].tipo() == tipo).nth(qual)?;
         return volumes(core::iter::once(d)).find_map(|v| { let a = v.acha(resto)?; Some((v, a)) });
     }
     let (so, caminho) = match caminho.trim_start_matches('/').split_once(':') {
         Some((n, resto)) => (Some(n.parse::<usize>().ok()?.checked_sub(1)?), resto),
         None => (None, caminho),
     };
-    volumes(discos()).enumerate().filter(|(i, _)| so.is_none_or(|n| n == *i)).find_map(|(_, v)| { let a = v.acha(caminho)?; Some((v, a)) })
+    if let Some(n) = so {
+        let v = volumes(discos()).nth(n)?;
+        let a = v.acha(caminho)?;
+        return Some((v, a));
+    }
+    volumes(preferidos()).find_map(|v| { let a = v.acha(caminho)?; Some((v, a)) })
 }
 
 /// O arquivo ou a pasta, com o nome do jeito que esta no disco

@@ -13,7 +13,9 @@ Sistema operacional do Bruno, feito do zero em Rust (no_std, direto na UEFI).
 - v1.11 - abre em menos da metade do tempo, com disco virtio (precisa do `Pyxel.exe` novo)
 - v1.12 - USB: teclado, pendrive e hubs, que podem entrar e sair com o Pyxel ligado
 - v1.13 - sem o planeta no fundo
-- v1.14 - terminal que entende português e inglês, mais hardware, novo e antigo (rede, discos, CD, USB 1), e drivers de Linux, Windows e Mac reconhecidos
+- v1.14 - lê o SSD NVMe
+- v1.15 - revisão do kernel: funciona em computadores sem o timer antigo, e abre programas grandes
+- v1.16 - terminal que entende português e inglês, mais hardware, novo e antigo (rede, discos, CD, USB 1), e drivers de Linux, Windows e Mac reconhecidos
 
 Nasceu em 25/12/2026. Arquitetura: interface, serviços, kernel e drivers em Rust; Assembly só no baixo nível.
 
@@ -44,7 +46,7 @@ Escreva o que você quer, em português ou inglês. `help` mostra tudo, e `help 
 - Toda lista tem números: digite `2` para abrir o segundo item.
 - Frases simples valem: `quero abrir o programa ola`.
 - Errou uma letra? Ele deixa a frase certa pronta, e Enter confirma.
-- `open pendrive` abre o pendrive; o segundo é `pendrive2`. `disks` mostra todos os discos.
+- `open pendrive` abre o pendrive; o segundo é `pendrive2`, e o SSD é `ssd`. `disks` mostra todos os discos.
 - Tab completa, as setas repetem e corrigem, e Page Up mostra o que já passou.
 
 ### Compilar e testar

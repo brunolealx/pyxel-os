@@ -50,6 +50,13 @@ fn usa(f: impl FnOnce(&mut Janela)) {
     OCUPADA.store(false, Relaxed);
 }
 
+/// Um erro sem volta: a mensagem tem que aparecer, mesmo que ele tenha sido no meio de um desenho.
+/// So na primeira vez: se a mensagem tambem errar, a proxima sai so pela serial.
+pub fn liberta() {
+    static JA: AtomicBool = AtomicBool::new(false);
+    if !JA.swap(true, Relaxed) { OCUPADA.store(false, Relaxed); }
+}
+
 /// Mostra a janela. Devolve false se a tela nao servir; ai fica so a serial.
 ///
 /// # Safety

@@ -2,11 +2,10 @@
 // USB 1 e 2. Sem interrupcoes: a cada batida do timer o kernel olha se ele respondeu algo.
 // Aqui e so a conversa com o controlador; quem sabe o que sao os aparelhos e `usb`.
 use alloc::{boxed::Box, vec::Vec};
-use core::hint::spin_loop;
 use core::ptr::{addr_of_mut, copy_nonoverlapping};
 use core::sync::atomic::{fence, AtomicBool, Ordering::{Relaxed, SeqCst}};
 
-use super::interrupcoes::{agora, sem_interrupcoes};
+use super::interrupcoes::{agora, ate, sem_interrupcoes};
 use super::memoria::{self, QUADRO};
 use super::pci::{self, Placa};
 use super::tarefas::{self, Espera};
@@ -205,16 +204,9 @@ pub fn atende() {
     sem_interrupcoes(|| for x in unsafe { (*addr_of_mut!(CONTROLES)).iter_mut() } { x.atende(); });
 }
 
-/// Espera algo acontecer. Se demorar, os programas rodam enquanto isso.
+/// Espera algo que depende das respostas dos controladores
 fn espera<T>(ms: u64, mut f: impl FnMut() -> Option<T>) -> Option<T> {
-    let inicio = agora();
-    loop {
-        atende();
-        if let Some(v) = f() { return Some(v); }
-        let passou = agora() - inicio;
-        if passou > ms { return None; }
-        if passou > 2 { dorme(1) } else { spin_loop() }
-    }
+    ate(ms, || { atende(); f() })
 }
 
 pub fn dorme(ms: u64) { tarefas::cede(Espera::Ate(agora() + ms)); }
@@ -273,6 +265,12 @@ impl Controle {
     }
 }
 
+// O controlador parou de responder
+fn perde(c: usize) {
+    com(c, |x| x.morto = true);
+    MUDOU.store(true, Relaxed);
+}
+
 /// Uma ordem ao controlador. Devolve a vaga de que ele falou.
 fn ordem(c: usize, a: u64, resto: u32) -> Result<u8, Erro> {
     let vivo = com(c, |x| {
@@ -287,7 +285,7 @@ fn ordem(c: usize, a: u64, resto: u32) -> Result<u8, Erro> {
         Some((CERTO, v)) => Ok(v),
         Some(_) => Err(Erro::Falhou),
         None => {
-            com(c, |x| x.morto = true);
+            perde(c);
             Err(Erro::Sumiu)
         }
     }
@@ -407,7 +405,7 @@ pub fn ve_porta(c: usize, p: u8) -> u32 {
     let v = porta(c, p);
     if v == u32::MAX {
         // A placa saiu do barramento
-        com(c, |x| x.morto = true);
+        perde(c);
         return 0;
     }
     if v & MUDANCAS != 0 { muda_porta(c, p, v & MUDANCAS); }

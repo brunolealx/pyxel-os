@@ -51,10 +51,14 @@ PENDRIVE = ["-drive", "if=none,id=pen,format=raw,readonly=on,file={t}/pendrive.i
 NO_USB = ["-device", "usb-storage,bus=x.0,drive=pen,id=p"]
 TECLADO_USB = ["-device", "usb-kbd,bus=x.0,id=k"]
 SEM_PS2 = ["-machine", "pc,i8042=off"]
+SSD = ["-drive", "if=none,id=ssd,format=raw,file={t}/pendrive.img"]
 LER_PENDRIVE = [("arquivos pendrive", r"pasta  programas\r+\n(.*\n)*.* \d+  Um livro comprido.txt"), ("mostra pendrive/curto.txt", r"\nso isto\r"),
-                ("mostra pendrive/um livro comprido.txt", r"linha 2999 do livro\r\nfim do livr\?\r"), ("rodar pendrive/programas/testa codigo7", "codigo 7"), ("arquivos pendrive2", "Nao achei essa pasta")]
+                ("mostra pendrive/um livro comprido.txt", r"linha 2999 do livro\r\nfim do livr\?\r"), ("rodar pendrive/programas/testa codigo7", "codigo 7"), ("arquivos pendrive2", "Nao achei essa pasta"),
+                ("open programas", r"pyxel /programas> "), ("open pendrive", r"pyxel /pendrive> "), ("open curto.txt", r"\nso isto\r"), ("back", r"pyxel /programas> "), ("back", "pyxel> ")]
 LENTO = ["-drive", "if=none,id=pen,format=raw,readonly=on,file={t}/pendrive.img,throttling.bps-read=20000"]
+LER_SSD = [(c.replace("pendrive", "ssd"), r.replace("pendrive", "ssd")) for c, r in LER_PENDRIVE]
 TROCAS = 24
+ESTRAGOS = 16
 TIRA_E_POE = [p for n in range(2, TROCAS + 1) for p in [(Monitor("device_del p"), r"\[usb: saiu pendrive"), (Monitor(f"device_add usb-storage,bus=x.0,drive=pen{n},id=p"), r"\[usb: pendrive"),
                                                        ("mostra pendrive/curto.txt", r"\nso isto\r")]]
 # Os controladores USB, novos e antigos. O ultimo divide as portas entre um rapido e um antigo.
@@ -73,6 +77,13 @@ APARELHOS = {
     "por e tirar": SEM_PS2 + XHCI,
     "tirar no meio da leitura": XHCI + LENTO + NO_USB + TECLADO_USB,
     "por e tirar com um programa na frente": SEM_PS2 + XHCI,
+    "sem o timer antigo": ["-machine", "pc,pit=off"],
+    "SSD NVMe": SSD + ["-device", "nvme,serial=1,drive=ssd"],
+    "SSD NVMe que le pouco por vez": SSD + ["-device", "nvme,serial=1,drive=ssd,mdts=1"],
+    "SSD NVMe com pendrive": XHCI + PENDRIVE + NO_USB + ["-drive", "if=none,id=grande,format=raw,file={t}/grande.img", "-drive", "if=none,id=ssd,format=raw,file={t}/ssd.img",
+        "-device", "nvme,serial=1,id=n", "-device", "nvme-ns,bus=n,drive=grande,nsid=1,logical_block_size=4096,physical_block_size=4096", "-device", "nvme-ns,bus=n,drive=ssd,nsid=3"],
+    "discos estragados": ["-device", "nvme,serial=1,id=n"] + [a for n in range(1, ESTRAGOS + 1) for a in ("-drive", f"if=none,id=ruim{n},format=raw,file={{t}}/ruim{n}.img", "-device", f"nvme-ns,bus=n,drive=ruim{n},nsid={n}")],
+    "abre pelo SSD, sem mais nada": ["-device", "nvme,serial=1,drive=boot,bootindex=0"],
     "dois controladores e aparelhos estranhos": XHCI + ["-device", "nec-usb-xhci,id=y", "-device", "usb-ehci", "-device", "usb-tablet,bus=x.0", "-device", "usb-kbd,bus=y.0"] + PENDRIVE
         + ["-device", "usb-bot,bus=y.0,id=b", "-device", "scsi-cd,bus=b.0,lun=0", "-device", "scsi-hd,bus=b.0,lun=1,drive=pen"],
 }
@@ -111,11 +122,13 @@ CASOS = {
     "arquivos em IDE": ("none", [("kernel", "pyxel> ")] + LER, SAIU),
     "arquivos em GPT, FAT32 e IDE": ("none", [("kernel", "pyxel> ")] + LER, SAIU),
     "arquivos em SATA": ("none", [("kernel", "pyxel> ")] + LER + [("discos", r"Disco SATA de \d+ MB")], SAIU),
-    "arquivos em GPT, FAT32 e NVMe": ("none", [("kernel", "pyxel> ")] + LER + [("discos", r"Disco NVMe de 80 MB\r\n +1  FAT32")], SAIU),
+    "arquivos em GPT, FAT32 e NVMe": ("none", [("kernel", "pyxel> ")] + LER + [("discos", r"SSD NVMe de 80 MB\r\n +1  FAT32")], SAIU),
     "CD e particao antiga em IDE": ("none", [("kernel", "pyxel> ")] + ANTIGOS, SAIU),
     "CD e particao antiga em SATA": ("none", [("kernel", "pyxel> ")] + ANTIGOS, SAIU),
     **{f"teclado USB {k}": ("std", [(None, "pyxel> "), (TECLADO, r"\n  Oi_7&/\?;\\5Ab\r"), (["e", "c", "o", "spc", "a", "c", "left", "b", "end", "d", "ret"], r"\n  abcd\r"), (["up", "ret"], r"\n  abcd\r"),
                                ("start conta 90", r"\n  1\r"), (["ctrl-c"], r"conta parado"), ("SEGURA", r"x{8}")], SAIU + [r"\[usb: teclado"]) for k in CONTROLADORES},
+    "sem o timer antigo": ("none", [("kernel", "pyxel> "), ("prova tempo", "passaram 3 segundos", (2.8, 4)), ("rodar testa laco &", "rodando atras"), ("eco livre", r"\n  livre", (0, 1)), ("parar", "testa parado"),
+                                    (TECLADO, r"\n  Oi_7&/\?;\\5Ab\r")], SAIU),
     "teclado USB": ("none", [("kernel", "pyxel> "), (TECLADO, r"\n  Oi_7&/\?;\\5Ab\r")], SAIU + [r"controlador 1b36:000d ligado", r"\[usb: teclado"]),
     "teclado USB com tela": ("std", [(None, "pyxel> "), (TECLADO, r"\n  Oi_7&/\?;\\5Ab\r"), (Monitor("sendkey x 1500"), "x{20,60}$"), (["ret"], "Nao conheco")], SAIU),
     "teclado USB para um programa": ("none", [("kernel", "pyxel> "), ("rodar testa laco", "rodando"), (["ctrl-c"], r"testa parado\]"), ("rodar adivinha", "numero> "), (["ctrl-z"], "foi para tras"), ("eco fim", r"\n  fim")], SAIU),
@@ -134,6 +147,14 @@ CASOS = {
     "por e tirar com um programa na frente": ("none", [("kernel", "pyxel> "), ("rodar testa laco", "rodando"), (Monitor("device_add usb-kbd,bus=x.0,id=k"), r"\[usb: teclado"), (["ctrl-c"], r"testa parado\]"),
                                               ("eco fim", r"\n  fim")], SAIU),
     "dois controladores e aparelhos estranhos": ("none", [("kernel", "pyxel> "), ("placas", r"USB antigo(.*\n)*.*ainda nao sei usar, (.*\n)*  pendrive de 80 MB")] + LER_PENDRIVE + [(TECLADO, r"\n  Oi_7&/\?;\\5Ab\r")], SAIU),
+    "SSD NVMe": ("std", [(None, "pyxel> "), ("placas", r"disco NVMe(.*\n)*  SSD NVMe de 80 MB")] + LER_SSD * 8 + [("prova memoria", "memoria certa|Pyxel parado")], SAIU + ["memoria certa"]),
+    "SSD NVMe que le pouco por vez": ("none", [("kernel", "pyxel> ")] + LER_SSD, SAIU),
+    "SSD NVMe com pendrive": ("none", [("kernel", "pyxel> "), ("placas", r"  SSD NVMe de 80 MB\r\n  pendrive de 80 MB\r\npyxel")] + LER_SSD + LER_PENDRIVE, SAIU),
+    "abre pelo SSD, sem mais nada": ("std", [(None, "pyxel> "), ("arquivos", "pasta  EFI"), ("mostra curto.txt", r"\nso isto\r"), ("rodar testa codigo7", "codigo 7"), ("reiniciar", "Reiniciando")], SAIU),
+    "discos estragados": ("none", [("kernel", "pyxel> ")] + [(f"{c} ssd{n}/{a}", r"\n(.*\n)*pyxel> $") for n in range(1, ESTRAGOS + 1) for c, a in (("arquivos", ""), ("mostra", "um livro comprido.txt"), ("arquivos", "efi/boot"))]
+                          + [("mostra curto.txt", r"\nso isto\r"), ("prova memoria", "memoria certa|Pyxel parado")], SAIU + ["memoria certa"]),
+    # Quatro vezes, porque a memoria do arquivo tem que voltar
+    "programa enorme": ("none", [("kernel", "pyxel> "), ("memoria", r"\d+ MB livres")] + [("rodar enorme codigo7", "codigo 7")] * 4 + [("memoria", r"\d+ MB livres"), ("prova memoria", "memoria certa|Pyxel parado")], SAIU + ["memoria certa"]),
     "terminal simples": ("std", [(None, "pyxel> "),
         ("open programas", r"testa\r(.*\n)*pyxel /programas> "), ("1", "nao e um programa|Diga|tudo|Uso|pyxel /programas> "), ("back", r"pasta  programas(.*\n)*pyxel> "), ("back", "Voce ja esta no comeco"),
         ('start "ola" Fulano', "Ola, Fulano!"), ("START ola", "Ola, Bruno!"), ("quero abrir o programa ola", "Ola, Bruno!"), ("ola", "Ola, Bruno!"), ("por favor mostra o arquivo curto.txt", "so isto"),
@@ -153,7 +174,7 @@ CASOS = {
         ("open drivers/velho.vxd", "Windows 95 e 98: velho"), ("open drivers/Placa.kext", r"Driver do Mac: com.teste.placa(.*\n)*.*Atende 2 modelos(.*\n)*.*Nenhuma delas"), ("info drivers/binario", "Driver do Mac"),
         ("open drivers/x.ko.zst", "Esta comprimido"), ("open drivers/programa.exe", "um programa do Windows"), ("start drivers/programa.exe", "nao e um programa do Pyxel"), ("open drivers/foto.png", "imagem PNG")]
         + [(f"info drivers/ruim{n}.{f}", r"Tamanho(.*\n)+pyxel> ") for n in range(RUINS) for f in ("ko", "sys", "inf", "bin")] + [("prova memoria", "memoria certa|Pyxel parado")], SAIU + ["memoria certa"]),
-    "discos estragados": ("none", [("kernel", "pyxel> "), ("disks", r"(.*\n)+pyxel> $")] + [(f"{c} {n}:", r"\n(.*\n)*pyxel> $") for n in range(2, ESTRAGADOS + 2) for c in ("list", "find a")]
+    "discos antigos estragados": ("none", [("kernel", "pyxel> "), ("disks", r"(.*\n)+pyxel> $")] + [(f"{c} {n}:", r"\n(.*\n)*pyxel> $") for n in range(2, ESTRAGADOS + 2) for c in ("list", "find a")]
                           + [(f"info {n}:/velho/antigo.txt", r"\n(.*\n)*pyxel> $") for n in range(2, ESTRAGADOS + 2)] + [("list 1:", "pasta  EFI"), ("prova memoria", "memoria certa|Pyxel parado")], SAIU + ["memoria certa"]),
     "teclas ao acaso": ("std", [(None, "pyxel> "), ("ACASO", ""), ("\x1b", ""), ("close all", r"parado|Nenhum"), ("open /", r"pyxel> $"), ("prova memoria", "memoria certa|Pyxel parado"), ("eco fim", r"\n  fim\r")], SAIU + ["memoria certa"]),
     "segurar u fica na UEFI": ("std", [(None, "")], []),
@@ -373,8 +394,8 @@ def drivers_falsos(pasta):
             (pasta / f"ruim{n}.{fim}").write_bytes(ruim)
 
 
-DESLIGA = {"reiniciar", "desligar"}
-COM_ARQUIVOS = ("arquivos", "pendrive", "hubs", "tirar", "controladores")
+DESLIGA = {"reiniciar", "desligar", "abre pelo SSD, sem mais nada"}
+COM_ARQUIVOS = ("SSD", "arquivos", "pendrive", "hubs", "tirar", "controladores")
 
 
 def roda(nome):
@@ -392,6 +413,10 @@ def roda(nome):
             pasta.mkdir()
             shutil.copy(TESTA, pasta / "testa")
             Path(t, "disco/curto.txt").write_text("so isto\n")
+            if "enorme" in nome:
+                with open(pasta / "enorme", "wb") as f:
+                    f.write(TESTA.read_bytes())
+                    f.truncate(200 << 20)
             # Sempre os mesmos estragos, quase todos nos cabecalhos, onde o kernel mais confia
             sorte, bom = random.Random(1), TESTA.read_bytes()
             for n in range(LIXOS if "estragado" in nome else 0):
@@ -410,7 +435,7 @@ def roda(nome):
             leitor = ["ich9-ahci,id=sata", "-device", "ide-cd,bus=sata.1,drive=cd"] if "SATA" in nome else ["ide-cd,bus=ide.1,drive=cd"]
             extras = ["-drive", f"if=none,id=cd,media=cdrom,format=raw,file={t}/cd.iso", "-device", *leitor,
                       "-drive", f"if=none,id=velho,format=raw,file={t}/velho.img", "-device", "ide-hd,bus=ide.0,drive=velho"]
-        if "estragados" in nome:
+        if "antigos estragados" in nome:
             discos_antigos(t)
             sorte = random.Random(3)
             velho = Path(t, "velho.img").read_bytes()[4096 * 512:8192 * 512]
@@ -424,7 +449,7 @@ def roda(nome):
                 Path(t, f"ruim{n}.img").write_bytes(ruim)
                 extras += ["-drive", f"if=none,id=ruim{n},format=raw,file={t}/ruim{n}.img", "-device", f"virtio-blk-pci,drive=ruim{n}"]
         # Como o disco principal esta ligado
-        tipo = "virtio" if "antiga" in nome else next((k for k in ("IDE", "SATA", "NVMe") if k in nome), "virtio")
+        tipo = "virtio" if "antiga" in nome else next((k for k in ("IDE", "SATA", "NVMe") if k in nome and "SSD" not in nome), "virtio")
         ligado = {"IDE": ["ide-hd,drive=disco"], "SATA": ["ich9-ahci,id=sata", "-device", "ide-hd,bus=sata.0,drive=disco"], "NVMe": ["nvme,serial=1,drive=disco"], "virtio": ["virtio-blk-pci,drive=disco"]}[tipo]
         if nome == "claude" or "rede em" in nome:
             ponte(boot, faltou)
@@ -432,6 +457,24 @@ def roda(nome):
         if aparelhos:
             pendrive = disco_gpt(f"{t}/disco", f"{t}/pendrive.img")
             extras += [a.replace("{t}", t) for a in aparelhos]
+            shutil.copy(f"{t}/pendrive.img", f"{t}/ssd.img")
+            shutil.copy(f"{t}/pendrive.img", f"{t}/grande.img")
+            antes = Path(f"{t}/pendrive.img").read_bytes()
+        if "discos estragados" in nome:
+            sorte = random.Random(2)
+            comeco = 1 << 20  # da particao
+            for n in range(1, ESTRAGOS + 1):
+                subprocess.run(["cp", "--sparse=always", f"{t}/pendrive.img", f"{t}/ruim{n}.img"], check=True)
+                with open(f"{t}/ruim{n}.img", "r+b") as f:
+                    f.seek(comeco)
+                    b = f.read(90)
+                    tabela = int.from_bytes(b[14:16], "little") * 512
+                    raiz = tabela + b[16] * int.from_bytes(b[36:40], "little") * 512
+                    # O cabecalho da particao, a tabela de blocos, as pastas, ou a lista de particoes
+                    onde, tam = [(comeco + 11, 40), (comeco + tabela, 600), (comeco + raiz, 256), (512, 700)][n % 4]
+                    for _ in range(3 if n % 4 == 0 else 40):
+                        f.seek(onde + sorte.randrange(tam))
+                        f.write(bytes([sorte.choice([0, 1, 0x7F, 0x80, 0xFF, sorte.randrange(256)])]))
         if "sem mais nada" in nome:
             disco, ligado = pendrive, []
             extras += ["-drive", f"if=none,id=boot,{pendrive}"]
@@ -533,8 +576,10 @@ def roda(nome):
                     except subprocess.TimeoutExpired:
                         pass
                 livres = [int(n) for n in re.findall(r"\n  (\d+) MB livres", texto())]
-                if nome == "por e tirar" and max(livres, default=0) - min(livres, default=9) > 0:
+                if nome in ("por e tirar", "programa enorme") and max(livres, default=0) - min(livres, default=9) > 0:
                     faltou.append(f"memoria perdida: {livres} MB livres")
+                if aparelhos and "sem mais nada" not in nome and any(Path(f"{t}/{i}.img").read_bytes() != antes for i in ("pendrive", "ssd", "grande")):
+                    faltou.append("o Pyxel escreveu em um disco")
                 parada = "Pyxel parado" in texto()
                 if video != "none" and precisa and q.poll() is None:
                     with socket.socket(socket.AF_UNIX) as m:

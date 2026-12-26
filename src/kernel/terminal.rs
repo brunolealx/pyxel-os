@@ -128,7 +128,7 @@ struct Terminal { pasta: String, antes: Vec<String>, lista: Vec<Alvo>, historia:
 impl Terminal {
     /// O caminho inteiro de algo dito nesta pasta. A pasta de cima e o vazio; `2:` e o segundo disco.
     fn caminho(&self, dito: &str) -> String {
-        let inteiro = dito.starts_with(['/', '\\']) || dito.split(['/', '\\']).next().is_some_and(|p| p.contains(':'));
+        let inteiro = dito.starts_with(['/', '\\']) || disco::comeca_no_disco(dito);
         let mut partes: Vec<&str> = Vec::new();
         for p in (if inteiro { "" } else { &self.pasta }).split('/').chain(dito.split(['/', '\\'])) {
             match p {
@@ -417,7 +417,7 @@ impl Terminal {
         if discos.is_empty() { diz!("  Nenhum disco que eu saiba usar."); }
         for d in discos {
             if d.mb == 0 && d.partes.is_empty() { diz!("  Leitor de {}, sem disco dentro", d.tipo); continue; }
-            diz!("  {} de {} MB", if d.tipo == disco::PENDRIVE { String::from("Pendrive") } else { format!("Disco {}", d.tipo) }, d.mb);
+            diz!("  {} de {} MB", maiuscula(&nome_do_disco(d.tipo)), d.mb);
             if d.partes.is_empty() { diz!("         vazio, ou em um formato que nao conheco"); }
             for (n, nome) in d.partes {
                 match n {
@@ -527,6 +527,12 @@ fn termina_kext(c: &str) -> bool { c.to_ascii_lowercase().ends_with(".kext") }
 
 fn driver_do_pyxel(p: &pci::Placa) -> Option<&'static str> { rede::driver(p).or_else(|| disco::driver(p)).or_else(|| usb::driver(p)) }
 
+fn nome_do_disco(tipo: &str) -> String {
+    match tipo { disco::PENDRIVE => String::from(tipo), disco::SSD => format!("SSD {tipo}"), _ => format!("disco {tipo}") }
+}
+
+fn maiuscula(s: &str) -> String { s[..1].to_ascii_uppercase() + &s[1..] }
+
 fn placas() {
     for p in pci::placas() {
         let quem = match p.fabricante() { "" => String::new(), f => format!(", {f}") };
@@ -534,7 +540,7 @@ fn placas() {
         diz!("  {:04x}:{:04x}  {}{quem}{driver}", p.marca, p.modelo, p.nome());
     }
     for (nome, velocidade) in usb::ligados() { diz!("  no USB: {nome} ({velocidade})"); }
-    for d in disco::mostra().iter().filter(|d| d.mb != 0) { diz!("  {}{} de {} MB", if d.tipo == disco::PENDRIVE { "" } else { "disco " }, d.tipo, d.mb); }
+    for d in disco::mostra().iter().filter(|d| d.mb != 0) { diz!("  {} de {} MB", nome_do_disco(d.tipo), d.mb); }
 }
 
 fn mostra_texto(b: &[u8], tam: usize) {
