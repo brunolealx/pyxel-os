@@ -50,7 +50,6 @@ pub struct Tabela {
     // A tarefa pode ser parada em qualquer espera, sem voltar pela pilha.
     caminho: String,
     temporario: Option<usize>,
-    vetores: Vec<[u64; 2]>,
     lista: Vec<disco::Arquivo>,
 }
 
@@ -58,7 +57,7 @@ impl Tabela {
     pub fn nova() -> Self {
         let mut t = Self {
             fds: [None; MAX_FD], abertos: [None; MAX_FD], atual: None, mascara: 0o022,
-            caminho: String::new(), temporario: None, vetores: Vec::new(), lista: Vec::new(),
+            caminho: String::new(), temporario: None, lista: Vec::new(),
         };
         for i in 0..3 {
             t.fds[i] = Some(Fd { indice: i, fecha: false });
@@ -82,11 +81,10 @@ impl Tabela {
         Ok(livre)
     }
 
-    pub fn fecha(&self, numero: u64) {
+    pub fn fecha(&self) {
         for i in self.abertos.iter().flatten().filter_map(|a| a.tipo.no()).chain(self.atual).chain(self.temporario) {
             guardados::solta(i, true);
         }
-        guardados::sai(numero);
     }
 }
 
@@ -344,7 +342,7 @@ fn vetores(p: u64, tam: u64, vetor: bool, grava: bool, max: u64) -> Resultado {
     let n = if vetor { tam } else { 1 };
     if n > 1024 { return Err(EINVAL); }
     if vetor { confere(p, n.checked_mul(16).ok_or(EINVAL)?, false).ok_or(EFAULT)?; }
-    let v = &mut tabela().vetores;
+    let v = &mut fio().vetores;
     v.clear();
     v.try_reserve_exact(n as usize).map_err(|_| ENOMEM)?;
     let mut total = 0u64;
@@ -379,8 +377,8 @@ fn transfere(n: u64, p: u64, tam: u64, grava: bool, vetor: bool, pos: Option<u64
         } else { total = total.min(fim.saturating_sub(de)); }
     }
     let mut feito = 0;
-    for k in 0..tabela().vetores.len() {
-        let [p, tam] = tabela().vetores[k];
+    for k in 0..fio().vetores.len() {
+        let [p, tam] = fio().vetores[k];
         let mut dentro = 0;
         while dentro < tam && feito < total {
             let pedaco = (tam - dentro).min(total - feito).min(64 << 10);
@@ -608,7 +606,7 @@ fn aplica(q: &Quadro) -> Resultado {
         4 | 6 => stat(AT_FDCWD, a, b, 0, false),
         5 => informa(do_tipo(aberto(a)?.tipo)?, b, false),
         8 => busca(a, b, c),
-        9 => mmap(a, b, c, d, e, q.r9),
+        9 => so_um(|| mmap(a, b, c, d, e, q.r9)),
         21 => acesso(AT_FDCWD, a, b, 0),
         32 => fcntl(a, 0, 0),
         33 => dup(a, b, 0, true),

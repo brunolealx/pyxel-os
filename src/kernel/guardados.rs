@@ -42,8 +42,10 @@ pub fn atende() {
         if pode_gravar() { descarrega(); continue; }
         let Some((numero, pasta, disco, p)) = tarefas::todas().find_map(|t| {
             let p = t.pedido.take()?;
-            let disco = t.linux.as_ref().and_then(|e| e.disco);
-            let pasta = t.guarda.then(|| pasta_de(&t.nome, t.linux.is_some()));
+            // Quem pede pode ser um fio: o disco e o nome sao do programa
+            let dele = tarefas::programa_de(t);
+            let disco = dele.linux.as_ref().and_then(|e| e.disco);
+            let pasta = dele.guarda.then(|| pasta_de(&dele.nome, dele.linux.is_some()));
             Some((t.numero, pasta, disco, p))
         }) else { break };
         let r = match (pasta, p) {
@@ -243,25 +245,30 @@ impl No {
     fn da(&self, raiz: &str, d: disco::Dados) -> bool { self.disco == Some(d) && self.raiz == raiz }
 }
 
-const QUANTOS: usize = tarefas::MAX * 66;
-static mut NOS: [Option<No>; QUANTOS] = [const { None }; QUANTOS];
+const QUANTOS: usize = tarefas::PROGRAMAS_MAX * 66;
+static mut NOS: Vec<Option<No>> = Vec::new();
 static FILA: AtomicBool = AtomicBool::new(false);
 static DONO: AtomicU64 = AtomicU64::new(0);
 
 // Um nucleo. Nenhuma referencia aos nos atravessa uma troca de tarefa.
-fn nos() -> &'static mut [Option<No>] { unsafe { &mut *addr_of_mut!(NOS) } }
+fn nos() -> &'static mut Vec<Option<No>> { unsafe { &mut *addr_of_mut!(NOS) } }
 pub fn no(i: usize) -> Resultado<&'static mut No> { nos().get_mut(i).and_then(Option::as_mut).ok_or(EIO) }
 
 pub fn procura(c: &str) -> Option<usize> {
-    let t = tarefas::atual();
+    let t = tarefas::programa();
     let d = t.linux.as_ref()?.disco?;
     let raiz = pasta_de(&t.nome, true);
     nos().iter().position(|n| n.as_ref().is_some_and(|n| n.da(&raiz, d) && n.c.eq_ignore_ascii_case(c)))
 }
 
 pub fn novo(c: String, pasta: bool, dados: Vec<u8>) -> Resultado<usize> {
-    let t = tarefas::atual();
-    let i = nos().iter().position(Option::is_none).ok_or(ENOMEM)?;
+    let t = tarefas::programa();
+    let i = nos().iter().position(Option::is_none).unwrap_or(nos().len());
+    if i == QUANTOS { return Err(ENOMEM); }
+    if i == nos().len() {
+        nos().try_reserve(1).map_err(|_| ENOMEM)?;
+        nos().push(None);
+    }
     nos()[i] = Some(No { raiz: pasta_de(&t.nome, true), disco: t.linux.as_ref().and_then(|e| e.disco),
         c, pasta, dados, sujo: false, usos: 1, fila: false });
     Ok(i)
@@ -281,7 +288,7 @@ pub fn solta(i: usize, saiu: bool) {
         n.fila = true;
         FILA.store(true, Relaxed);
     }
-    if n.usos == 0 && !n.fila { nos()[i] = None; }
+    if n.usos == 0 && !n.fila { larga(i); }
 }
 
 // So quem esta dentro de uma chamada de arquivos pode esperar o disco com
@@ -297,7 +304,7 @@ fn pode_gravar() -> bool { FILA.load(Relaxed) && DONO.load(Relaxed) == 0 }
 
 fn descarrega() {
     FILA.store(false, Relaxed);
-    for i in 0..QUANTOS {
+    for i in 0..nos().len() {
         let Ok(n) = no(i) else { continue };
         if !n.fila { continue; }
         n.fila = false;
@@ -307,6 +314,12 @@ fn descarrega() {
                 crate::diz!("  Nao consegui guardar {raiz}{c} no disco.");
             }
         }
-        if no(i).is_ok_and(|n| n.usos == 0) { nos()[i] = None; }
+        if no(i).is_ok_and(|n| n.usos == 0) { larga(i); }
     }
+}
+
+// A lista devolve a memoria quando ninguem mais tem um arquivo aberto
+fn larga(i: usize) {
+    nos()[i] = None;
+    if nos().iter().all(Option::is_none) { *nos() = Vec::new(); }
 }

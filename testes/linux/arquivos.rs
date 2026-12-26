@@ -215,6 +215,27 @@ fn isolamento() {
     fs::write("/dev/null", b"nada").unwrap();
 }
 
+// Varios fios nos arquivos ao mesmo tempo, cada um com a sua lista de pedacos
+fn juntos() {
+    let fios: Vec<_> = (0..6u8).map(|n| std::thread::spawn(move || {
+        let nome = format!("fio{n}");
+        for vez in 0..8u8 {
+            let bloco = vec![n * 16 + vez; 30_000 + n as usize * 7_000];
+            fs::write(&nome, &bloco).unwrap();
+            assert!(fs::read(&nome).unwrap() == bloco);
+            let mut b = vec![9u8; 4096 * (n as usize + 1) * 20];
+            let v: Vec<[u64; 2]> = b.chunks_mut(4096).map(|c| [c.as_mut_ptr() as u64, 4096]).collect();
+            let zero = File::open("/dev/zero").unwrap();
+            let r = faz(19, zero.as_raw_fd() as u64, v.as_ptr() as u64, v.len() as u64);
+            assert_eq!(r as usize, b.len());
+            assert!(b.iter().all(|&x| x == 0));
+        }
+        fs::remove_file(&nome).unwrap();
+    })).collect();
+    for f in fios { f.join().unwrap(); }
+    assert!(fs::read_dir("/").unwrap().next().is_none());
+}
+
 fn main() {
     let args: Vec<_> = env::args().collect();
     match args.get(1).map(String::as_str) {
@@ -267,5 +288,6 @@ fn main() {
     pasta();
     mapa();
     limites();
+    juntos();
     println!("arquivos do Linux certos");
 }
