@@ -409,6 +409,8 @@ CASOS = {
         ("reiniciar", "Reiniciando")], SAIU + ["Aceitando tambem 1 da pasta"]),
     **{f"baixar em {k}": ("none", [("kernel", "pyxel> ")] + ([("prova realtek", "driver das Realtek de 1 Gb")] if "1 Gb" in k else []) + [("download https://10.0.2.2:@BOM/grande.bin", "com 3000000 bytes", (0, 60)), ("prova memoria", "memoria certa")], SAIU)
        for k in ("virtio", *PLACAS) if "placa conhecida" not in k and "outra" not in k},
+    # Este processador do QEMU nao tem o RDRAND: os numeros sorteados vem so dos relogios
+    "baixar em IDE, sem gerador de sorte": ("none", [("kernel", "pyxel> "), ("download https://10.0.2.2:@BOM/grande.bin", "com 3000000 bytes", (0, 60))], SAIU),
     "comandos antigos": ("none", [("sobre", "Nasceu em"), ("eco abc", "  abc"), ("kernel xyz", "pilha ou panico"), ("sair", "desligando")], []),
 }
 # Os mesmos passos, em um computador que so tem USB 2
