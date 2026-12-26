@@ -1,4 +1,4 @@
-// ABI Linux x86-64. Uma tarefa por programa, sem arquivos nem entrega de sinais.
+// ABI Linux x86-64. Sem entrega de sinais. Os fios (threads) ficam em `fios`.
 use alloc::{boxed::Box, format, vec::Vec};
 use core::arch::{asm, x86_64::__cpuid};
 use super::falhas::{self, Quadro};
@@ -8,6 +8,8 @@ use super::programa::{confere, le_em, poe_no_programa, MONTE, PILHA_FIM};
 use super::tarefas::{self, Espera, Fim};
 use super::{interrupcoes, janela, relogio, sorte, terminal};
 use crate::{diz, sha::hmac};
+
+mod fios;
 
 pub const PILHA_TAM: u64 = 8 << 20;
 const GUARDA: u64 = PILHA_FIM - PILHA_TAM - QUADRO;
@@ -46,28 +48,48 @@ pub unsafe fn instala() {
 
 /// Com as interrupcoes desligadas. Um seletor de FS carregado em modo usuario
 /// pode ter zerado a base desde o ultimo arch_prctl.
-pub unsafe fn muda(topo: u64, de: Option<&mut Estado>, para: Option<&Estado>) {
+pub unsafe fn muda(topo: u64, de: &mut Fio, para: &Fio) {
     PILHA = topo;
-    if let Some(e) = de { e.fs = le_msr(FS_BASE); }
+    de.fs = le_msr(FS_BASE);
     asm!("mov fs, {0:x}", in(reg) 0u32, options(nostack));
-    poe_msr(FS_BASE, para.map_or(0, |e| e.fs));
+    poe_msr(FS_BASE, para.fs);
 }
 
-pub struct Estado {
+/// O que cada fio tem so dele
+pub struct Fio {
     fs: u64,
+    mascara: u64,
+    alternativa: [u64; 3],
+    /// Onde escrever zero, e acordar quem espera, quando ele terminar
+    tid: u64,
+    // O endereco em que ele dorme, e com que marcas
+    dorme: (u64, u32),
+    pub acordado: bool,
+}
+impl Fio { pub const NOVO: Self = Fio { fs: 0, mascara: 0, alternativa: [0, 2, 0], tid: 0, dorme: (0, 0), acordado: false }; }
+
+pub struct Estado {
     fechado: [bool; 3],
     linha: [u8; 1024],
     fim: usize,
     pronta: bool,
     acoes: [[u8; 32]; 64],
-    mascara: u64,
-    alternativa: [u64; 3],
-    tid: u64,
+    // Um fio esta mudando as paginas, e pode parar no meio: os outros esperam
+    mapeando: bool,
     sorte: [u8; 32],
     avisos: Vec<u64>,
 }
 
-fn estado() -> &'static mut Estado { tarefas::atual().linux.as_deref_mut().unwrap() }
+fn estado() -> &'static mut Estado { tarefas::programa().linux.as_deref_mut().unwrap() }
+fn fio() -> &'static mut Fio { &mut tarefas::atual().fio }
+
+fn so_um<T>(faz: impl FnOnce() -> T) -> T {
+    while estado().mapeando { tarefas::cede(Espera::Nada); }
+    estado().mapeando = true;
+    let r = faz();
+    estado().mapeando = false;
+    r
+}
 
 /// As strings ficam acima dos vetores. A pagina antes da pilha fica sempre livre.
 pub fn pilha(nome: &str, mut texto: &str, inicio: u64, tabela: u64, n: u64) -> Option<(u64, Box<Estado>)> {
@@ -96,8 +118,8 @@ pub fn pilha(nome: &str, mut texto: &str, inicio: u64, tabela: u64, n: u64) -> O
     let rsp = (topo - v.len() as u64 * 8) & !15;
     for (i, a) in v.iter().enumerate() { poe_no_programa(rsp + i as u64 * 8, &a.to_le_bytes())?; }
     Some((rsp, Box::new(Estado {
-        fs: 0, fechado: [false; 3], linha: [0; 1024], fim: 0, pronta: false,
-        acoes: [[0; 32]; 64], mascara: 0, alternativa: [0, 2, 0], tid: 0,
+        fechado: [false; 3], linha: [0; 1024], fim: 0, pronta: false,
+        acoes: [[0; 32]; 64], mapeando: false,
         sorte: bytes[16..].try_into().ok()?, avisos: Vec::new(),
     })))
 }
@@ -254,12 +276,12 @@ fn madvise(de: u64, tam: u64, dica: u64) -> Resultado {
 
 // brk devolve o limite anterior quando nao consegue crescer.
 fn brk(novo: u64) -> u64 {
-    let velho = tarefas::atual().monte_fim;
+    let velho = tarefas::programa().monte_fim;
     if !(MONTE..=MONTE + LIMITE).contains(&novo) { return velho; }
     let (a, b) = (velho.next_multiple_of(QUADRO), novo.next_multiple_of(QUADRO));
     if b > a && mapeia(a, b, DADOS | ESCRITA, false).is_err() { return velho; }
     for p in paginas(b, a) { paginas::retira(p); }
-    tarefas::atual().monte_fim = novo;
+    tarefas::programa().monte_fim = novo;
     novo
 }
 
@@ -408,19 +430,19 @@ fn acao(s: u64, nova: u64, velha: u64, tam: u64) -> Resultado {
 
 fn mascara(como: u64, nova: u64, velha: u64, tam: u64) -> Resultado {
     if tam != 8 { return Err(EINVAL); }
-    let m = estado().mascara;
+    let m = fio().mascara;
     let mut r = m;
     if nova != 0 {
         let v = u64::from_le_bytes(le(nova)?);
         r = match como { 0 => m | v, 1 => m & !v, 2 => v, _ => return Err(EINVAL) };
     }
     if velha != 0 { devolve(velha, &[m])?; }
-    estado().mascara = r & !(1 << 8 | 1 << 18);
+    fio().mascara = r & !(1 << 8 | 1 << 18);
     Ok(0)
 }
 
 fn alternativa(nova: u64, velha: u64) -> Resultado {
-    let mut pilha = estado().alternativa;
+    let mut pilha = fio().alternativa;
     if nova != 0 {
         let [de, marcas, tam] = numeros(nova)?;
         pilha = match marcas as u32 {
@@ -433,8 +455,8 @@ fn alternativa(nova: u64, velha: u64) -> Resultado {
             _ => return Err(EINVAL),
         };
     }
-    if velha != 0 { devolve(velha, &estado().alternativa)?; }
-    estado().alternativa = pilha;
+    if velha != 0 { devolve(velha, &fio().alternativa)?; }
+    fio().alternativa = pilha;
     Ok(0)
 }
 
@@ -495,7 +517,7 @@ fn aleatorio(p: u64, tam: u64, marcas: u64) -> Resultado {
 }
 
 fn limite(pid: u64, recurso: u64, novo: u64, velho: u64) -> Resultado {
-    if pid != 0 && pid != tarefas::atual().numero { return Err(3); } // ESRCH
+    if pid != 0 && pid != tarefas::programa().numero { return Err(3); } // ESRCH
     let max = match recurso {
         2 => LIMITE, 3 => PILHA_TAM, 4 => 0, 6 => 1, 7 => 3,
         _ => return Err(EINVAL),
@@ -517,11 +539,11 @@ fn falta(n: u64) -> Resultado {
     let nome = match n {
         2 => " open", 4 => " stat", 6 => " lstat", 8 => " lseek", 17 => " pread64", 19 => " readv",
         21 => " access", 22 => " pipe", 25 => " mremap", 35 => " nanosleep", 41 => " socket",
-        56 => " clone", 57 => " fork", 58 => " vfork", 59 => " execve", 61 => " wait4", 62 => " kill",
+        56 => " clone", 57 => " fork", 58 => " vfork", 59 => " execve", 61 => " wait4",
         72 => " fcntl", 79 => " getcwd", 89 => " readlink", 97 => " getrlimit", 110 => " getppid",
-        158 => " arch_prctl", 200 => " tkill", 202 => " futex", 204 => " sched_getaffinity",
-        234 => " tgkill", 257 => " openat", 262 => " newfstatat", 273 => " set_robust_list",
-        332 => " statx", 334 => " rseq", 435 => " clone3", _ => "",
+        158 => " arch_prctl", 
+        257 => " openat", 262 => " newfstatat",
+        332 => " statx", _ => "",
     };
     // Limita o registro de numeros inventados para nao esgotar o monte.
     let v = &mut estado().avisos;
@@ -540,18 +562,29 @@ fn executa(q: &Quadro) -> Resultado {
         3 => { let i = aberto(a)?; estado().fechado[i] = true; Ok(0) }
         5 => fstat(a, b),
         7 => poll(a, b, c as i32),
-        9 => mmap(a, b, c, d, q.r9),
-        10 => mprotect(a, b, c),
-        11 => munmap(a, b),
-        12 => Ok(brk(a)),
+        9 => so_um(|| mmap(a, b, c, d, q.r9)),
+        10 => so_um(|| mprotect(a, b, c)),
+        11 => so_um(|| munmap(a, b)),
+        12 => Ok(so_um(|| brk(a))),
         13 => acao(a, b, c, d),
         14 => mascara(a, b, c, d),
         16 => ioctl(a, b, c),
         24 => { tarefas::cede(Espera::Nada); Ok(0) }
-        28 => madvise(a, b, c),
+        28 => so_um(|| madvise(a, b, c)),
         35 => dorme(1, 0, a),
-        39 | 186 => Ok(tarefas::atual().numero),
-        60 | 231 => tarefas::fecha_atual(Fim::Saiu(a as u8)),
+        39 => Ok(tarefas::programa().numero),
+        186 => Ok(tarefas::atual().numero),
+        56 => fios::clone(q),
+        60 => fios::sai(a as u8),
+        62 | 200 => fios::mata(a, b),
+        234 => fios::mata(b, c),
+        157 if a == 15 => { le::<1>(b)?; Ok(0) } // o nome do fio
+        202 => fios::futex(a, b as u32, c as u32, d, q.r8, q.r9 as u32),
+        204 => fios::nucleos(a, b, c),
+        273 => Ok(0),
+        // Quem pede sabe viver sem elas: clone3 e rseq
+        334 | 435 => Err(ENOSYS),
+        231 => tarefas::fecha_atual(Fim::Saiu(a as u8)),
         63 => uname(a),
         96 => {
             let t = relogio_ms(0)?;
@@ -564,7 +597,7 @@ fn executa(q: &Quadro) -> Resultado {
         158 => arch_prctl(a, b),
         218 => {
             if a != 0 { confere(a, 4, true).ok_or(EFAULT)?; }
-            estado().tid = a;
+            fio().tid = a;
             Ok(tarefas::atual().numero)
         }
         228 => { let t = relogio_ms(a)?; devolve(b, &[t / 1000, t % 1000 * 1_000_000]) }

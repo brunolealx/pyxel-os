@@ -28,7 +28,7 @@ const NAO: u64 = u64::MAX;
 /// O programa fez algo proibido
 pub fn errou(q: &Quadro, nome: &str, endereco: Option<u64>) -> ! {
     {
-        let base = PILHA_FIM - if tarefas::atual().linux.is_some() { linux::PILHA_TAM } else { PILHA_TAM };
+        let base = PILHA_FIM - if tarefas::programa().linux.is_some() { linux::PILHA_TAM } else { PILHA_TAM };
         let mut erro = match endereco {
             Some(a) if (base - QUADRO..base).contains(&a) => String::from("a pilha dele estourou"),
             Some(a) if paginas::jeito_do_usuario(a).is_some() => format!("{nome}: {a:#x} e dele, mas nao pode ser usado assim"),
@@ -36,7 +36,7 @@ pub fn errou(q: &Quadro, nome: &str, endereco: Option<u64>) -> ! {
             None => format!("{nome} (vetor {})", q.vetor),
         };
         if (BASE..BASE + TAM_MAX).contains(&q.rip) { erro += &format!(", na posicao {:#x} do programa", q.rip - BASE); }
-        tarefas::atual().cor = janela::AMARELO;
+        tarefas::programa().cor = janela::AMARELO;
         janela_da_tarefa();
         tarefas::escreve(&format!("\n[programa] {erro}\n"));
     }
@@ -46,7 +46,7 @@ pub fn errou(q: &Quadro, nome: &str, endereco: Option<u64>) -> ! {
 fn termina(fim: Fim) -> ! { tarefas::fecha_atual(fim) }
 
 // A cor da janela e uma so: acompanha a de quem esta na frente
-fn janela_da_tarefa() { if tarefas::na_frente() { janela::cor(tarefas::atual().cor); } }
+fn janela_da_tarefa() { if tarefas::na_frente() { janela::cor(tarefas::programa().cor); } }
 
 // O endereco pode ser qualquer coisa: so le por onde o proprio programa poderia ler
 fn le_do_programa(de: u64, tam: u64) -> Option<Vec<u8>> { le_ate(de, tam, 1 << 20) }
@@ -138,7 +138,7 @@ pub fn chamada(q: &mut Quadro) {
         5 => { interrupcoes::espera(a); 0 }
         6 => mais_memoria(a).unwrap_or(NAO),
         7 => {
-            tarefas::atual().cor = [janela::NORMAL, janela::VERDE, janela::CIANO, janela::AMARELO][a as usize % 4];
+            tarefas::programa().cor = [janela::NORMAL, janela::VERDE, janela::CIANO, janela::AMARELO][a as usize % 4];
             janela_da_tarefa();
             0
         }
@@ -154,12 +154,12 @@ pub fn chamada(q: &mut Quadro) {
 }
 
 fn mais_memoria(bytes: u64) -> Option<u64> {
-    let inicio = tarefas::atual().monte_fim;
+    let inicio = tarefas::programa().monte_fim;
     let fim = inicio.checked_add(bytes)?.checked_next_multiple_of(QUADRO)?;
     // Longe da pilha, com sobra
     if bytes == 0 || fim > PILHA_FIM - (1 << 30) { return None; }
     da_memoria(inicio, fim, DADOS | ESCRITA)?;
-    tarefas::atual().monte_fim = fim;
+    tarefas::programa().monte_fim = fim;
     Some(inicio)
 }
 

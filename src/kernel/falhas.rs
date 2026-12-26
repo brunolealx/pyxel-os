@@ -42,11 +42,12 @@ static mut IDT: [Porta; 256] = [Porta { baixo: 0, seletor: 0, ist: 0, tipo: 0, m
 struct Ponteiro { limite: u16, base: u64 }
 
 #[repr(C)]
+#[derive(Clone, Copy)]
 pub struct Quadro {
     r15: u64, r14: u64, r13: u64, r12: u64, r11: u64, pub r10: u64, pub r9: u64, pub r8: u64,
     rbp: u64, pub rdi: u64, pub rsi: u64, pub rdx: u64, pub rcx: u64, rbx: u64, pub rax: u64,
     pub vetor: u64, erro: u64,
-    pub rip: u64, cs: u64, rflags: u64, rsp: u64, ss: u64,
+    pub rip: u64, cs: u64, rflags: u64, pub rsp: u64, ss: u64,
 }
 
 // Uma entrada por vetor, de 16 bytes. Onde o processador nao empilha um codigo de erro, vai um zero.
@@ -79,6 +80,8 @@ global_asm!(
     "cld",
     "movq %rsp, %rdi",
     "call {trata}",
+    ".globl pyxel_retoma",
+    "pyxel_retoma:", // um fio novo comeca por aqui
     "popq %r15", "popq %r14", "popq %r13", "popq %r12", "popq %r11", "popq %r10", "popq %r9", "popq %r8",
     "popq %rbp", "popq %rdi", "popq %rsi", "popq %rdx", "popq %rcx", "popq %rbx", "popq %rax",
     "addq $16, %rsp",
@@ -90,7 +93,7 @@ global_asm!(
     quantas = const 256,
     options(att_syntax)
 );
-extern "C" { static pyxel_entradas: u8; static pyxel_volta: u8; pub fn pyxel_syscall(); }
+extern "C" { static pyxel_entradas: u8; static pyxel_volta: u8; pub fn pyxel_syscall(); pub fn pyxel_retoma(); }
 
 fn nome(vetor: u64) -> &'static str {
     match vetor {
@@ -108,7 +111,7 @@ fn nome(vetor: u64) -> &'static str {
 extern "sysv64" fn trata(q: &mut Quadro) {
     let do_programa = q.cs & 3 == 3;
     if q.vetor == 256 || q.vetor as usize == CHAMADA {
-        let linux = tarefas::atual().linux.is_some();
+        let linux = tarefas::programa().linux.is_some();
         if linux != (q.vetor == 256) {
             q.vetor = 6;
             programa::errou(q, nome(6), None);

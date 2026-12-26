@@ -370,7 +370,8 @@ def confere_linux(nome, texto):
         for numero in ("9999", "257 openat"):
             if texto.count(f"[Linux] chamada {numero} ") != 1:
                 erros.append(f"aviso da chamada {numero}")
-    if "terminou com o codigo" in texto or "Pyxel parado" in texto:
+    # O dos fios sai com um codigo de proposito
+    if "terminou com o codigo" in texto and "fios" not in nome or "Pyxel parado" in texto:
         erros.append("erro ao executar o programa")
     return erros
 
@@ -549,6 +550,12 @@ CASOS = {
         *[(f"start testa-linux {modo}", r"falha de pagina: .*e dele, mas(.*\n)*.*parado; o kernel continua") for modo in ("nenhum", "ro")],
         ("start testa-linux int", "instrucao invalida"), RODA("syscall", "instrucao invalida"), ("start ola", "Ola, Bruno!"),
         QUADROS, ("prova memoria", "memoria certa")], SAIU),
+    "programa Linux fios": ("none", [("kernel", "pyxel> "), ("programas", r"fios-linux  \(Linux\)(.*\n)*pyxel> "), QUADROS,
+        ("start fios-linux", r"conta certa\r\nconversa certa\r\nmemoria certa\r\nfios do Linux certos\r\npyxel> $"),
+        ("start fios-linux sai", r"terminou com o codigo 7\](.*\n)*pyxel> $"), ("start fios-linux erra", r"mexeu em 0x8, que nao e dele(.*\n)*.*o kernel continua\]\r\npyxel> $"),
+        ("start fios-linux aborta", r"terminou com o codigo 134\](.*\n)*pyxel> $"), ("start fios-linux espera", "fios trabalhando"), ("\x03", r"fios-linux parado\]\r\npyxel> $"),
+        ("start fios-linux um &", "fios trabalhando"), ("start fios-linux dois &", "2 fios-linux. fios trabalhando"), ("abertos", r" 1  fios-linux .*\r\n +2  fios-linux .*\r\npyxel> $"),
+        ("start ola", "Ola, Bruno!"), ("close all", r"2 fios-linux parado"), ("abertos", "Nenhum programa"), QUADROS], SAIU),
     "programa Linux Ctrl+C": ("none", [("kernel", "pyxel> "), ("programas", r"ola-linux  \(Linux\)(.*\n)*pyxel> "), QUADROS,
         ("start testa-linux laco", "no laco"), ("\x03", r"testa-linux parado\]\r\npyxel> "),
         ("start testa-linux teclado", "teclado> "), ("\x03", r"testa-linux parado\]\r\npyxel> "),
