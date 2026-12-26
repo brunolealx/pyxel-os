@@ -647,6 +647,17 @@ class Foto:
         return "".join(self.letra(x + c * 8, y, fundo) for c in range(colunas))
 
 
+def hora_da_maquina(monitor):
+    """A hora do relogio que o Pyxel le. O da maquina virtual ja nasce ate uns 2 segundos atras do computador de fora."""
+    monitor.settimeout(5)
+    monitor.sendall(b"qom-get /machine rtc-time\n")
+    lido = b""
+    while b"}" not in lido:
+        lido += monitor.recv(4096)
+    v = {k: int(n) for k, n in re.findall(r'"tm_(\w+)": (\d+)', lido.decode("latin-1"))}
+    return datetime(1900 + v["year"], v["mon"] + 1, v["mday"], v["hour"], v["min"], v["sec"])
+
+
 def confere_tela(foto, momento, serial, limpou):
     """A janela tem que mostrar exatamente o fim do que saiu na serial."""
     faltou = []
@@ -682,9 +693,8 @@ def confere_tela(foto, momento, serial, limpou):
         faltou.append(f"titulo com a cor {foto.ponto(34, 34).hex()}")
     relogio = foto.texto(foto.l - 176, foto.a - 32, 10, BARRA) + " " + foto.texto(foto.l - 80, foto.a - 32, 8, BARRA)
     try:
-        # O QEMU entrega o relogio em UTC
         atraso = (momento - datetime.strptime(relogio, "%d/%m/%Y %H:%M:%S")).total_seconds()
-        if not -1 <= atraso <= 3:
+        if not -1 <= atraso <= 2:
             faltou.append(f"relogio errado: {relogio}, {atraso:.1f}s de atraso")
     except ValueError:
         faltou.append(f"relogio ilegivel: {relogio!r}")
@@ -1361,7 +1371,7 @@ def roda(nome):
                     with socket.socket(socket.AF_UNIX) as m:
                         m.connect(f"{t}/monitor")
                         # Antes de ler a foto, que demora
-                        momento = datetime.now(timezone.utc).replace(tzinfo=None)
+                        momento = hora_da_maquina(m)
                         m.sendall(f"screendump {t}/foto.ppm\n".encode())
                         time.sleep(0.7)
                     foto = Foto(f"{t}/foto.ppm")
