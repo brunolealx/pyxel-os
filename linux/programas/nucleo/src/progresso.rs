@@ -12,9 +12,10 @@ pub const ETAPAS: [(&str, u32, u32); 12] = [
     ("rodar programas", 5, 100),
     // Em um nucleo so do processador, e um programa ainda nao abre outro
     ("varios programas ao mesmo tempo", 10, 80),
-    // So le, e so em disco IDE com FAT
+    // So le, e so em FAT, de disco IDE ou pendrive
     ("disco e arquivos", 12, 20),
-    ("USB", 13, 0),
+    // Teclado, hub e pendrive so para ler. Faltam mouse, escrever, e a prova em um PC de verdade
+    ("USB", 13, 70),
     // So a placa virtual do QEMU
     ("rede", 13, 10),
     ("internet segura", 10, 0),

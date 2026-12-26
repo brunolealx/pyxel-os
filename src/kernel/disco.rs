@@ -1,11 +1,12 @@
-// Discos IDE, e os arquivos das particoes FAT16 e FAT32 deles. Este driver so le: nao existe
-// aqui nenhuma ordem que escreva no disco.
+// Discos IDE e pendrives, e os arquivos das particoes FAT16 e FAT32 deles. Tudo so para leitura:
+// nao existe aqui, nem em `pendrive`, nenhuma ordem que escreva no disco.
 use alloc::{string::String, vec, vec::Vec};
 
 use super::interrupcoes::agora;
+use super::pendrive::Pendrive;
 use super::portas::{manda, pega, pega16};
 
-const SETOR: usize = 512;
+pub const SETOR: usize = 512;
 const LE: u8 = 0x20;
 const LE_48: u8 = 0x24;
 const QUEM_E: u8 = 0xEC;
@@ -14,11 +15,11 @@ const DADOS: u8 = 0x08;
 const DEFEITO: u8 = 0x21;
 
 #[derive(Clone, Copy)]
-struct Disco { porta: u16, segundo: u8, setores: u64, usa_48: bool }
+pub struct Ide { porta: u16, segundo: u8, setores: u64, usa_48: bool }
 
-impl Disco {
-    fn acha(porta: u16, segundo: u8) -> Option<Disco> {
-        let mut d = Disco { porta, segundo, setores: 0, usa_48: false };
+impl Ide {
+    fn acha(porta: u16, segundo: u8) -> Option<Ide> {
+        let mut d = Ide { porta, segundo, setores: 0, usa_48: false };
         let mut v = [0u8; SETOR];
         unsafe {
             if pega(porta + 7) == 0xFF { return None; } // nada ligado nessas portas
@@ -89,6 +90,19 @@ impl Disco {
         }
         Some(())
     }
+}
+
+#[derive(Clone, Copy)]
+pub enum Disco { Ide(Ide), Pendrive(Pendrive) }
+
+impl Disco {
+    fn le(&self, setor: u64, para: &mut [u8]) -> Option<()> {
+        match self { Disco::Ide(d) => d.le(setor, para), Disco::Pendrive(d) => d.le(setor, para) }
+    }
+
+    pub fn nome(&self) -> &'static str { match self { Disco::Ide(_) => "disco IDE", Disco::Pendrive(_) => "pendrive" } }
+
+    pub fn setores(&self) -> u64 { match self { Disco::Ide(d) => d.setores, Disco::Pendrive(d) => d.setores } }
 }
 
 fn n16(b: &[u8], i: usize) -> u32 { u16::from_le_bytes([b[i], b[i + 1]]) as u32 }
@@ -208,19 +222,35 @@ fn particoes(d: &Disco) -> Vec<u64> {
     lista
 }
 
-fn discos() -> impl Iterator<Item = Disco> { [(0x1F0, 0), (0x1F0, 1), (0x170, 0), (0x170, 1)].into_iter().filter_map(|(p, s)| Disco::acha(p, s)) }
+pub fn discos() -> impl Iterator<Item = Disco> {
+    let ide = [(0x1F0, 0), (0x1F0, 1), (0x170, 0), (0x170, 1)].into_iter().filter_map(|(p, s)| Ide::acha(p, s));
+    ide.map(Disco::Ide).chain(super::pendrive::todos().map(Disco::Pendrive))
+}
+
+// `pendrive/pasta`, ou `pendrive2/pasta` para o segundo: qual deles, e o resto do caminho
+fn so_do_pendrive(caminho: &str) -> Option<(usize, &str)> {
+    let caminho = caminho.trim_start_matches(['/', '\\']);
+    let (nome, resto) = caminho.split_once(['/', '\\']).unwrap_or((caminho, ""));
+    if !nome.get(..8)?.eq_ignore_ascii_case("pendrive") { return None; }
+    let qual = match &nome[8..] { "" => 1, n => n.parse().ok().filter(|&n| n > 0)? };
+    Some((qual - 1, resto))
+}
 
 // Procura em todas as particoes; vale a primeira que tiver o caminho
 fn procura(caminho: &str) -> Option<(Fat, Arquivo)> {
-    discos().find_map(|d| particoes(&d).into_iter().find_map(|p| {
+    if let Some((qual, resto)) = so_do_pendrive(caminho) {
+        return procura_em(super::pendrive::todos().map(Disco::Pendrive).skip(qual).take(1), resto);
+    }
+    procura_em(discos(), caminho)
+}
+
+fn procura_em(mut discos: impl Iterator<Item = Disco>, caminho: &str) -> Option<(Fat, Arquivo)> {
+    discos.find_map(|d| particoes(&d).into_iter().find_map(|p| {
         let f = Fat::abre(d, p)?;
         let a = f.acha(caminho)?;
         Some((f, a))
     }))
 }
-
-/// Tamanho de cada disco, em setores
-pub fn tamanhos() -> impl Iterator<Item = u64> { discos().map(|d| d.setores) }
 
 pub fn lista(caminho: &str) -> Option<Vec<Arquivo>> {
     let (f, a) = procura(caminho)?;
