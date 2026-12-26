@@ -3,6 +3,7 @@
 use alloc::{boxed::Box, collections::BTreeSet, string::String, vec, vec::Vec};
 use core::ptr::addr_of_mut;
 
+pub use dados::Dados;
 pub use grava::{nome_serve, Feito};
 
 use super::casa;
@@ -10,6 +11,7 @@ use super::nvme::{self, Nvme};
 use super::pendrive::{self, Pendrive};
 
 mod cd;
+mod dados;
 mod exfat;
 mod grava;
 mod ide;
@@ -194,14 +196,21 @@ impl Fat {
 
     /// Le uma corrente de blocos, ate `max` bytes
     fn corrente(&self, inicio: u32, max: usize) -> Option<Vec<u8>> {
-        let (mut tudo, mut bloco, mut pagina, mut qual) = (Vec::new(), inicio, [0; SETOR], u64::MAX);
+        let mut tudo = Vec::new();
         let um = self.por_bloco * SETOR;
         // De uma vez so: crescer aos poucos deixaria a memoria cheia de buracos
         tudo.try_reserve_exact(max.min(um * self.blocos as usize).next_multiple_of(um)).ok()?;
+        self.le_blocos(inicio, max, tudo)
+    }
+
+    fn le_blocos(&self, inicio: u32, max: usize, mut tudo: Vec<u8>) -> Option<Vec<u8>> {
+        let (mut bloco, mut pagina, mut qual) = (inicio, [0; SETOR], u64::MAX);
+        let um = self.por_bloco * SETOR;
         while tudo.len() < max {
             // Fora da faixa e o fim. O `max` tambem para uma corrente em circulo.
             if bloco < 2 || bloco - 2 >= self.blocos { break; }
             let antes = tudo.len();
+            if antes != 0 && antes % (1 << 20) == 0 { super::guardados::pausa(); }
             tudo.try_reserve(um).ok()?;
             tudo.resize(antes + um, 0);
             self.d.le(self.dados + (bloco - 2) as u64 * self.por_bloco as u64, &mut tudo[antes..])?;
@@ -219,7 +228,9 @@ impl Fat {
         } else if self.bits == 32 {
             self.corrente(self.raiz_bloco, MAX)?
         } else {
-            let mut v = vec![0; self.raiz_tam * SETOR];
+            let mut v = Vec::new();
+            v.try_reserve_exact(self.raiz_tam * SETOR).ok()?;
+            v.resize(self.raiz_tam * SETOR, 0);
             self.d.le(self.raiz, &mut v)?;
             v
         };
@@ -235,6 +246,7 @@ impl Fat {
                 (n, 0x0F) => {
                     if n & 0x40 != 0 { longo.clear(); comeco = i; }
                     let pedaco = (1..11).step_by(2).chain((14..26).step_by(2)).chain([28, 30]).map(|i| n16(e, i) as u16);
+                    longo.try_reserve(13).ok()?;
                     longo.splice(0..0, pedaco);
                 }
                 (_, jeito) if jeito & 8 != 0 => longo.clear(), // nome do disco
@@ -248,7 +260,7 @@ impl Fat {
                     };
                     longo.clear();
                     let inicio = n16(e, 26) | if self.bits == 32 { n16(e, 20) << 16 } else { 0 };
-                    if curto != "." && curto != ".." { lista.push(Arquivo { nome, curto, pasta: e[11] & 0x10 != 0, tam: n32(e, 28) as usize, inicio, lugar: (comeco, i + 1), protegido: e[11] & 5 != 0 }); }
+                    if curto != "." && curto != ".." { lista.try_reserve(1).ok()?; lista.push(Arquivo { nome, curto, pasta: e[11] & 0x10 != 0, tam: n32(e, 28) as usize, inicio, lugar: (comeco, i + 1), protegido: e[11] & 5 != 0 }); }
                 }
             }
         }
