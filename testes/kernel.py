@@ -886,7 +886,8 @@ class Cabo:
         s = self.sorte
         while "baixar" not in self.nome:
             time.sleep(0.002)
-            for _ in range((4 if self.lixo else 12) if self.anda and any(self.mac) else 0):
+            # 12 por vez enchem os 10 Mb/s da NE2000 ate o limite, e ela atende porta por porta: uma maquina virtual lenta nao acompanha
+            for _ in range((4 if self.lixo or "NE2000" in self.nome else 12) if self.anda and any(self.mac) else 0):
                 if not self.lixo:
                     b = self.alheio()
                 elif self.vistos and s.random() < 0.7:
