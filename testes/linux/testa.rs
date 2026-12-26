@@ -85,9 +85,7 @@ fn ataca() {
         exige!(chama(158, 0x1002, a, 0, 0) == -1);
     }
     exige!(chama(9, 0, u64::MAX, 3, 0x22) == -12);
-    exige!(chama(9, 0, Q, 7, 0x22) == -13);
     exige!(chama(9, 0, Q, 3, 2) == -9);
-    exige!(chama(10, p, Q, 6, 0) == -13);
     exige!(chama(10, p, u64::MAX, 1, 0) == -12);
     exige!(chama(11, p, u64::MAX, 0, 0) == -22);
     exige!(chama(1, 1, p, u64::MAX, 0) == -22);

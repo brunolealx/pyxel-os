@@ -11,6 +11,9 @@ use super::{mouse, relogio};
 use crate::fonte::{FONTE, PRIMEIRO, ULTIMO};
 use crate::tela::Quadro;
 
+mod ansi;
+mod letras;
+
 pub const VERDE: u32 = 0x4ADE80;
 pub const AMARELO: u32 = 0xFACC15;
 pub const CIANO: u32 = 0x67E8F9;
@@ -25,15 +28,14 @@ const SETA: [&[u8; 11]; 16] = [
 struct Spleen;
 impl Fonte for Spleen {
     fn glifo(&self, letra: char) -> Glifo {
-        let l = if (PRIMEIRO as char..=ULTIMO as char).contains(&letra) { letra as u8 } else { b'?' };
-        Glifo { linhas: FONTE[(l - PRIMEIRO) as usize].map(|b| (b as u16) << 8), largo: false }
+        Glifo { linhas: letras::desenho(letra).map(|b| (b as u16) << 8), largo: false }
     }
 }
 
 #[derive(Clone, Copy, PartialEq)]
-struct Celula { letra: char, cor: u32, cursor: bool, marca: u32 }
+struct Celula { letra: char, cor: u32, fundo: u32, cursor: bool, marca: u32 }
 const PASSADO: usize = 1000; // linhas
-const VAZIA: Celula = Celula { letra: ' ', cor: CLARO, cursor: false, marca: 0 };
+const VAZIA: Celula = Celula { letra: ' ', cor: CLARO, fundo: FUNDO_JANELA, cursor: false, marca: 0 };
 
 struct Janela {
     video: *mut u32, por_linha: usize, vermelho_primeiro: bool,
@@ -46,6 +48,7 @@ struct Janela {
     piscando: bool, segundo: u64,
     /// O que um clique no texto escrito agora quer dizer, e onde a seta do mouse foi desenhada
     marca: u32, seta: Option<(usize, usize)>,
+    ansi: ansi::Ansi,
 }
 
 static mut JANELA: Option<Janela> = None;
@@ -79,7 +82,7 @@ pub unsafe fn abre(q: &Quadro) -> bool {
         quer: vec![VAZIA; m.colunas * m.linhas], mostra: vec![VAZIA; m.colunas * m.linhas],
         x: 0, y: 0, cor: NORMAL,
         passado: vec![VAZIA; m.colunas * PASSADO], subiram: 0, recuo: 0,
-        piscando: false, segundo: u64::MAX, marca: 0, seta: None,
+        piscando: false, segundo: u64::MAX, marca: 0, seta: None, ansi: ansi::Ansi::NOVO,
     };
     j.tela().moldura(&Spleen, "Terminal");
     j.desenha_relogio();
@@ -97,6 +100,30 @@ pub fn escreve(texto: fmt::Arguments) {
         j.mostra_texto();
     });
 }
+
+static USOU: AtomicBool = AtomicBool::new(false);
+
+/// O que um programa de Linux manda para a tela. Devolve o que o terminal responde a ele, se ele perguntou algo.
+pub fn programa(bytes: &[u8], desce: bool) -> Vec<u8> {
+    if bytes.contains(&27) { USOU.store(true, Relaxed); }
+    let mut r = Vec::new();
+    usa(|j| {
+        j.recuo = 0;
+        j.programa(bytes, desce);
+        r = core::mem::take(&mut j.ansi.resposta);
+        if !j.ansi.segura { j.mostra_texto(); }
+    });
+    r
+}
+
+/// O programa saiu da frente. Devolve se ele mexeu no jeito do terminal, que a serial tambem tem de esquecer.
+pub fn larga_programa() -> bool {
+    usa(|j| { j.larga_programa(); j.mostra_texto(); });
+    USOU.swap(false, Relaxed)
+}
+
+/// Se as setas devem ir ao programa do outro jeito que os terminais tem
+pub fn setas_de_programa() -> bool { let mut s = false; usa(|j| s = j.ansi.setas); s }
 
 /// (colunas, linhas) de texto; so com a serial, o de um terminal comum
 pub fn tamanho() -> (usize, usize) {
@@ -198,7 +225,7 @@ impl fmt::Write for Janela {
                 c => {
                     if self.x == self.m.colunas { self.x = 0; self.pula_linha(); }
                     let i = self.y * self.m.colunas + self.x;
-                    self.quer[i] = Celula { letra: c, cor: self.cor, cursor: false, marca: self.marca };
+                    self.quer[i] = Celula { letra: c, cor: self.cor, fundo: FUNDO_JANELA, cursor: false, marca: self.marca };
                     self.x += 1;
                 }
             }
@@ -268,11 +295,11 @@ impl Janela {
                 self.passado[(self.subiram + linha - self.recuo) % PASSADO * colunas + coluna]
             } else {
                 let linha = linha - self.recuo;
-                Celula { cursor: linha == self.y && coluna == self.x, ..self.quer[linha * colunas + coluna] }
+                Celula { cursor: !self.ansi.escondido && linha == self.y && coluna == self.x, ..self.quer[linha * colunas + coluna] }
             };
             if cel == self.mostra[i] { continue; }
             self.mostra[i] = cel;
-            let (frente, fundo) = if cel.cursor { (FUNDO_JANELA, CLARO) } else { (cel.cor, FUNDO_JANELA) };
+            let (frente, fundo) = if cel.cursor { (FUNDO_JANELA, CLARO) } else { (cel.cor, cel.fundo) };
             let mut t = self.tela();
             let area = t.area_celula(coluna, linha, false);
             t.glifo(area.x, area.y, &Spleen.glifo(cel.letra), frente, fundo);

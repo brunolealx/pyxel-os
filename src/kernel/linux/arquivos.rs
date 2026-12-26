@@ -6,7 +6,7 @@ use alloc::string::String;
 use core::mem::take;
 use super::espera::{self, Ponta};
 
-pub const MAX_FD: usize = 64;
+pub const MAX_FD: usize = 1024;
 const TOTAL: usize = 32 << 20;
 pub const AT_FDCWD: u64 = -100i64 as u64;
 const AT_EMPTY_PATH: u64 = 0x1000;
@@ -18,6 +18,8 @@ pub const NAO_ESPERA: u64 = 0o4000;
 const PASTA: u64 = 0o200000;
 const NAO_SEGUE: u64 = 0o400000;
 pub const CLOEXEC: u64 = 0o2000000;
+// So os arquivos do proprio programa, sem os que vieram com ele. Nenhum programa consegue pedir isto.
+const SO_DELE: u64 = 1 << 62;
 const ENOENT: i64 = 2;
 const EEXIST: i64 = 17;
 const ENOTDIR: i64 = 20;
@@ -37,6 +39,8 @@ pub enum Tipo {
     /// Uma tomada da rede, e se ela e UDP
     Rede(u64, bool),
     Texto(Ponta),
+    /// Um arquivo que veio com o programa, so para ler
+    Junto(Ponta),
 }
 
 impl Tipo {
@@ -78,7 +82,8 @@ fn solta(d: Fd, saiu: bool) {
 pub struct Fd { indice: usize, fecha: bool }
 
 pub struct Tabela {
-    fds: [Option<Fd>; MAX_FD],
+    // So cresce ate o maior numero usado
+    fds: Vec<Option<Fd>>,
     atual: Option<usize>,
     mascara: u64,
     // A tarefa pode ser parada em qualquer espera, sem voltar pela pilha.
@@ -90,19 +95,23 @@ pub struct Tabela {
 impl Tabela {
     pub fn nova() -> Option<Self> {
         let mut t = Self {
-            fds: [None; MAX_FD], atual: None, mascara: 0o022,
+            fds: Vec::new(), atual: None, mascara: 0o022,
             caminho: String::new(), temporario: None, lista: Vec::new(),
         };
+        t.fds.try_reserve(16).ok()?;
         for i in 0..3 {
             let Ok(d) = inclui(Tipo::Terminal, (i != 0) as u64, false) else { t.fecha(); return None };
-            t.fds[i] = Some(d);
+            t.fds.push(Some(d));
         }
         Some(t)
     }
 
     pub fn herda(&self) -> Resultado<Self> {
+        let mut fds = Vec::new();
+        fds.try_reserve_exact(self.fds.len()).map_err(|_| ENOMEM)?;
+        fds.resize(self.fds.len(), None);
         if let Some(i) = self.atual { no(i)?.usos += 1; }
-        let mut t = Self { fds: [None; MAX_FD], atual: self.atual, mascara: self.mascara,
+        let mut t = Self { fds, atual: self.atual, mascara: self.mascara,
             caminho: String::new(), temporario: None, lista: Vec::new() };
         for (k, d) in self.fds.iter().enumerate() {
             if let Some(d) = d {
@@ -119,11 +128,12 @@ impl Tabela {
     }
 
     fn cabe(&self, menos: Option<usize>) -> Resultado<usize> {
-        let mut vistos = [usize::MAX; MAX_FD + 1];
+        let mut vistos = Vec::new();
+        vistos.try_reserve_exact(self.fds.len() + 1).map_err(|_| ENOMEM)?;
         let mut livre = TOTAL;
-        for (k, i) in self.arquivos().enumerate() {
-            if Some(i) == menos || vistos[..k].contains(&i) { continue; }
-            vistos[k] = i;
+        for i in self.arquivos() {
+            if Some(i) == menos || vistos.contains(&i) { continue; }
+            vistos.push(i);
             livre = livre.checked_sub(no(i)?.dados.len()).ok_or(ENOSPC)?;
         }
         Ok(livre)
@@ -157,17 +167,70 @@ pub(super) fn numero_de(d: Fd) -> Resultado {
     Ok(n as u64)
 }
 pub(super) fn com_indice(n: u64) -> Resultado<(usize, Abertura)> { let d = fd(n)?; Ok((d.indice, *abertura(d.indice)?)) }
-pub(super) fn fecha_no_exec() { for n in 0..MAX_FD as u64 { if fd(n).is_ok_and(|d| d.fecha) { let _ = fecha(n); } } }
+pub(super) fn fecha_no_exec() { for n in 0..tabela().fds.len() as u64 { if fd(n).is_ok_and(|d| d.fecha) { let _ = fecha(n); } } }
 
 /// Um arquivo do programa, para um exec. Devolve o no, que conta como em uso.
 pub(super) fn para_abrir(c: String) -> Resultado<usize> {
-    match adquire(c, 0)? { Tipo::Arquivo(i) => Ok(i), t => { if let Some(i) = t.no() { guardados::solta(i, false); } else { espera::larga(t); } Err(EACCES) } }
+    match adquire(c, SO_DELE)? { Tipo::Arquivo(i) => Ok(i), t => { if let Some(i) = t.no() { guardados::solta(i, false); } else { espera::larga(t); } Err(EACCES) } }
+}
+
+// Onde estaria no disco: em /bin, os programas instalados; o resto, na pasta do proprio programa
+fn junto(c: &str) -> Resultado<String> {
+    let (pasta, resto) = match abre::instalado(c) {
+        Some(n) => (abre::no_disco(n)?, "/programa"),
+        None => (copia(&estado().origem)?, c),
+    };
+    if pasta.is_empty() || resto == "/" { return Err(ENOENT); }
+    let mut s = pasta;
+    s.try_reserve(resto.len()).map_err(|_| ENOMEM)?;
+    s.push_str(resto);
+    Ok(s)
+}
+fn olha_junto(c: &str) -> Resultado<(bool, usize)> {
+    let Resposta::Item(pasta, tam) = guardados::pede(Pedido::Olha(junto(c)?))? else { return Err(EIO) };
+    Ok((pasta, tam))
+}
+/// O arquivo, e a pasta do programa de onde ele veio
+pub(super) fn que_veio_junto(c: &str) -> Resultado<(Rc<Imagem>, String)> {
+    let onde = junto(c)?;
+    let pasta = copia(&onde[..onde.bytes().enumerate().filter(|b| b.1 == b'/').nth(1).map_or(onde.len(), |b| b.0)])?;
+    if let Some(i) = elf::procura(&onde) { return Ok((i, pasta)); }
+    if olha_junto(c)?.0 { return Err(EACCES); }
+    let Resposta::Bytes(b) = guardados::pede(Pedido::Traz(copia(&onde)?))? else { return Err(EIO) };
+    Ok((guarda(onde, b), pasta))
+}
+pub(super) fn imagem(n: u64) -> Option<Rc<Imagem>> {
+    match aberto(n).ok()? { Abertura { tipo: Tipo::Junto(p), marcas, .. } if *marcas & 3 != 1 => espera::imagem(*p), _ => None }
 }
 
 pub(super) fn terminal(n: u64) -> Resultado<bool> { Ok(aberto(n)?.tipo == Tipo::Terminal) }
 fn vaga(minimo: u64) -> Resultado<usize> {
     if minimo >= MAX_FD as u64 { return Err(EINVAL); }
-    (minimo as usize..MAX_FD).find(|&i| tabela().fds[i].is_none()).ok_or(EMFILE)
+    let n = (minimo as usize..MAX_FD).find(|&i| tabela().fds.get(i).is_none_or(Option::is_none)).ok_or(EMFILE)?;
+    alcanca(n)?;
+    Ok(n)
+}
+fn alcanca(n: usize) -> Resultado<()> {
+    let v = &mut tabela().fds;
+    if n >= v.len() {
+        v.try_reserve(n + 1 - v.len()).map_err(|_| ENOMEM)?;
+        v.resize(n + 1, None);
+    }
+    Ok(())
+}
+fn fecha_varios(de: u64, ate: u64, marcas: u64) -> Resultado {
+    if de > ate || marcas & !6 != 0 { return Err(EINVAL); }
+    for n in de..(ate.saturating_add(1)).min(tabela().fds.len() as u64) {
+        let Ok(d) = fd(n) else { continue };
+        if marcas & 4 != 0 { tabela().fds[n as usize] = Some(Fd { fecha: true, ..d }); } else { let _ = fecha(n); }
+    }
+    Ok(0)
+}
+
+// Quanto cabe e quanto sobra: o que a memoria do computador aguenta
+fn espaco(p: u64) -> Resultado {
+    let (tudo, livre) = (memoria::total() as u64, memoria::livres() as u64);
+    devolve(p, &[0x4D44, QUADRO, tudo, livre, livre, 0, 0, 0, 255, QUADRO, 0, 0, 0, 0, 0])
 }
 
 fn pede(c: String, o: Ordem) -> Resultado<Resposta> { guardados::pede(Pedido::Linux(c, o)) }
@@ -270,6 +333,7 @@ fn dup(n: u64, outro: u64, marcas: u64, igual: bool) -> Resultado {
     if marcas & !CLOEXEC != 0 || n == outro && !igual { return Err(EINVAL); }
     if outro >= MAX_FD as u64 { return Err(EBADF); }
     if outro != n {
+        alcanca(outro as usize)?;
         if fd(outro).is_ok() { fecha(outro)?; }
         abertura(d.indice)?.usos += 1;
         tabela().fds[outro as usize] = Some(Fd { indice: d.indice, fecha: marcas != 0 });
@@ -310,6 +374,10 @@ fn adquire(c: String, m: u64) -> Resultado<Tipo> {
         if m & PASTA != 0 { return Err(ENOTDIR); }
         return espera::texto(s);
     }
+    if m & SO_DELE == 0 && (c == abre::EU || c == estado().exe && !estado().origem.is_empty()) {
+        if escrita || cria { return Err(26); } // ETXTBSY
+        return espera::junto(estado().imagem.clone());
+    }
     if (escrita || cria) && !tarefas::atual().guarda { return Err(EROFS); }
     let i = if let Some(i) = guardados::procura(&c) {
         if exclusivo { return Err(EEXIST); }
@@ -329,6 +397,7 @@ fn adquire(c: String, m: u64) -> Resultado<Tipo> {
         tabela().caminho = copia(&c)?;
         let r = pede(c, Ordem::Abrir { cria, exclusivo, escrita, trunca, pasta: m & PASTA != 0, cabe });
         let c = take(&mut tabela().caminho);
+        if matches!(r, Err(ENOENT)) && !cria && !escrita && m & (PASTA | SO_DELE) == 0 { return espera::junto(que_veio_junto(&c)?.0); }
         let Resposta::Aberto(pasta, dados) = r? else { return Err(EIO) };
         guardados::novo(c, pasta, dados)?
     };
@@ -365,7 +434,7 @@ fn busca(n: u64, onde: u64, de: u64) -> Resultado {
     let fim = match a.tipo {
         Tipo::Arquivo(i) => no(i)?.dados.len() as u64,
         Tipo::Pasta(_) => 0,
-        Tipo::Texto(p) => espera::tamanho(p),
+        Tipo::Texto(p) | Tipo::Junto(p) => espera::tamanho(p),
         Tipo::Nulo | Tipo::Zero | Tipo::Sorte => return Ok(0),
         _ => return Err(ESPIPE),
     };
@@ -452,7 +521,7 @@ fn transfere(n: u64, p: u64, tam: u64, grava: bool, vetor: bool, pos: Option<u64
     let max = if matches!(a.tipo, Tipo::Arquivo(_)) { ARQUIVO_MAX as u64 } else if especial { LIMITE } else { MAX };
     let mut total = vetores(p, tam, vetor, grava, max)?;
     if total == 0 { return Ok(0); }
-    if let Tipo::Texto(t) = a.tipo {
+    if let Tipo::Texto(t) | Tipo::Junto(t) = a.tipo {
         let k = espera::le_texto(t, pos.unwrap_or(a.pos), total)?;
         if pos.is_none() { aberto(n)?.pos += k; }
         return Ok(k);
@@ -513,7 +582,7 @@ fn transfere(n: u64, p: u64, tam: u64, grava: bool, vetor: bool, pos: Option<u64
 
 fn sync() -> Resultado {
     let mut r = Ok(0);
-    for k in 0..MAX_FD {
+    for k in 0..tabela().fds.len() {
         if let Ok(Tipo::Arquivo(i)) = aberto(k as u64).map(|a| a.tipo) {
             if let Err(e) = sincroniza(i) { r = Err(e); }
         }
@@ -540,6 +609,7 @@ fn do_tipo(t: Tipo) -> Resultado<Item> {
         if n.c.is_empty() { a.links = 0; }
         return Ok(a);
     }
+    if let Tipo::Junto(p) = t { return Ok(item(false, espera::tamanho(p) as usize, 6)); }
     if let Some(modo) = match t { Tipo::Cano(Some(_), Some(_)) | Tipo::Rede(..) => Some(0o140777), Tipo::Texto(_) => Some(0o100444), Tipo::Cano(..) => Some(0o10600), Tipo::Conta(_) | Tipo::Relogio(_) | Tipo::Lista(_) => Some(0o600), _ => None } {
         return Ok(Item { modo, tam: 0, numero: 5, aparelho: 0, links: 1 });
     }
@@ -563,14 +633,14 @@ fn ve(dir: u64, p: u64, marcas: u64, escrita: bool) -> Resultado<Item> {
     if !escrita {
         if let Some(i) = guardados::procura(&c) { return do_tipo(Tipo::Arquivo(i)); }
     }
-    if c == abre::EU && !escrita { return Ok(item(false, 0, ino)); }
-    // Os programas instalados aparecem em /bin, sem poder ser mudados
-    let instalado = abre::instalado(&c).map(abre::no_disco).transpose()?;
+    if c == abre::EU && !escrita { return Ok(item(false, estado().imagem.dados.len(), 6)); }
+    // Os programas instalados aparecem em /bin, e o que veio com o programa aparece no lugar, sem poder ser mudado
+    let nome = if escrita { String::new() } else { copia(&c)? };
     let virtual_ = matches!(c.as_str(), "/bin" | "/usr" | "/usr/bin" | "/etc" | "/proc");
     let r = match pede(c, Ordem::Ver(escrita)) {
         Err(ENOENT) if virtual_ && !escrita => return Ok(item(true, 0, ino)),
-        Err(ENOENT) if !escrita && instalado.is_some() => guardados::pede(Pedido::Instalado(instalado.ok_or(ENOENT)?)),
-        r => { drop(instalado); r }
+        Err(ENOENT) if !escrita => olha_junto(&nome).map(|(p, t)| Resposta::Item(p, t)),
+        r => r,
     };
     let Resposta::Item(pasta, tam) = r? else { return Err(EIO) };
     Ok(item(pasta, tam, ino))
@@ -720,6 +790,12 @@ fn aplica(q: &Quadro) -> Resultado {
         32 => fcntl(a, 0, 0),
         33 => dup(a, b, 0, true),
         40 => Err(EINVAL), // sendfile
+        // preadv2 e pwritev2. Posicao -1: de onde o arquivo parou
+        295 | 296 => transfere(a, b, c, q.rax == 296, true, Some(d)),
+        327 | 328 if q.r9 & !0x1F == 0 => transfere(a, b, c, q.rax == 328, true, (d != u64::MAX).then_some(d)),
+        327 | 328 => Err(95), // EOPNOTSUPP
+        // inotify: nao ha como avisar de mudancas. Quem pede sabe olhar de tempos em tempos.
+        253 | 294 => Err(EMFILE),
         72 => fcntl(a, b, c),
         73 | 91 => { fd(a)?; Ok(0) } // flock, fchmod
         74 | 75 => match aberto(a)?.tipo {
@@ -733,6 +809,14 @@ fn aplica(q: &Quadro) -> Resultado {
         82 => muda(AT_FDCWD, a, AT_FDCWD, b, 0),
         83 => altera(AT_FDCWD, a, Ordem::Criar),
         84 => altera(AT_FDCWD, a, Ordem::Apagar(true)),
+        // Donos nao mudam, e a FAT nao tem ligacoes entre arquivos
+        86 | 88 | 265 | 266 => Err(EPERM),
+        92 | 94 => acesso(AT_FDCWD, a, 0, 0),
+        93 => { fd(a)?; Ok(0) }
+        260 => if e & 0x1000 != 0 { fd(a)?; Ok(0) } else { acesso(a, b, 0, 0) },
+        137 => { ve(AT_FDCWD, a, 0, false)?; espaco(b) }
+        138 => { fd(a)?; espaco(b) }
+        436 => fecha_varios(a, b, c),
         85 => abre(AT_FDCWD, a, CRIA | TRUNCA | 1),
         87 => altera(AT_FDCWD, a, Ordem::Apagar(false)),
         89 => link(AT_FDCWD, a, b, c),
@@ -770,7 +854,7 @@ pub(super) fn executa(q: &Quadro) -> Resultado {
         if caminho(dir, p)? == textos::NOMES { rede::espera_rede(); }
     }
     // Nunca segure a vez dos arquivos enquanto espera uma letra.
-    if matches!(q.rax, 0 | 1 | 17..=20) && !matches!(aberto(q.rdi)?.tipo, Tipo::Arquivo(_)) {
+    if matches!(q.rax, 0 | 1 | 17..=20 | 295 | 296 | 327 | 328) && !matches!(aberto(q.rdi)?.tipo, Tipo::Arquivo(_)) {
         return aplica(q);
     }
     guardados::entra();

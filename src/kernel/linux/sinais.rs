@@ -81,6 +81,16 @@ pub fn filho(e: &mut Estado, pid: u64, status: u32) -> bool {
     acao != IGNORA && marcas & 2 == 0
 }
 
+/// O programa voltou para a frente: quem desenha a tela toda refaz o desenho com este sinal
+pub fn tela_mudou(i: usize) {
+    for j in tarefas::processos(i) {
+        let Some(e) = tarefas::tarefa(j).linux.as_deref_mut() else { continue };
+        if ignorado(e, 28) { continue; }
+        anota(e, 28, Origem { codigo: 0x80, valor: 0 });
+        e.sinais.pendente |= bit(28);
+    }
+}
+
 // tkill e tgkill so alcancam os proprios fios. kill fica dentro da familia.
 pub fn mata(para: u64, s: u64, fio_so: bool) -> Resultado {
     if s > 64 { return Err(EINVAL); }

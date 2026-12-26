@@ -2,16 +2,19 @@
 // os canos e as esperas em `espera`, e o terminal em `teclas`.
 mod abre;
 mod arquivos;
+pub mod elf;
 mod espera;
 mod teclas;
 use alloc::{boxed::Box, format, string::String, vec::Vec};
 use core::arch::{asm, x86_64::__cpuid};
 use super::falhas::{self, Quadro};
-use super::memoria::QUADRO;
-use super::paginas::{self, ANONIMA, DADOS, ESCRITA, NOVA, SEM_ACESSO, USUARIO};
+use super::memoria::{self, QUADRO};
+use super::paginas::{self, ANONIMA, DADOS, ESCRITA, SEM_ACESSO};
 use super::programa::{confere, le_em, poe_no_programa, MONTE, PILHA_FIM};
 use super::tarefas::{self, Espera, Fim};
 pub use abre::Lista;
+pub use elf::{carrega, do_disco, guarda, quem_carrega, Imagem, TAM_MAX};
+use alloc::rc::Rc;
 pub use teclas::so_letras;
 use teclas::{ioctl, tem_entrada, teclado};
 use super::{interrupcoes, janela, relogio, sorte};
@@ -53,7 +56,7 @@ pub fn disponivel() -> bool {
 pub unsafe fn instala() {
     if !tem_syscall() { return; }
     poe_msr(0xC000_0081, (falhas::CODIGO as u64) << 32 | ((falhas::CODIGO_USUARIO - 16) as u64) << 48);
-    poe_msr(0xC000_0082, falhas::pyxel_syscall as *const () as u64);
+    poe_msr(0xC000_0082, falhas::pyxel_syscall as *const () as u64 | paginas::ALTO);
     poe_msr(0xC000_0084, 0x47700); // TF, IF, DF, IOPL, NT, AC
     poe_msr(EFER, le_msr(EFER) | 1);
 }
@@ -96,6 +99,7 @@ pub struct Estado {
     // O caminho que ele ve de si mesmo, e onde ele esta no disco, se nao for um arquivo dele
     exe: String,
     origem: String,
+    pub imagem: Rc<Imagem>,
     acoes: [[u8; 32]; 64],
     pub processo: processos::Processo,
     pub sinais: sinais::Sinais,
@@ -116,10 +120,10 @@ fn so_um<T>(faz: impl FnOnce() -> T) -> T {
     r
 }
 
-const AMBIENTE: [&str; 4] = ["LANG=C", "PATH=/bin:/usr/bin", "HOME=/", "TERM=dumb"];
+const AMBIENTE: [&str; 8] = ["LANG=C.UTF-8", "PATH=/bin:/usr/bin", "HOME=/", "TERM=xterm-256color", "COLORTERM=truecolor", "USER=pessoa", "SHELL=/bin/sh", "TMPDIR=/tmp"];
 
 /// O programa que a pessoa abriu: a pilha dele e o estado
-pub fn comeca(nome: &str, mut texto: &str, origem: String, (inicio, tabela, n): (u64, u64, u64), disco: Option<super::disco::Dados>) -> Option<(u64, Box<Estado>)> {
+pub fn comeca(nome: &str, mut texto: &str, origem: String, carga: &elf::Carga, imagem: Rc<Imagem>, disco: Option<super::disco::Dados>) -> Option<(u64, Box<Estado>)> {
     let bytes = sorte::sorteia::<48>();
     let (mut args, mut ambiente) = (Lista::default(), Lista::default());
     args.poe(nome.as_bytes()).ok()?;
@@ -130,16 +134,16 @@ pub fn comeca(nome: &str, mut texto: &str, origem: String, (inicio, tabela, n): 
     }
     for a in AMBIENTE { ambiente.poe(a.as_bytes()).ok()?; }
     let exe = format!("/bin/{nome}");
-    let rsp = pilha(&args, &ambiente, &exe, inicio, tabela, n, &bytes[..16])?;
+    let rsp = pilha(&args, &ambiente, &exe, carga, &bytes[..16])?;
     Some((rsp, Box::new(Estado {
-        arquivos: arquivos::Tabela::nova()?, disco, tela: teclas::Tela::NOVA, exe, origem,
+        arquivos: arquivos::Tabela::nova()?, disco, tela: teclas::Tela::NOVA, exe, origem, imagem,
         acoes: [[0; 32]; 64], processo: processos::Processo::novo(), sinais: sinais::Sinais::NENHUM, ctrl_c: None,
         sorte: bytes[16..].try_into().ok()?, avisos: Vec::new(),
     })))
 }
 
 /// As strings ficam acima dos vetores. A pagina antes da pilha fica sempre livre.
-fn pilha(args: &Lista, ambiente: &Lista, exe: &str, inicio: u64, tabela: u64, n: u64, semente: &[u8]) -> Option<u64> {
+fn pilha(args: &Lista, ambiente: &Lista, exe: &str, c: &elf::Carga, semente: &[u8]) -> Option<u64> {
     let aleatorio = PILHA_FIM - 16;
     poe_no_programa(aleatorio, semente)?;
     let arquivo = aleatorio - exe.len() as u64 - 1;
@@ -156,7 +160,7 @@ fn pilha(args: &Lista, ambiente: &Lista, exe: &str, inicio: u64, tabela: u64, n:
         v.push(0);
     }
     // PHDR, PHENT, PHNUM, PAGESZ, BASE, ENTRY, ids, HWCAP, SECURE, RANDOM, EXECFN, NULL
-    v.extend([3, tabela, 4, 56, 5, n, 6, QUADRO, 7, 0, 9, inicio,
+    v.extend([3, c.tabela, 4, 56, 5, c.partes, 6, QUADRO, 7, c.carregador, 9, c.entrada,
         11, 1000, 12, 1000, 13, 1000, 14, 1000, 16, __cpuid(1).edx as u64,
         23, 0, 25, aleatorio, 31, arquivo, 0, 0]);
     let rsp = (topo - v.len() as u64 * 8) & !15;
@@ -205,25 +209,22 @@ fn devolve(p: u64, v: &[u64]) -> Resultado {
 // limpa_usuario encontra ali ate os quadros de um mmap ainda em andamento.
 fn pausa() { interrupcoes::sem_interrupcoes(tarefas::confere_vez); }
 
-const LIMITE: u64 = 256 << 20;
-fn paginas(de: u64, fim: u64) -> impl Iterator<Item = u64> {
-    (de..fim).step_by(QUADRO as usize).inspect(move |a| {
-        if *a != de && (*a - de) % (256 * QUADRO) == 0 { pausa(); }
-    })
-}
+const LIMITE: u64 = 256 << 20; // de uma vez, em uma leitura ou escrita
+const MAPA_MAX: u64 = 128 << 30; // de uma vez, em um mapa: so custa o que for tocado
 
 fn faixa(de: u64, tam: u64) -> Resultado {
     if de % QUADRO != 0 { return Err(EINVAL); }
-    if tam > LIMITE { return Err(ENOMEM); }
+    if tam > MAPA_MAX { return Err(ENOMEM); }
     let fim = de.checked_add(tam.next_multiple_of(QUADRO)).ok_or(ENOMEM)?;
-    if de < USUARIO || fim > paginas::FIM || de <= GUARDA && fim > GUARDA { return Err(ENOMEM); }
+    if !paginas::na_faixa(de) || !paginas::na_faixa(fim.max(de + 1) - 1) || de >> 39 != (fim.max(de + 1) - 1) >> 39 || de <= GUARDA && fim > GUARDA { return Err(ENOMEM); }
     Ok(fim)
 }
 
 fn protecao(prot: u64) -> Resultado {
     if prot & !7 != 0 { return Err(EINVAL); }
-    if prot & 6 == 6 { return Err(EACCES); }
     Ok(match prot {
+        // Quem traduz codigo na hora (JavaScript, por exemplo) escreve e executa no mesmo lugar
+        6 | 7 => paginas::CODIGO | ESCRITA,
         0 => SEM_ACESSO,
         2 | 3 => DADOS | ESCRITA,
         1 => DADOS,
@@ -231,82 +232,71 @@ fn protecao(prot: u64) -> Resultado {
     })
 }
 
-// Primeiro reserva os buracos. Um erro, inclusive em MAP_FIXED, deixa as
-// paginas antigas intactas. So na segunda passagem troca e zera as antigas.
-fn mapeia(de: u64, fim: u64, jeito: u64, substitui: bool) -> Resultado {
-    for a in paginas(de, fim) {
-        if paginas::jeito_do_usuario(a).is_some() {
-            if substitui { continue; }
-        } else if paginas::da_ao_usuario(a, NOVA | SEM_ACESSO).is_some() { continue; }
-        for b in paginas(de, a) {
-            if paginas::jeito_do_usuario(b).is_some_and(|j| j & NOVA != 0) { paginas::retira(b); }
-        }
-        return Err(ENOMEM);
-    }
-    for a in paginas(de, fim) {
-        let nova = paginas::jeito_do_usuario(a).unwrap() & NOVA != 0;
-        paginas::protege(a, jeito | ANONIMA, !nova);
-    }
-    Ok(de)
-}
+// Do fim da pilha para cima nao ha mais nada: e onde moram os mapas que o programa nao escolheu
+fn livre(tam: u64) -> Resultado { paginas::buraco(PILHA_FIM + (1 << 30), paginas::FIM, tam).ok_or(ENOMEM) }
 
-fn livre(tam: u64) -> Resultado {
-    let inicio = USUARIO + (1 << 30);
-    let mut de = inicio;
-    for a in paginas(inicio, inicio + (1 << 30)) {
-        if paginas::jeito_do_usuario(a).is_some() { de = a + QUADRO; }
-        if a + QUADRO - de >= tam { return Ok(de); }
+const FIXO: u64 = 0x10;
+const SEM_TROCA: u64 = 0x100000;
+
+// Onde vai um mapa novo: onde o programa mandou, onde ele sugeriu, ou no primeiro buraco
+fn escolhe(a: u64, tam: u64, marcas: u64) -> Resultado {
+    let tam = tam.next_multiple_of(QUADRO);
+    if marcas & (FIXO | SEM_TROCA) == 0 {
+        let a = a & !(QUADRO - 1);
+        return match faixa(a, tam) { Ok(fim) if paginas::pedacos(a, fim).next().is_none() => Ok(a), _ => livre(tam) };
     }
-    Err(ENOMEM)
+    let fim = faixa(a, tam)?;
+    if marcas & SEM_TROCA != 0 && paginas::pedacos(a, fim).next().is_some() { return Err(17); } // EEXIST
+    Ok(a)
 }
 
 fn mmap(a: u64, tam: u64, prot: u64, marcas: u64, fd: u64, offset: u64) -> Resultado {
-    const FIXO: u64 = 0x10;
-    const SEM_TROCA: u64 = 0x100000;
     if tam == 0 || offset % QUADRO != 0 { return Err(EINVAL); }
-    if tam > LIMITE { return Err(ENOMEM); }
-    let tipo = marcas & !(FIXO | SEM_TROCA | 0x20000 | 0x4000);
+    if tam > MAPA_MAX { return Err(ENOMEM); }
+    let tipo = marcas & !(FIXO | SEM_TROCA | 0x20000 | 0x4000 | 0x8000);
     let arquivo = match tipo {
         0x22 => None,
         1 if prot & 2 != 0 => return Err(19), // ENODEV
         1 | 2 => {
             if offset.checked_add(tam).is_none_or(|n| n > i64::MAX as u64) { return Err(EINVAL); }
+            if let Some(im) = arquivos::imagem(fd) {
+                let jeito = protecao(prot)? | if tipo == 1 { paginas::COMPARTILHADA } else { 0 };
+                let de = escolhe(a, tam, marcas)?;
+                paginas::reserva_de(de, faixa(de, tam)?, jeito, im, offset).ok_or(ENOMEM)?;
+                return Ok(de);
+            }
             Some(arquivos::para_mapa(fd)?)
         }
         _ => return Err(EINVAL),
     };
     let jeito = protecao(prot)?;
     let pedido = tam;
-    let fixo = marcas & (FIXO | SEM_TROCA) != 0;
-    let tam = tam.next_multiple_of(QUADRO);
-    let de = if fixo { a } else {
-        let sugestao = a & !(QUADRO - 1);
-        match faixa(sugestao, tam) {
-            Ok(fim) if paginas(sugestao, fim).all(|p| paginas::jeito_do_usuario(p).is_none()) => sugestao,
-            _ => livre(tam)?,
-        }
-    };
+    let de = escolhe(a, tam, marcas)?;
     let fim = faixa(de, tam)?;
-    if marcas & SEM_TROCA != 0 && paginas(de, fim).any(|p| paginas::jeito_do_usuario(p).is_some()) {
-        return Err(17); // EEXIST
-    }
-    let Some(i) = arquivo else { return mapeia(de, fim, jeito, fixo) };
-    mapeia(de, fim, DADOS | ESCRITA, fixo)?;
-    for p in paginas(de, fim) {
+    let Some(i) = arquivo else {
+        paginas::reserva(de, fim, jeito | ANONIMA, pausa).ok_or(ENOMEM)?;
+        return Ok(de);
+    };
+    // A copia entra inteira agora. Se nao couber, o que havia ali ja se foi, como no Linux.
+    paginas::reserva(de, fim, DADOS | ESCRITA, pausa).ok_or(ENOMEM)?;
+    for p in (de..fim).step_by(QUADRO as usize) {
         let pos = offset.checked_add(p - de).ok_or(EINVAL)?;
         let dados = &super::guardados::no(i)?.dados;
-        if let Some(b) = dados.get(pos as usize..) {
-            poe(p, &b[..b.len().min((pedido - (p - de)).min(QUADRO) as usize)])?;
+        let Some(b) = dados.get(pos as usize..).filter(|b| !b.is_empty()) else { break };
+        if poe(p, &b[..b.len().min((pedido - (p - de)).min(QUADRO) as usize)]).is_err() {
+            paginas::esvazia(de, fim, pausa);
+            return Err(ENOMEM);
         }
-        paginas::protege(p, jeito | if tipo == 1 { paginas::COMPARTILHADA } else { 0 }, false);
+        if (p - de) % (256 * QUADRO) == 0 { pausa(); }
     }
+    paginas::muda_jeito(de, fim, |_| jeito | if tipo == 1 { paginas::COMPARTILHADA } else { 0 }, pausa).ok_or(ENOMEM)?;
     Ok(de)
 }
 
 fn munmap(de: u64, tam: u64) -> Resultado {
     if tam == 0 { return Err(EINVAL); }
     let fim = faixa(de, tam).map_err(|_| EINVAL)?;
-    for a in paginas(de, fim) { paginas::retira(a); }
+    paginas::esvazia(de, fim, pausa).ok_or(ENOMEM)?;
     Ok(0)
 }
 
@@ -316,25 +306,32 @@ fn mremap(de: u64, antes: u64, tam: u64, marcas: u64) -> Resultado {
     let fim = faixa(de, antes)?;
     let jeito = paginas::jeito_do_usuario(de).ok_or(EFAULT)?;
     if jeito & ANONIMA == 0 || jeito & SEM_ACESSO != 0 { return Err(EINVAL); }
-    if paginas(de, fim).any(|p| paginas::jeito_do_usuario(p) != Some(jeito)) { return Err(EFAULT); }
-    if tam > LIMITE { return Err(ENOMEM); }
+    if !paginas::inteira(de, fim) || paginas::pedacos(de, fim).any(|r| r.jeito != jeito) { return Err(EFAULT); }
+    if tam > MAPA_MAX { return Err(ENOMEM); }
     let tam = tam.next_multiple_of(QUADRO);
     if de + tam <= fim {
-        for a in paginas(de + tam, fim) { paginas::retira(a); }
+        if de + tam < fim { paginas::esvazia(de + tam, fim, pausa).ok_or(ENOMEM)?; }
         return Ok(de);
     }
-    if faixa(de, tam).is_ok_and(|novo| paginas(fim, novo).all(|p| paginas::jeito_do_usuario(p).is_none())) {
-        mapeia(fim, de + tam, jeito, false)?;
+    if faixa(de, tam).is_ok_and(|novo| paginas::pedacos(fim, novo).next().is_none()) {
+        paginas::reserva(fim, de + tam, jeito, pausa).ok_or(ENOMEM)?;
         return Ok(de);
     }
     if marcas & 1 == 0 { return Err(ENOMEM); }
     let para = livre(tam)?;
-    mapeia(para, para + tam, jeito, false)?;
-    for a in paginas(de, fim) {
-        let (Some(x), Some(y)) = (paginas::do_usuario(a), paginas::do_usuario(para + (a - de))) else { return Err(EFAULT) };
+    paginas::reserva(para, para + tam, jeito, pausa).ok_or(ENOMEM)?;
+    let (mut a, mut n) = (de, 0);
+    while let Some(p) = paginas::presente(a, fim) {
+        let (Some(x), Some(y)) = (paginas::do_usuario(p), paginas::do_usuario(para + (p - de))) else {
+            paginas::esvazia(para, para + tam, pausa);
+            return Err(ENOMEM);
+        };
         unsafe { core::ptr::copy_nonoverlapping(x as *const u8, y as *mut u8, QUADRO as usize); }
-        paginas::retira(a);
+        a = p + QUADRO;
+        n += 1;
+        if n % 256 == 0 { pausa(); }
     }
+    paginas::esvazia(de, fim, pausa).ok_or(ENOMEM)?;
     Ok(para)
 }
 
@@ -342,25 +339,18 @@ fn mprotect(de: u64, tam: u64, prot: u64) -> Resultado {
     let fim = faixa(de, tam)?;
     let jeito = protecao(prot)?;
     // Inclui o RELRO que a musl fecha depois de se realocar.
-    for p in paginas(de, fim) {
-        let j = paginas::jeito_do_usuario(p).ok_or(ENOMEM)?;
-        if j & paginas::COMPARTILHADA != 0 && jeito & ESCRITA != 0 { return Err(EACCES); }
-    }
-    for a in paginas(de, fim) {
-        let antes = paginas::jeito_do_usuario(a).unwrap();
-        paginas::protege(a, jeito | (antes & (ANONIMA | paginas::COMPARTILHADA)), false);
-    }
+    if !paginas::inteira(de, fim) { return Err(ENOMEM); }
+    if jeito & ESCRITA != 0 && paginas::pedacos(de, fim).any(|r| r.jeito & paginas::COMPARTILHADA != 0) { return Err(EACCES); }
+    if de != fim { paginas::muda_jeito(de, fim, |antes| jeito | antes & (ANONIMA | paginas::COMPARTILHADA), pausa).ok_or(ENOMEM)?; }
     Ok(0)
 }
 
 fn madvise(de: u64, tam: u64, dica: u64) -> Resultado {
     let fim = faixa(de, tam)?;
-    if !matches!(dica, 0..=4 | 8 | 14..=17) { return Err(EINVAL); }
-    for a in paginas(de, fim) {
-        let jeito = paginas::jeito_do_usuario(a).ok_or(ENOMEM)?;
-        if matches!(dica, 4 | 8) && jeito & ANONIMA == 0 { return Err(EINVAL); }
-        if dica == 4 { paginas::protege(a, jeito, true); } // MADV_DONTNEED
-    }
+    if !matches!(dica, 0..=4 | 8 | 10..=21) { return Err(EINVAL); }
+    if !paginas::inteira(de, fim) { return Err(ENOMEM); }
+    if matches!(dica, 4 | 8) && paginas::pedacos(de, fim).any(|r| r.jeito & ANONIMA == 0 && r.fonte.is_none()) { return Err(EINVAL); }
+    if dica == 4 { paginas::larga_quadros(de, fim, pausa); } // MADV_DONTNEED
     Ok(0)
 }
 
@@ -369,8 +359,8 @@ fn brk(novo: u64) -> u64 {
     let velho = tarefas::mapa().monte_fim;
     if !(MONTE..=MONTE + LIMITE).contains(&novo) { return velho; }
     let (a, b) = (velho.next_multiple_of(QUADRO), novo.next_multiple_of(QUADRO));
-    if b > a && mapeia(a, b, DADOS | ESCRITA, false).is_err() { return velho; }
-    for p in paginas(b, a) { paginas::retira(p); }
+    if b > a && (paginas::pedacos(a, b).next().is_some() || paginas::reserva(a, b, DADOS | ESCRITA, pausa).is_none()) { return velho; }
+    if b < a && paginas::esvazia(b, a, pausa).is_none() { return velho; }
     tarefas::mapa().monte_fim = novo;
     novo
 }
@@ -381,10 +371,7 @@ fn escreve(p: u64, tam: u64) -> Resultado {
     while i < tam {
         let n = (tam - i).min(b.len() as u64) as usize;
         le_em(p + i, &mut b[..n]).ok_or(EFAULT)?;
-        for c in &mut b[..n] {
-            if !matches!(*c, 32..=126 | 8 | 10 | 13) { *c = if *c == 9 { b' ' } else { b'?' }; }
-        }
-        tarefas::escreve(core::str::from_utf8(&b[..n]).unwrap());
+        teclas::mostra_texto(&b[..n]);
         i += n as u64;
         pausa();
     }
@@ -435,7 +422,7 @@ fn alternativa(nova: u64, velha: u64) -> Resultado {
 fn arch_prctl(ordem: u64, v: u64) -> Resultado {
     match ordem {
         0x1002 => {
-            if !(USUARIO..paginas::FIM).contains(&v) { return Err(EPERM); }
+            if !paginas::na_faixa(v) { return Err(EPERM); }
             unsafe { poe_msr(FS_BASE, v); }
             Ok(0)
         }
@@ -496,10 +483,11 @@ fn aleatorio(p: u64, tam: u64, marcas: u64) -> Resultado {
 fn limite(pid: u64, recurso: u64, novo: u64, velho: u64) -> Resultado {
     if pid != 0 && pid != tarefas::programa().numero { return Err(3); } // ESRCH
     let max = match recurso {
-        2 => LIMITE, 3 => PILHA_TAM, 4 => 0, 6 => processos::MAXIMO as u64, 7 => arquivos::MAX_FD as u64,
+        0 | 1 | 5 | 8 | 9 => u64::MAX, 2 => LIMITE, 3 => PILHA_TAM, 4 => 0, 6 => processos::MAXIMO as u64, 7 => arquivos::MAX_FD as u64,
         _ => return Err(EINVAL),
     };
-    if novo != 0 { return Err(EPERM); }
+    // Os daqui nao mudam. Aceita quem pede o que ja tem, ou menos.
+    if novo != 0 && { let [v, m] = numeros(novo)?; v > m || m != u64::MAX && m > max.max(1 << 20) } { return Err(EPERM); }
     if velho != 0 { devolve(velho, &[max, max])?; }
     Ok(0)
 }
@@ -520,7 +508,8 @@ fn falta(n: u64) -> Resultado {
     let v = &mut estado().avisos;
     if v.len() < 1024 && !v.contains(&n) && v.try_reserve(1).is_ok() {
         v.push(n);
-        tarefas::escreve(&format!("[Linux] chamada {n}{nome} ainda nao implementada\n"));
+        // So na serial: na tela, estragaria o desenho do programa
+        super::serial::bytes(format!("[Linux] chamada {n}{nome} ainda nao implementada\n").as_bytes());
     }
     Err(ENOSYS)
 }
@@ -603,7 +592,30 @@ fn executa(q: &Quadro) -> Resultado {
         34 => sinais::aguarda(None),
         127 => sinais::pendentes(a, b),
         130 => { if b != 8 { return Err(EINVAL); } sinais::aguarda(Some(u64::from_le_bytes(le(a)?))) }
-        157 if a == 15 => { le::<1>(b)?; Ok(0) } // o nome do fio
+        157 => match a {
+            15 => { le::<1>(b)?; Ok(0) } // o nome do fio
+            1 | 4 | 38 => Ok(0), // o que fazer se o pai morrer, se guarda um retrato ao cair, e nunca ganhar poderes
+            3 => Ok(1),
+            39 => Ok(1),
+            _ => Err(EINVAL),
+        },
+        98 => { // quanto ja gastou: o tempo desde que o computador ligou, e a memoria de agora
+            if !matches!(a as i32, -1..=1) { return Err(EINVAL); }
+            let mut v = [0; 18];
+            let t = interrupcoes::agora();
+            (v[0], v[1], v[4]) = (t / 1000, t % 1000 * 1000, paginas::usados() as u64 * 4);
+            devolve(b, &v)
+        }
+        99 => {
+            let (tudo, livre) = (memoria::total() as u64, memoria::livres() as u64);
+            devolve(a, &[interrupcoes::agora() / 1000, 0, 0, 0, tudo, livre, 0, 0, 0, 0, tarefas::PROGRAMAS_MAX as u64, 0, 0, QUADRO])
+        }
+        140 => Ok(20),
+        141 | 142 | 144 => Ok(0),
+        145 => Ok(0),
+        203 => Ok(0), // ha um nucleo so
+        // Com um nucleo, trocar de fio ja poe as escritas em ordem
+        324 => Ok(if a == 0 { 0x1F } else { 0 }),
         202 => fios::futex(a, b as u32, c as u32, d, q.r8, q.r9 as u32),
         204 => fios::nucleos(a, b, c),
         273 => Ok(0),
@@ -628,6 +640,7 @@ fn executa(q: &Quadro) -> Resultado {
         228 => { let t = relogio_ms(a)?; devolve(b, &[t / 1000, t % 1000 * 1_000_000]) }
         229 => { relogio_ms(a)?; if b == 0 { Ok(0) } else { devolve(b, &[0, 1_000_000]) } }
         230 => dorme(a, b, c, d),
+        160 => limite(0, a, b, 0),
         302 => limite(a, b, c, d),
         318 => aleatorio(a, b, c),
         _ => arquivos::executa(q),

@@ -74,11 +74,8 @@ pub fn le_em(de: u64, dados: &mut [u8]) -> Option<()> {
 pub fn confere(de: u64, tam: u64, escrita: bool) -> Option<()> {
     if tam == 0 { return Some(()); }
     let fim = de.checked_add(tam)?;
-    for a in (de & !(QUADRO - 1)..fim).step_by(QUADRO as usize) {
-        let j = paginas::jeito_do_usuario(a)?;
-        if j & paginas::SEM_ACESSO != 0 || escrita && j & ESCRITA == 0 { return None; }
-    }
-    Some(())
+    let pode = |j: u64| j & paginas::SEM_ACESSO == 0 && (!escrita || j & ESCRITA != 0);
+    (paginas::inteira(de, fim) && paginas::pedacos(de, fim).all(|r| pode(r.jeito))).then_some(())
 }
 
 // Escreve so onde o proprio programa poderia escrever
@@ -101,16 +98,21 @@ fn entrega(v: Option<Vec<u8>>, para: u64, cabe: u64) -> Option<u64> {
     Some(v.len() as u64)
 }
 
-/// Poe memoria zerada na faixa do programa, sem gastar a reserva do kernel
+/// Poe memoria zerada na faixa do programa, sem gastar a reserva do kernel. Ela ja entra toda: quem pede sabe se coube.
 fn da_memoria(inicio: u64, fim: u64, jeito: u64) -> Option<()> {
     if (fim - inicio) / QUADRO > super::memoria::livres() as u64 { return None; }
-    for a in (inicio..fim).step_by(QUADRO as usize) {
-        if paginas::da_ao_usuario(a, jeito).is_none() {
-            for b in (inicio..a).step_by(QUADRO as usize) { paginas::retira(b); }
-            return None;
-        }
-    }
-    Some(())
+    paginas::reserva(inicio, fim, jeito, || {})?;
+    if (inicio..fim).step_by(QUADRO as usize).all(|a| paginas::do_usuario(a).is_some()) { return Some(()); }
+    paginas::esvazia(inicio, fim, || {});
+    None
+}
+
+/// O programa usou mais do que o computador tem
+pub fn sem_memoria() -> ! {
+    tarefas::programa().cor = janela::AMARELO;
+    janela_da_tarefa();
+    tarefas::escreve("\n[programa] a memoria do computador acabou\n");
+    termina(Fim::Errou)
 }
 
 /// O programa chamou o kernel
@@ -169,15 +171,14 @@ impl Elf<'_> {
     }
 
     /// Poe o programa na memoria dele e devolve onde ele comeca
-    fn carrega(&self, linux: bool) -> Option<(u64, u64, u64)> {
+    fn carrega(&self) -> Option<u64> {
         const PARTE: u64 = 1;
         const LIGACAO: u64 = 2;
         // ELF, 64 bits, little endian, realocavel, x86-64
         if self.n::<6>(0)? != 0x0102_464C_457F || self.n::<2>(16)? != 3 || self.n::<2>(18)? != 62 { return None; }
         let (onde, passo, quantas) = (self.n::<8>(32)?, self.n::<2>(54)?, self.n::<2>(56)?);
         if passo != 56 || quantas > 1024 { return None; }
-        let fim_tabela = onde.checked_add(passo * quantas)?;
-        let mut tabela = None;
+        onde.checked_add(passo * quantas)?;
         let mut ligacao = None;
         let mut total = 0u64;
         for i in 0..quantas {
@@ -192,24 +193,21 @@ impl Elf<'_> {
             total = total.checked_add(tam)?;
             if fim > TAM_MAX || total > TAM_MAX || tam_arquivo > tam { return None; }
             let dados = self.0.get(usize::try_from(no_arquivo).ok()?..)?.get(..tam_arquivo as usize)?;
-            if no_arquivo <= onde && fim_tabela <= no_arquivo + tam_arquivo {
-                tabela = Some(BASE + inicio + (onde - no_arquivo));
-            }
             let jeito = match marcas & 3 { 1 => CODIGO, 0 => DADOS, 2 => DADOS | ESCRITA, _ => return None };
             for a in (inicio & !(QUADRO - 1)..fim).step_by(QUADRO as usize) {
                 // Duas partes podem dividir uma pagina, se o jeito for o mesmo
                 match paginas::jeito_do_usuario(BASE + a) {
-                    None => da_memoria(BASE + a, BASE + a + QUADRO, jeito)?,
+                    None => paginas::reserva(BASE + a, BASE + a + QUADRO, jeito, || {})?,
                     Some(j) if j == jeito => {}
                     Some(_) => return None,
                 }
             }
             copia(BASE + inicio, dados)?;
         }
-        if !linux { if let Some((onde, tam)) = ligacao { self.realoca(onde, tam)?; } }
+        if let Some((onde, tam)) = ligacao { self.realoca(onde, tam)?; }
         let inicio = self.n::<8>(24)?;
         if inicio >= TAM_MAX || paginas::jeito_do_usuario(BASE + inicio)? != CODIGO { return None; }
-        Some((BASE + inicio, if linux { tabela? } else { 0 }, quantas))
+        Some(BASE + inicio)
     }
 
     // O programa foi feito para o endereco zero: soma BASE nos ponteiros que estao nos dados dele
@@ -237,7 +235,7 @@ impl Elf<'_> {
 }
 
 // So na carga, por cima de paginas que ja sao do programa, mesmo as que ele nao pode escrever
-fn copia(para: u64, dados: &[u8]) -> Option<()> {
+pub fn copia(para: u64, dados: &[u8]) -> Option<()> {
     let mut feito = 0;
     while feito < dados.len() {
         let a = para + feito as u64;
@@ -269,28 +267,15 @@ pub fn de_linux(pasta: &str) -> bool {
     })
 }
 
-/// O tamanho de um programa de Linux que esta em uma pasta
-pub fn instalado(pasta: &str) -> Option<usize> {
-    if !em_pasta(pasta) || !de_linux(pasta) { return None; }
-    Some(disco::acha(&format!("{pasta}/{}", casa::PROGRAMA))?.tam)
-}
-
-/// Um programa de Linux inteiro na faixa dos programas, com a pilha: o comeco, a tabela de partes e quantas sao
-pub fn carrega_linux(dados: &[u8]) -> Option<(u64, u64, u64)> {
-    let r = Elf(dados).carrega(true)?;
-    da_memoria(PILHA_FIM - linux::PILHA_TAM, PILHA_FIM, DADOS | ESCRITA)?;
-    Some(r)
-}
-
 /// Um arquivo, ou a pasta de um programa
 pub fn le(caminho: &str) -> Option<Programa> {
     let c = caminho.trim_matches('/');
     let (acima, ultimo) = c.rsplit_once('/').unwrap_or(("", c));
     let pasta = if em_pasta(c) { Some(c) } else { Some(acima).filter(|a| !a.is_empty() && ultimo.eq_ignore_ascii_case(casa::PROGRAMA) && em_pasta(a)) };
     let arquivo = pasta.map_or(String::from(c), |p| format!("{p}/{}", casa::PROGRAMA));
-    let bytes = disco::le(&arquivo, TAM_MAX as usize)?.0;
-    let nome = String::from(pasta.map_or(ultimo, |p| p.rsplit('/').next().unwrap_or(p)));
     let linux = pasta.is_some_and(de_linux);
+    let bytes = disco::le(&arquivo, if linux { linux::TAM_MAX } else { TAM_MAX as usize })?.0;
+    let nome = String::from(pasta.map_or(ultimo, |p| p.rsplit('/').next().unwrap_or(p)));
     // O apelido 8.3 e o nome longo tem de abrir os mesmos dados.
     let nome = if linux { disco::acha(pasta?)?.nome } else { nome };
     Some(Programa { nome, caminho: pasta.map_or(String::new(), String::from), bytes, linux, guarda: casa::tem_dados(&arquivo) })
@@ -308,12 +293,19 @@ pub fn roda(nome: &str, p: Programa, texto: &str, atras: bool) {
     if linux && !linux::disponivel() { return; }
     let disco = if linux && guarda { disco::Dados::escolhe() } else { None };
     let pronto = if linux {
-        carrega_linux(&arquivo).and_then(|p| {
-            let (rsp, estado) = linux::comeca(nome, texto, caminho, p, disco)?;
-            Some((p.0, rsp, 0, 0, Some(estado)))
+        let im = linux::guarda(format!("{caminho}/{}", casa::PROGRAMA), arquivo);
+        let quem = linux::quem_carrega(&im.dados).map(|c| format!("{caminho}{c}"));
+        let carregador = quem.clone().and_then(linux::do_disco);
+        if let (Some(q), None) = (&quem, &carregador) {
+            diz!("  Falta uma peca deste programa. Ponha ela em {q}");
+            return;
+        }
+        linux::carrega(&im, carregador.as_ref()).and_then(|p| {
+            let (rsp, estado) = linux::comeca(nome, texto, caminho, &p, im, disco)?;
+            Some((p.comeco, rsp, 0, 0, Some(estado)))
         })
     } else {
-        Elf(&arquivo).carrega(false).and_then(|(inicio, ..)| {
+        Elf(&arquivo).carrega().and_then(|inicio| {
             da_memoria(PILHA_FIM - PILHA_TAM, PILHA_FIM, DADOS | ESCRITA)?;
             let texto = &texto.as_bytes()[..texto.len().min(TEXTO_MAX)];
             let onde = PILHA_FIM - TEXTO_MAX as u64;
@@ -321,7 +313,6 @@ pub fn roda(nome: &str, p: Programa, texto: &str, atras: bool) {
             Some((inicio, onde - 8, onde, texto.len() as u64, None))
         })
     };
-    drop(arquivo);
     let Some((inicio, rsp, onde, tam, estado)) = pronto else {
         diz!("  Esse arquivo nao e um programa do tipo esperado, ou nao coube na memoria.");
         unsafe { paginas::limpa_usuario(); }

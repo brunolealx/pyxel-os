@@ -3,7 +3,7 @@ use core::arch::{asm, global_asm};
 use core::mem::size_of;
 use core::ptr::{addr_of, addr_of_mut};
 
-use super::{interrupcoes, janela, linux, programa, tarefas};
+use super::{paginas, interrupcoes, janela, linux, programa, tarefas};
 use crate::diz;
 
 pub const CODIGO: u16 = 0x08;
@@ -50,6 +50,14 @@ pub struct Quadro {
     pub rip: u64, cs: u64, pub rflags: u64, pub rsp: u64, ss: u64,
 }
 
+impl Quadro {
+    /// O comeco de um programa. Nada do kernel sobra nos registradores.
+    pub fn comeco(rip: u64, rsp: u64, rdi: u64, rsi: u64) -> Self {
+        Quadro { r15: 0, r14: 0, r13: 0, r12: 0, r11: 0, r10: 0, r9: 0, r8: 0, rbp: 0, rdi, rsi, rdx: 0, rcx: 0, rbx: 0, rax: 0, vetor: 0, erro: 0,
+            rip, cs: CODIGO_USUARIO as u64, rflags: 0x202, rsp, ss: DADOS_USUARIO as u64 }
+    }
+}
+
 // Uma entrada por vetor, de 16 bytes. Onde o processador nao empilha um codigo de erro, vai um zero.
 // O alvo UEFI nao usa SSE, entao bastam os registradores comuns.
 global_asm!(
@@ -78,10 +86,27 @@ global_asm!(
     "pushq %rax", "pushq %rbx", "pushq %rcx", "pushq %rdx", "pushq %rsi", "pushq %rdi", "pushq %rbp",
     "pushq %r8", "pushq %r9", "pushq %r10", "pushq %r11", "pushq %r12", "pushq %r13", "pushq %r14", "pushq %r15",
     "cld",
+    // Quem roda na faixa de baixo tem outra tabela, e entra aqui pelo endereco alto. Volta tudo para o do kernel.
+    "movq {kernel}(%rip), %rcx",
+    "testq %rcx, %rcx", "jz 1f",
+    "movq %cr3, %rax", "cmpq %rcx, %rax", "je 1f",
+    "movq %rcx, %cr3",
+    "1:",
+    "btrq $45, %rsp",
+    "leaq 2f(%rip), %rax", "btrq $45, %rax", "jmpq *%rax",
+    "2:",
     "movq %rsp, %rdi",
     "call {trata}",
     ".globl pyxel_retoma",
-    "pyxel_retoma:", // um fio novo comeca por aqui
+    "pyxel_retoma:", // um programa ou fio novo comeca por aqui
+    "testb $3, 144(%rsp)", "jz 4f", // o cs: so a volta para um programa troca a tabela
+    "movq {volta}(%rip), %rax",
+    "testq %rax, %rax", "jz 4f",
+    "btsq $45, %rsp",
+    "leaq 3f(%rip), %rcx", "btsq $45, %rcx", "jmpq *%rcx",
+    "3:",
+    "movq %rax, %cr3",
+    "4:",
     "popq %r15", "popq %r14", "popq %r13", "popq %r12", "popq %r11", "popq %r10", "popq %r9", "popq %r8",
     "popq %rbp", "popq %rdi", "popq %rsi", "popq %rdx", "popq %rcx", "popq %rbx", "popq %rax",
     "addq $16, %rsp",
@@ -89,7 +114,7 @@ global_asm!(
     "iretq",
     usuario = sym linux::RSP_USUARIO, pilha = sym linux::PILHA,
     ss = const DADOS_USUARIO, cs = const CODIGO_USUARIO,
-    trata = sym trata,
+    trata = sym trata, kernel = sym paginas::CR3_KERNEL, volta = sym paginas::CR3_NA_VOLTA,
     quantas = const 256,
     options(att_syntax)
 );
@@ -119,7 +144,7 @@ extern "sysv64" fn trata(q: &mut Quadro) {
         return if linux { linux::chamada(q) } else { programa::chamada(q) };
     }
     // Um rsp nao canonico pode falhar no proprio iretq, ainda na pilha segura.
-    if matches!(q.vetor, 12 | 13) && q.rip == addr_of!(pyxel_volta) as u64 && !tarefas::no_terminal() {
+    if matches!(q.vetor, 12 | 13) && q.rip & !paginas::ALTO == addr_of!(pyxel_volta) as u64 && !tarefas::no_terminal() {
         programa::errou(q, nome(q.vetor), None);
     }
     if q.vetor >= interrupcoes::VETOR {
@@ -138,6 +163,11 @@ extern "sysv64" fn trata(q: &mut Quadro) {
     // Estes tres sao do proprio computador, mesmo que cheguem durante um programa
     if do_programa && !matches!(q.vetor, 2 | 8 | 18) {
         let onde = (q.vetor == 14).then(endereco);
+        match onde.and_then(|a| paginas::tocou(a, q.erro)) {
+            Some(true) => return,
+            Some(false) => programa::sem_memoria(),
+            None => {}
+        }
         if linux::sinais::erro(q, onde) { return; }
         programa::errou(q, nome(q.vetor), onde);
     }
@@ -166,15 +196,16 @@ extern "sysv64" fn trata(q: &mut Quadro) {
 }
 
 /// # Safety
-/// So depois de sair da UEFI, com as interrupcoes desligadas, e uma vez so.
-pub unsafe fn instala() {
-    let tss = addr_of!(TSS) as u64;
-    for i in 0..COM_PILHA.len() { (*addr_of_mut!(TSS)).ist[i] = addr_of!(PILHAS) as u64 + ((i + 1) * PILHA_TAM) as u64; }
+/// So depois de sair da UEFI, com as interrupcoes desligadas. `alto` e zero na primeira vez, e `paginas::ALTO` depois
+/// que as tabelas do kernel estao em uso: o processador tem de achar tudo isto em qualquer das duas tabelas.
+pub unsafe fn instala(alto: u64) {
+    let tss = addr_of!(TSS) as u64 | alto;
+    for i in 0..COM_PILHA.len() { (*addr_of_mut!(TSS)).ist[i] = (addr_of!(PILHAS) as u64 + ((i + 1) * PILHA_TAM) as u64) | alto; }
     let limite = size_of::<Tss>() as u64 - 1;
     let gdt = &mut *addr_of_mut!(GDT);
     gdt[3] = limite | (tss & 0xFF_FFFF) << 16 | 0x89 << 40 | (tss >> 24 & 0xFF) << 56;
     gdt[4] = tss >> 32;
-    let p = Ponteiro { limite: size_of::<[u64; 7]>() as u16 - 1, base: addr_of!(GDT) as u64 };
+    let p = Ponteiro { limite: size_of::<[u64; 7]>() as u16 - 1, base: addr_of!(GDT) as u64 | alto };
     asm!(
         "lgdt [{p}]",
         "push {cs}",
@@ -188,7 +219,7 @@ pub unsafe fn instala() {
         ds = in(reg) DADOS as u32, tss = in(reg) TSS_SEL as u32,
     );
 
-    let entradas = addr_of!(pyxel_entradas) as u64;
+    let entradas = addr_of!(pyxel_entradas) as u64 | alto;
     let idt = &mut *addr_of_mut!(IDT);
     for (i, porta) in idt.iter_mut().enumerate() {
         let e = entradas + i as u64 * 16;
@@ -197,6 +228,6 @@ pub unsafe fn instala() {
             meio: (e >> 16) as u16, alto: (e >> 32) as u32, zero: 0,
         };
     }
-    let p = Ponteiro { limite: size_of::<[Porta; 256]>() as u16 - 1, base: addr_of!(IDT) as u64 };
+    let p = Ponteiro { limite: size_of::<[Porta; 256]>() as u16 - 1, base: addr_of!(IDT) as u64 | alto };
     asm!("lidt [{}]", in(reg) &p, options(readonly, nostack, preserves_flags));
 }

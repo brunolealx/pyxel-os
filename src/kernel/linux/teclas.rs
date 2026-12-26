@@ -8,6 +8,7 @@ const ENTER_VIRA_LINHA: u32 = 0x100; // ICRNL
 const AVISA: u32 = 1; // ISIG
 const LINHA: u32 = 2; // ICANON
 const MOSTRA: u32 = 8; // ECHO
+const SOBRA: usize = 8; // uma tecla pode virar varias letras
 
 pub struct Tela { linha: [u8; 1024], fim: usize, pronta: bool, modo: [u32; 4], letras: [u8; 20], pub grupo: u64 }
 impl Tela {
@@ -24,7 +25,30 @@ fn tela() -> &'static mut Tela { &mut tarefas::tarefa(tarefas::familia()).linux.
 /// Se o Ctrl+C e o Ctrl+Z chegam ao programa como letras. Uma interrupcao pergunta.
 pub fn so_letras(e: &Estado) -> bool { e.tela.modo[3] & AVISA == 0 }
 
-fn mostra(s: &str) { if tela().modo[3] & MOSTRA != 0 { tarefas::escreve(s); } }
+fn mostra(s: &str) { if tela().modo[3] & MOSTRA != 0 { mostra_texto(s.as_bytes()); } }
+
+/// O que o programa escreveu. Se ele fez uma pergunta ao terminal, a resposta entra como se fosse digitada.
+pub fn mostra_texto(b: &[u8]) {
+    let m = tela().modo[1];
+    let r = tarefas::escreve_do_linux(b, m & 5 == 5); // OPOST e ONLCR
+    let t = tela();
+    if t.fim + r.len() < t.linha.len() {
+        t.linha[t.fim..t.fim + r.len()].copy_from_slice(&r);
+        t.fim += r.len();
+    }
+}
+
+// As teclas que nao sao letras, como um terminal comum manda
+fn da_tecla(c: u8) -> &'static [u8] {
+    use crate::kernel::teclado::*;
+    let setas = janela::setas_de_programa();
+    match c {
+        CIMA => if setas { b"\x1bOA" } else { b"\x1b[A" }, BAIXO => if setas { b"\x1bOB" } else { b"\x1b[B" },
+        DIREITA => if setas { b"\x1bOC" } else { b"\x1b[C" }, ESQUERDA => if setas { b"\x1bOD" } else { b"\x1b[D" },
+        COMECO => b"\x1b[H", FIM => b"\x1b[F", APAGA => b"\x1b[3~", PAGINA_CIMA => b"\x1b[5~", PAGINA_BAIXO => b"\x1b[6~",
+        _ => b"",
+    }
+}
 
 fn tecla(c: u8) {
     let t = tela();
@@ -51,7 +75,15 @@ fn tecla(c: u8) {
 
 fn crua(c: u8) {
     let t = tela();
-    if t.fim == t.linha.len() { return; }
+    if t.fim + SOBRA > t.linha.len() { return; }
+    if (128..=139).contains(&c) {
+        let s = da_tecla(c);
+        t.linha[t.fim..t.fim + s.len()].copy_from_slice(s);
+        t.fim += s.len();
+        return;
+    }
+    // A tecla de apagar manda o que os terminais de hoje mandam
+    let c = if c == 8 { 127 } else { c };
     let c = if c == b'\r' && t.modo[0] & ENTER_VIRA_LINHA != 0 { b'\n' } else { c };
     t.linha[t.fim] = c;
     t.fim += 1;
@@ -62,7 +94,7 @@ fn por_linha() -> bool { tela().modo[3] & LINHA != 0 }
 
 /// Se um read volta na hora. Tira da fila do teclado o que ja chegou.
 pub fn tem_entrada() -> bool {
-    while tarefas::na_frente() && !(por_linha() && tela().pronta) && tela().fim < tela().linha.len() - 1 {
+    while tarefas::na_frente() && !(por_linha() && tela().pronta) && tela().fim + SOBRA <= tela().linha.len() {
         let Some(c) = interrupcoes::letra_pronta() else { break };
         if por_linha() { tecla(c) } else { crua(c) }
     }

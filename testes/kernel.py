@@ -363,10 +363,22 @@ def disco_do_windows(t, setor=512):
 
 def compila_linux():
     LINUX.mkdir(parents=True, exist_ok=True)
-    for fonte in (RAIZ / "testes/linux").glob("*.rs"):
-        opcoes = ["-C", "panic=abort", "-C", "link-self-contained=no"] if fonte.stem == "testa" else []
+    def compila(fonte, nome, *opcoes):
         subprocess.run(["rustc", "--edition", "2021", "-O", "--target", "x86_64-unknown-linux-musl", "-C", "linker=rust-lld", "-C", "strip=symbols",
-                        *opcoes, fonte, "-o", LINUX / f"{fonte.stem}-linux"], check=True)
+                        *opcoes, RAIZ / f"testes/linux/{fonte}.rs", "-o", LINUX / nome], check=True)
+    for fonte in (RAIZ / "testes/linux").glob("*.rs"):
+        compila(fonte.stem, f"{fonte.stem}-linux", *(["-C", "panic=abort", "-C", "link-self-contained=no"] if fonte.stem in ("testa", "peca") else []))
+    # Os mesmos programas, feitos para morar em um endereco fixo, onde o kernel ve a memoria de verdade
+    for fonte in ("fios", "memoria", "sinais", "ola"):
+        compila(fonte, f"{fonte}-fixo", "-C", "relocation-model=static")
+    # Um que pede outro para o carregar, como os que usam bibliotecas: a parte que so fala da pilha vira esse pedido
+    b = bytearray((LINUX / "ola-fixo").read_bytes())
+    tabela, quantas = int.from_bytes(b[32:40], "little"), int.from_bytes(b[56:58], "little")
+    onde = next(p for p in range(tabela, tabela + quantas * 56, 56) if b[p:p + 4] == bytes.fromhex("51e57464"))
+    pedido = b"/lib/peca.so\0"
+    b[onde:onde + 56] = struct.pack("<IIQQQQQQ", 3, 4, len(b), 0, 0, len(pedido), len(pedido), 1)
+    (LINUX / "ola-pecas").write_bytes(b + pedido)
+    (LINUX / "ola-sem-peca").write_bytes(b + pedido)
 
 
 QUADROS = ("memoria quadros", r"\n  \d+ quadros livres\r\npyxel> ")
@@ -383,7 +395,7 @@ def confere_linux(nome, texto):
     if re.search(r"\[Linux\] chamada (2|40|257|326) ", texto):
         erros.append("aviso de chamada de arquivos")
     # Estes saem com um codigo de proposito
-    if "terminou com o codigo" in texto and not re.search("fios|sinais|processos", nome) or "Pyxel parado" in texto:
+    if "terminou com o codigo" in texto and not re.search("fios|sinais|processos|memoria", nome) or "Pyxel parado" in texto:
         erros.append("erro ao executar o programa")
     return erros
 
@@ -603,6 +615,16 @@ CASOS = {
     "programa Linux na internet": ("none", [("kernel", "pyxel> "), ("start rede-linux fora @ECO", r"nameserver 10\.0\.2\.3\r\ntres conversas la fora certas\r\npyxel> $", (0, 60)), QUADROS,
         ("start rede-linux nome pyxel.teste", r"pyxel.teste fica em \[10\.0\.2\.2\]\r\npyxel> $"), ("start rede-linux nome nada.teste", r"nao achei: .*\r\npyxel> $"),
         ("start rede-linux fora @ECO", r"tres conversas la fora certas\r\npyxel> $", (0, 60)), QUADROS, ("prova memoria", "memoria certa")], SAIU),
+    "programa Linux memoria": ("none", [("kernel", "pyxel> "), ("start memoria-linux", r"memoria do Linux certa\r\npyxel> $"), QUADROS,
+        ("start memoria-linux", r"reserva enorme certa\r\nreserva aos poucos certa\r\ncodigo na hora certo\r\nmudanca certa\r\nfios e filho certos\r\nmemoria do Linux certa\r\npyxel> $"),
+        ("start memoria-linux pilha", r"desceu 6000\r\npyxel> $"), ("start memoria-linux gasta", r"gastando\r\n(.*\n)*.*a memoria do computador acabou(.*\n)*.*pyxel> $"),
+        ("start ola", "Ola, Bruno!"), QUADROS, ("prova memoria", "memoria certa")], SAIU),
+    "programa Linux endereco fixo": ("none", [("kernel", "pyxel> "), ("start fios-fixo", r"fios do Linux certos\r\npyxel> $"), QUADROS,
+        ("start memoria-fixo", r"memoria do Linux certa\r\npyxel> $"), ("start sinais-fixo", r"sinais do Linux certos\r\npyxel> $"), ("start memoria-fixo pilha", r"desceu 6000\r\npyxel> $"),
+        ("start ola-pecas um", r"\na peca abre\r\nOla do Linux, soma 15\r\narg ola-pecas\r\narg um\r\npyxel> $"), ("start ola-sem-peca", "Falta uma peca deste programa.*programas/ola-sem-peca/lib/peca.so"),
+        ("start fios-fixo &", r"numero 1\](.*\n)*.*1 fios-fixo terminou"), ("start ola", "Ola, Bruno!"), QUADROS, ("prova memoria", "memoria certa")], SAIU),
+    "programa Linux desenha na tela": ("std", [(None, "pyxel> "), ("start tela-linux", "aperte enter"), ("x", r"tela do Linux certa\r\n.*pyxel> $"), QUADROS,
+        ("start tela-linux", "aperte enter"), ("x", r"tela do Linux certa\r\n.*pyxel> $"), ("start ola", "Ola, Bruno!"), QUADROS, ("limpar", "pyxel> ")], SAIU),
     "programa Linux Ctrl+C": ("none", [("kernel", "pyxel> "), ("programas", r"ola-linux  \(Linux\)(.*\n)*pyxel> "), QUADROS,
         ("start testa-linux laco", "no laco"), ("\x03", r"testa-linux parado\]\r\npyxel> "),
         ("start testa-linux teclado", "teclado> "), ("\x03", r"testa-linux parado\]\r\npyxel> "),
@@ -1174,6 +1196,8 @@ def roda(nome):
                     (pasta / f.name).mkdir()
                     shutil.copy(f, pasta / f.name / "programa")
                     (pasta / f.name / "ficha.txt").write_text("para = linux\n")
+                (pasta / "ola-pecas/lib").mkdir()
+                shutil.copy(LINUX / "peca-linux", pasta / "ola-pecas/lib/peca.so")
             Path(t, "disco/curto.txt").write_text("so isto\n")
             if "enorme" in nome:
                 with open(pasta / "enorme", "wb") as f:

@@ -129,7 +129,7 @@ fn herda(pai: u64, divide: bool) -> Resultado<Box<Estado>> {
     let sorte = hmac(&e.sorte, &[b"filho"]);
     e.sorte = hmac(&e.sorte, &[b"pai"]);
     novo.write(Estado {
-        arquivos: e.arquivos.herda()?, disco: e.disco, tela: teclas::Tela::NOVA, exe, origem,
+        arquivos: e.arquivos.herda()?, disco: e.disco, tela: teclas::Tela::NOVA, exe, origem, imagem: e.imagem.clone(),
         acoes: e.acoes, processo, sinais: sinais::Sinais::NENHUM, ctrl_c: None, sorte, avisos: Vec::new(),
     });
     Ok(unsafe { novo.assume_init() })

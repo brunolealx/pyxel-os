@@ -1,7 +1,7 @@
 // Arquivos que nao existem no disco e que os programas de Linux esperam: o endereco de quem sabe os nomes dos sites,
 // quem e a pessoa, e como esta o computador. So para ler, e feitos na hora em que sao abertos.
 use super::*;
-use crate::kernel::{memoria, tomadas};
+use crate::kernel::tomadas;
 
 pub const NOMES: &str = "/etc/resolv.conf";
 
