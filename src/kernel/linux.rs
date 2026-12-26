@@ -8,7 +8,7 @@ use alloc::{boxed::Box, format, string::String, vec::Vec};
 use core::arch::{asm, x86_64::__cpuid};
 use super::falhas::{self, Quadro};
 use super::memoria::QUADRO;
-use super::paginas::{self, ANONIMA, DADOS, ESCRITA, SEM_ACESSO, USUARIO};
+use super::paginas::{self, ANONIMA, DADOS, ESCRITA, SEM_ACESSO};
 use super::programa::{confere, le_em, poe_no_programa, MONTE, PILHA_FIM};
 use super::tarefas::{self, Espera, Fim};
 pub use abre::Lista;
@@ -53,7 +53,7 @@ pub fn disponivel() -> bool {
 pub unsafe fn instala() {
     if !tem_syscall() { return; }
     poe_msr(0xC000_0081, (falhas::CODIGO as u64) << 32 | ((falhas::CODIGO_USUARIO - 16) as u64) << 48);
-    poe_msr(0xC000_0082, falhas::pyxel_syscall as *const () as u64);
+    poe_msr(0xC000_0082, falhas::pyxel_syscall as *const () as u64 | paginas::ALTO);
     poe_msr(0xC000_0084, 0x47700); // TF, IF, DF, IOPL, NT, AC
     poe_msr(EFER, le_msr(EFER) | 1);
 }
@@ -212,7 +212,7 @@ fn faixa(de: u64, tam: u64) -> Resultado {
     if de % QUADRO != 0 { return Err(EINVAL); }
     if tam > MAPA_MAX { return Err(ENOMEM); }
     let fim = de.checked_add(tam.next_multiple_of(QUADRO)).ok_or(ENOMEM)?;
-    if de < USUARIO || fim > paginas::FIM || de <= GUARDA && fim > GUARDA { return Err(ENOMEM); }
+    if !paginas::na_faixa(de) || !paginas::na_faixa(fim.max(de + 1) - 1) || de >> 39 != (fim.max(de + 1) - 1) >> 39 || de <= GUARDA && fim > GUARDA { return Err(ENOMEM); }
     Ok(fim)
 }
 
@@ -413,7 +413,7 @@ fn alternativa(nova: u64, velha: u64) -> Resultado {
 fn arch_prctl(ordem: u64, v: u64) -> Resultado {
     match ordem {
         0x1002 => {
-            if !(USUARIO..paginas::FIM).contains(&v) { return Err(EPERM); }
+            if !paginas::na_faixa(v) { return Err(EPERM); }
             unsafe { poe_msr(FS_BASE, v); }
             Ok(0)
         }

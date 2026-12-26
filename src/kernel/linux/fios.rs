@@ -18,7 +18,7 @@ pub fn clone(q: &Quadro) -> Resultado {
     let mut novo = Fio::NOVO;
     novo.mascara = fio().mascara;
     novo.fs = if marcas & TLS != 0 { tls } else { unsafe { le_msr(FS_BASE) } };
-    if novo.fs != 0 && !(USUARIO..paginas::FIM).contains(&novo.fs) { return Err(EPERM); }
+    if novo.fs != 0 && !paginas::na_faixa(novo.fs) { return Err(EPERM); }
     if marcas & AVISA_PAI != 0 { confere(pai, 4, true).ok_or(EFAULT)?; }
     if marcas & AVISA_FILHO != 0 { confere(filho, 4, true).ok_or(EFAULT)?; }
     if marcas & LIMPA != 0 { novo.tid = filho; }

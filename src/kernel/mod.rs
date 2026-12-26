@@ -212,7 +212,7 @@ pub fn comando(sis: &Sistema, resto: &[u8]) {
     diz!("\n[kernel] fora da UEFI");
     let partida = Partida { mapa, quadro, prova };
     unsafe {
-        falhas::instala();
+        falhas::instala(0);
         diz!("[kernel] GDT, TSS e IDT proprias");
         // `assume` copia a partida antes de a pilha antiga ser reaproveitada
         asm!(
@@ -250,6 +250,7 @@ unsafe extern "sysv64" fn assume(partida: *const Partida) -> ! {
     diz!("[kernel] pilha propria");
     memoria::instala(&mapa);
     paginas::instala(&mapa, quadro.as_ref(), guardas());
+    falhas::instala(paginas::ALTO);
     tarefas::instala();
     linux::instala();
     diz!("[kernel] tabelas de pagina proprias");

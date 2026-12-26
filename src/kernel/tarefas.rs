@@ -147,8 +147,8 @@ pub fn processos(f: usize) -> impl Iterator<Item = usize> {
 }
 pub fn na_frente() -> bool { familia() == FRENTE.load(Relaxed) }
 
-// `troca` guarda uma tarefa na pilha dela e retoma a outra. Uma nova comeca por `pyxel_comeca`, com a
-// pilha que `abre` montou.
+// `troca` guarda uma tarefa na pilha dela e retoma a outra. Uma nova comeca por `pyxel_retoma`, com o
+// quadro que `comeca` montou.
 global_asm!(
     "pyxel_troca:", // rdi = onde guardar a pilha desta, rsi = a pilha da outra
     "push rbx", "push rbp", "push r12", "push r13", "push r14", "push r15",
@@ -156,16 +156,9 @@ global_asm!(
     "mov rsp, rsi",
     "pop r15", "pop r14", "pop r13", "pop r12", "pop rbp", "pop rbx",
     "ret",
-    "pyxel_comeca:", // rbx = texto, rbp = tamanho do texto
-    "mov rdi, rbx", "mov rsi, rbp",
-    // Nada do kernel sobra nos registradores
-    "xor eax, eax", "xor ebx, ebx", "xor ecx, ecx", "xor edx, edx", "xor ebp, ebp",
-    "xor r8d, r8d", "xor r9d, r9d", "xor r10d, r10d", "xor r11d, r11d",
-    "iretq",
 );
 extern "sysv64" {
     fn pyxel_troca(guarda: *mut u64, outra: u64);
-    fn pyxel_comeca();
 }
 
 /// Prepara o processador para guardar as contas de cada tarefa.
@@ -268,7 +261,7 @@ unsafe fn muda(de: usize, para: usize) {
     asm!("fxrstor64 [{}]", in(reg) &b.fpu, options(nostack));
     let (antes, depois) = (tarefa(a.grupo).vm, tarefa(b.grupo).vm);
     if antes != depois { memoria(antes).espaco = paginas::troca_espaco(take(&mut memoria(depois).espaco)); }
-    let topo = if para == TERMINAL { 0 } else { pilha(para) + size_of::<Pilha>() as u64 };
+    let topo = if para == TERMINAL { 0 } else { (pilha(para) + size_of::<Pilha>() as u64) | paginas::ALTO };
     falhas::pilha_das_interrupcoes().write_unaligned(topo);
     linux::muda(topo, &mut a.fio, &b.fio);
     ATUAL.store(para, Relaxed);
@@ -314,18 +307,21 @@ fn grupo_de(i: usize) -> usize { tarefa(i).grupo }
 pub fn vaga() -> Option<usize> { if abertas().count() < PROGRAMAS_MAX { livres().next() } else { None } }
 fn livres() -> impl DoubleEndedIterator<Item = usize> { (1..MAX).filter(|&i| !tarefa(i).viva) }
 
+// Monta a pilha da vaga `i`: o que `pyxel_troca` tira, e depois o caminho de volta de uma chamada
+unsafe fn comeca(i: usize, quadro: Quadro) -> u64 {
+    let rsp = pilha(i) + (size_of::<Pilha>() - size_of::<Quadro>() - 7 * 8) as u64;
+    (rsp as *mut [u64; 7]).write([0, 0, 0, 0, 0, 0, falhas::pyxel_retoma as *const () as u64]);
+    ((rsp + 7 * 8) as *mut Quadro).write(quadro);
+    rsp
+}
+
 /// O programa que esta montado na faixa dos programas vira a tarefa `i`.
 ///
 /// # Safety
 /// `i` veio de `vaga`, e os enderecos sao do programa.
 pub unsafe fn abre(i: usize, nome: &str, inicio: u64, pilha_dele: u64, texto: u64, tam: u64, monte: u64, linux: Option<Box<linux::Estado>>, guarda: bool) {
     tomadas::prepara();
-    let rsp = pilha(i) + (size_of::<Pilha>() - 12 * 8) as u64;
-    // O que `pyxel_troca` tira, e depois o que o `iretq` tira
-    (rsp as *mut [u64; 12]).write([
-        0, 0, 0, 0, tam, texto, pyxel_comeca as *const () as u64,
-        inicio, falhas::CODIGO_USUARIO as u64, 0x202, pilha_dele, falhas::DADOS_USUARIO as u64,
-    ]);
+    let rsp = comeca(i, Quadro::comeco(inicio, pilha_dele, texto, tam));
     let numero = NUMERO.fetch_add(1, Relaxed) + 1;
     let mut linux = linux;
     if let Some(e) = &mut linux { e.processo.grupo = numero; e.processo.sessao = numero; }
@@ -343,12 +339,7 @@ pub fn abre_fio(quadro: Quadro, fio: linux::Fio) -> Option<usize> {
     let mut nome = String::new();
     nome.try_reserve_exact(programa().nome.len()).ok()?;
     nome.push_str(&programa().nome);
-    let rsp = pilha(i) + (size_of::<Pilha>() - size_of::<Quadro>() - 7 * 8) as u64;
-    unsafe {
-        // O que `pyxel_troca` tira, e depois o caminho de volta de uma chamada
-        (rsp as *mut [u64; 7]).write([0, 0, 0, 0, 0, 0, falhas::pyxel_retoma as *const () as u64]);
-        ((rsp + 7 * 8) as *mut Quadro).write(quadro);
-    }
+    let rsp = unsafe { comeca(i, quadro) };
     let t = tarefa(i);
     *t = Tarefa { viva: true, grupo: grupo(), familia: familia(), nome, rsp, fio, guarda: programa().guarda, numero: NUMERO.fetch_add(1, Relaxed) + 1, ..Tarefa::nova() };
     // As contas so mudam quando um programa roda: ainda sao as deste

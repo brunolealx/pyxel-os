@@ -35,6 +35,34 @@ pub const ANONIMA: u64 = 1 << 11;
 // Bit de software acima do endereco fisico: MAP_SHARED so para leitura.
 pub const COMPARTILHADA: u64 = 1 << 52;
 
+/// Um programa feito para um endereco fixo mora na faixa de baixo, onde o kernel ve a memoria de verdade. Enquanto um
+/// desses roda, o processador usa uma tabela so dele. O kernel aparece nas duas tambem com este bit ligado, e e por
+/// esse outro endereco que se entra e sai dele: `pyxel_comum`, em falhas.rs, troca a tabela.
+pub const ALTO: u64 = 1 << 45;
+pub const BAIXO_INICIO: u64 = 0x1_0000;
+pub const BAIXO_FIM: u64 = 1 << 39;
+static mut RAIZ_DO_PROGRAMA: u64 = 0;
+static mut CR3_DO_PROGRAMA: u64 = 0;
+/// A do kernel, e a de quem vai rodar agora. Zero: serve a do kernel.
+pub static mut CR3_KERNEL: u64 = 0;
+pub static mut CR3_NA_VOLTA: u64 = 0;
+static mut BAIXO: bool = false;
+
+/// Se o programa montado agora mora na faixa de baixo
+pub fn baixo() -> bool { unsafe { BAIXO } }
+/// Se este endereco pode ser do programa montado agora
+pub fn na_faixa(a: u64) -> bool { (USUARIO..FIM).contains(&a) || baixo() && (BAIXO_INICIO..BAIXO_FIM).contains(&a) }
+
+// A tabela de cima em que esse endereco do programa mora
+fn raiz_de(a: u64) -> Option<u64> {
+    match a >> 39 { 0 if baixo() => Some(unsafe { RAIZ_DO_PROGRAMA }), n if n == USUARIO >> 39 => Some(unsafe { EM_USO.0 }), _ => None }
+}
+// As duas tabelas mostram a mesma faixa dos programas
+unsafe fn espelha() {
+    *(RAIZ_DO_PROGRAMA as *mut u64).add(USUARIO_ENTRADA) = *(EM_USO.0 as *const u64).add(USUARIO_ENTRADA);
+    CR3_NA_VOLTA = if BAIXO { CR3_DO_PROGRAMA } else { 0 };
+}
+
 extern "C" { static __ImageBase: u8; }
 
 // A tabela de cima (de 4 niveis) e o que ja vai em toda pagina de dados
@@ -44,8 +72,8 @@ static mut DO_USUARIO: usize = 0;
 
 /// A memoria de um programa que nao esta na faixa dos programas agora
 #[derive(Default)]
-pub struct Espaco { entrada: u64, pub quadros: usize, regioes: Vec<Regiao> }
-impl Espaco { pub const VAZIO: Self = Espaco { entrada: 0, quadros: 0, regioes: Vec::new() }; }
+pub struct Espaco { entrada: u64, embaixo: u64, baixo: bool, pub quadros: usize, regioes: Vec<Regiao> }
+impl Espaco { pub const VAZIO: Self = Espaco { entrada: 0, embaixo: 0, baixo: false, quadros: 0, regioes: Vec::new() }; }
 
 /// O que o programa pode usar, e como. So vira memoria de verdade, pagina por pagina, quando ele toca: pedir muito e
 /// usar pouco nao custa nada. Em ordem, sem uma por cima da outra, e as vizinhas iguais sao uma so.
@@ -123,6 +151,7 @@ pub fn reserva(de: u64, fim: u64, jeito: u64, pausa: fn()) -> Option<()> {
     if pedacos(de, fim).next().is_some() { esvazia(de, fim, pausa)?; folga()?; }
     let i = da_vez(de);
     regioes().insert(i, Regiao { de, fim, jeito });
+    if de < BAIXO_FIM { unsafe { BAIXO = true; espelha(); } }
     junta(i, i + 1);
     Some(())
 }
@@ -147,7 +176,7 @@ pub fn muda_jeito(de: u64, fim: u64, novo: impl Fn(u64) -> u64, pausa: fn()) -> 
 // A proxima pagina que ja virou memoria. Pula de uma vez o que nem tabela tem.
 pub fn presente(mut a: u64, fim: u64) -> Option<u64> {
     'busca: while a < fim {
-        let mut t = unsafe { EM_USO.0 };
+        let mut t = raiz_de(a)?;
         for nivel in (0..4).rev() {
             let e = unsafe { *(t as *const u64).add((a >> (12 + 9 * nivel) & 511) as usize) };
             if e & EXISTE == 0 {
@@ -253,9 +282,8 @@ pub unsafe fn garante(inicio: u64, tam: u64) {
 
 // A entrada da pagina de um programa, se existir
 fn entrada_do_usuario(a: u64) -> Option<*mut u64> {
-    if a >> 39 != USUARIO >> 39 { return None; }
     unsafe {
-        let mut t = EM_USO.0;
+        let mut t = raiz_de(a)?;
         for nivel in (0..4).rev() {
             let e = (t as *mut u64).add((a >> (12 + 9 * nivel) & 511) as usize);
             if *e & EXISTE == 0 { return None; }
@@ -289,9 +317,9 @@ pub fn apertado() -> bool { memoria::livres() < RESERVA + 512 }
 
 /// Um quadro zerado e ate tres tabelas. Nao ha troca de tarefa no meio.
 fn da_ao_usuario(a: u64, jeito: u64) -> Option<()> {
-    if a >> 39 != USUARIO >> 39 || memoria::livres() < RESERVA + 4 { return None; }
+    if memoria::livres() < RESERVA + 4 { return None; }
     unsafe {
-        let mut t = EM_USO.0;
+        let mut t = raiz_de(a)?;
         for nivel in (1..4).rev() {
             let e = (t as *mut u64).add((a >> (12 + 9 * nivel) & 511) as usize);
             if *e & EXISTE == 0 { *e = nova() | EXISTE | ESCREVE | DE_USUARIO; DO_USUARIO += 1; }
@@ -302,6 +330,7 @@ fn da_ao_usuario(a: u64, jeito: u64) -> Option<()> {
         if *e != 0 { return None; }
         *e = nova() | marcas(jeito);
         DO_USUARIO += 1;
+        espelha();
     }
     Some(())
 }
@@ -317,10 +346,10 @@ fn protege(a: u64, jeito: u64) {
 /// Desfaz o mapa antes de devolver o quadro. Solta tambem as tabelas vazias:
 /// muitos MAP_FIXED esparsos nao podem reter a memoria delas.
 fn retira(a: u64) {
-    let Some(e) = entrada_do_usuario(a) else { return };
+    let (Some(e), Some(raiz)) = (entrada_do_usuario(a), raiz_de(a)) else { return };
     unsafe {
         let mut pais = [core::ptr::null_mut(); 3];
-        let mut t = EM_USO.0;
+        let mut t = raiz;
         for nivel in (1..4).rev() {
             let pai = (t as *mut u64).add((a >> (12 + 9 * nivel) & 511) as usize);
             pais[nivel - 1] = pai;
@@ -338,6 +367,7 @@ fn retira(a: u64) {
             memoria::devolve(tabela, 1);
             DO_USUARIO -= 1;
         }
+        espelha();
     }
 }
 
@@ -347,8 +377,12 @@ fn retira(a: u64) {
 /// Com as interrupcoes desligadas, ou sem nenhum programa na faixa.
 pub unsafe fn troca_espaco(novo: Espaco) -> Espaco {
     let e = (EM_USO.0 as *mut u64).add(USUARIO_ENTRADA);
-    let antigo = Espaco { entrada: e.read(), quadros: DO_USUARIO, regioes: core::mem::replace(regioes(), novo.regioes) };
+    let b = RAIZ_DO_PROGRAMA as *mut u64;
+    let antigo = Espaco { entrada: e.read(), embaixo: b.read(), baixo: BAIXO, quadros: DO_USUARIO, regioes: core::mem::replace(regioes(), novo.regioes) };
     e.write(novo.entrada);
+    b.write(novo.embaixo);
+    BAIXO = novo.baixo;
+    espelha();
     DO_USUARIO = novo.quadros;
     esquece();
     antigo
@@ -367,7 +401,7 @@ pub fn solta(espaco: Espaco) {
         }
         memoria::devolve(q, 1);
     }
-    unsafe { larga(espaco.entrada, 3); }
+    unsafe { larga(espaco.entrada, 3); larga(espaco.embaixo, 3); }
 }
 
 /// So com o programa ja terminado.
@@ -384,7 +418,7 @@ pub fn duplica(pausa: fn(&mut Espaco)) -> Option<Espaco> {
         let t = q as *mut u64;
         if nivel == 0 { t.copy_from_nonoverlapping(origem, 512); } else { t.write_bytes(0, 512); }
         let entrada = q | (e & !ENDERECO);
-        if nivel == 3 { novo.entrada = entrada; } else { destino.write(entrada); }
+        destino.write(entrada);
         if novo.quadros % 256 == 0 { pausa(novo); }
         if nivel > 0 {
             for i in 0..512 {
@@ -399,10 +433,12 @@ pub fn duplica(pausa: fn(&mut Espaco)) -> Option<Espaco> {
     novo.regioes.extend_from_slice(regioes());
     unsafe {
         if DO_USUARIO > memoria::livres().saturating_sub(RESERVA) { return None; }
-        let e = *(EM_USO.0 as *const u64).add(USUARIO_ENTRADA);
-        if e & EXISTE != 0 && copia(e, core::ptr::null_mut(), 3, &mut novo, pausa).is_none() {
-            solta(novo);
-            return None;
+        novo.baixo = BAIXO;
+        for (e, destino) in [(*(EM_USO.0 as *const u64).add(USUARIO_ENTRADA), addr_of_mut!(novo.entrada)), (*(RAIZ_DO_PROGRAMA as *const u64), addr_of_mut!(novo.embaixo))] {
+            if e & EXISTE != 0 && copia(e, destino, 3, &mut novo, pausa).is_none() {
+                solta(novo);
+                return None;
+            }
         }
     }
     Some(novo)
@@ -454,11 +490,17 @@ pub unsafe fn instala(mapa: &Mapa, quadro: Option<&tela::Quadro>, guardas: impl 
     let cr4: u64;
     asm!("mov {}, cr4", out(reg) cr4, options(nomem, nostack));
     // Alguns computadores ligam com 5 niveis de tabela: ai entra mais um por cima
-    let mut topo = raiz;
-    if cr4 & 1 << 12 != 0 {
-        topo = nova();
-        *(topo as *mut u64) = raiz | EXISTE | ESCREVE | DE_USUARIO; // quem protege o kernel sao os niveis de baixo
-    }
+    let de_cima = |raiz: u64| if cr4 & 1 << 12 == 0 { raiz } else {
+        let t = nova();
+        *(t as *mut u64) = raiz | EXISTE | ESCREVE | DE_USUARIO; // quem protege o kernel sao os niveis de baixo
+        t
+    };
+    // O kernel cabe inteiro nos primeiros 512 GB, que sao uma entrada so
+    let kernel = *(raiz as *const u64);
+    let do_programa = nova();
+    for r in [raiz, do_programa] { *(r as *mut u64).add((ALTO >> 39) as usize) = kernel; }
+    let topo = de_cima(raiz);
+    (RAIZ_DO_PROGRAMA, CR3_DO_PROGRAMA, CR3_KERNEL) = (do_programa, de_cima(do_programa), topo);
     // PAT: o tipo 1, escolhido pelo bit VIDEO, passa a ser write-combining
     asm!("rdmsr", "and eax, 0xFFFF00FF", "or eax, 0x100", "wrmsr", in("ecx") 0x277u32, out("eax") _, out("edx") _, options(nostack));
     // Sem paginas globais: as da UEFI continuariam valendo depois da troca
