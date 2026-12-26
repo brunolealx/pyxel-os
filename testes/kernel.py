@@ -73,7 +73,22 @@ CASOS = {
     "programa certo": ("none", [("kernel", "pyxel> ")] + [RODA("certo", "acentua\u00c3\u00a7\u00c3\u00a3o\\[2J\r+\n  tudo certo")] * 3 + [("prova memoria", "memoria certa|Pyxel parado")], SAIU + ["memoria certa", "tudo certo"]),
     "programa errado": ("none", [("kernel", "pyxel> ")] + [RODA(q, e) for q, e in ERROS.items()] + [RODA("panico", "de proposito(.*\\n)*.*codigo 101"), RODA("codigo7", "codigo 7"), RODA("certo", "tudo certo")], SAIU),
     "programa que nao para": ("none", [("kernel", "pyxel> "), ("rodar testa laco", "rodando"), ("\x03", r"testa parado\]"), ("rodar testa dorme", "dormindo"), ("\x03", r"testa parado\]"),
-                                       ("rodar testa letra", "esperando"), ("k", "veio k"), ("\x03", r"testa parado\]"), ("rodar testa laco", "rodando"), (["ctrl-c"], r"testa parado\]"), ("eco fim", r"\n  fim")], SAIU),
+                                       ("rodar testa chama", "chamando"), ("\x03", r"testa parado\]"), ("rodar testa letra", "esperando"), ("k", "veio k"), ("\x03", r"testa parado\]"), ("rodar testa laco", "rodando"), (["ctrl-c"], r"testa parado\]"), ("eco fim", r"\n  fim")], SAIU),
+    # A letra chega no meio do que os programas escrevem, e a foto confere que a linha digitada continuou inteira
+    "varios programas": ("std", [(None, "pyxel> "), ("abertos", "Nenhum programa"), ("rodar conta 4 &", r"conta rodando atras, com o numero 1\]"), ("rodar conta 60 &", "com o numero 2"),
+                                 (["e", "c", "o", "spc", "a", "b"], r"\[1 conta\] 4"), (["backspace", "c", "ret"], r"\n  ac\r"), ("abertos", r"\n   2  conta +\d+ KB  dormindo"),
+                                 ("rodar ola", r"Ola, Bruno!(.*\n)*pyxel> "), ("rodar adivinha", r"numero> (.*\n)*.*\[2 conta\] \d+\r\n  numero> "), ("0", "E maior que 0"),
+                                 (["ctrl-z"], "adivinha foi para tras, com o numero 1"), ("eco livre", r"\n  livre"), ("frente 1", r"\n  numero> $"), ("101", "E menor que 101"), ("\x03", r"adivinha parado\]"),
+                                 ("parar", r"\[2 conta parado\]"), ("abertos", "Nenhum programa"), ("parar 2", "Diga o numero"), ("frente", "Diga o numero"), ("eco fim", r"\n  fim")], SAIU + [r"\[1 conta terminou\]"]),
+    "programas que disputam": ("none", [("kernel", "pyxel> ")] + [("rodar testa laco &", "rodando atras")] * 2 + [(f"rodar testa mistura {n} &", "rodando atras") for n in (1, 2, 3)]
+                               + [("eco livre", r"\n  livre", (0, 1)), ("", r"(mistura \d certa[\s\S]*){3}"), ("rodar testa certo", "tudo certo"), ("rodar testa chama &", "chamando"),
+                                  ("eco livre", r"\n  livre", (0, 1)), ("abertos", r"1  testa .*rodando\r\n(.*\n)*.* 3  testa")]
+                               + [(f"parar {n}", rf"\[{n} testa parado\]") for n in (1, 2, 3)] + [("abertos", "Nenhum programa"), ("prova memoria", "memoria certa|Pyxel parado")], SAIU + ["memoria certa"]),
+    "programa errado atras": ("none", [("kernel", "pyxel> "), ("rodar testa laco &", "com o numero 1")] + [(f"rodar testa {q} &", r"\[2 testa\] \[programa\] (.*\n)*.*" + e + r"(.*\n)*.*\[2 testa parado; o kernel continua") for q, e in ERROS.items()]
+                              + [("rodar testa codigo7 &", "2 testa terminou com o codigo 7"), ("rodar testa letra &", "espera voce digitar. Use: frente 2"), ("frente 2", ""), ("k", "veio k"),
+                                 ("\x03", r"testa parado\]"), ("abertos", r"1  testa .*rodando"), ("eco fim", r"\n  fim")], SAIU),
+    "programas demais": ("none", [("kernel", "pyxel> ")] + [("rodar testa laco &", f"com o numero {n}\\]") for n in range(1, 16)] + [("rodar ola", "programas demais"), ("eco livre", r"\n  livre")]
+                         + [(f"parar {n}", rf"\[{n} testa parado\]") for n in range(1, 16)] + [("rodar ola", "Ola, Bruno"), ("prova memoria", "memoria certa|Pyxel parado")], SAIU + ["memoria certa"]),
     "programa estragado": ("none", [("kernel", "pyxel> "), ("rodar curto.txt", "nao e um programa")] + [(f"rodar lixo{n}", r"\n(.*\n)*pyxel> ") for n in range(LIXOS)]
                            + [RODA("certo", "tudo certo"), ("prova memoria", "memoria certa|Pyxel parado")], SAIU + ["memoria certa"]),
     "placas": ("none", [("kernel", "pyxel> "), ("placas", r"disco IDE de \d+ MB")], SAIU + ["1af4:1000  rede"]),

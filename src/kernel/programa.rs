@@ -1,19 +1,19 @@
-// Programas: um por vez, em modo usuario. Eles moram em uma faixa de enderecos so deles, e as
-// paginas do kernel nao respondem nesse modo. O que pedem ao kernel esta em programas/README.md.
+// Programas, em modo usuario. Cada um tem a propria memoria, na mesma faixa de enderecos, e as
+// paginas do kernel nao respondem nesse modo. Quem divide o processador entre eles e `tarefas`. O que pedem ao kernel esta em programas/README.md.
 use alloc::{format, string::String, vec::Vec};
-use core::arch::{asm, global_asm};
-use core::ptr::addr_of_mut;
-use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use core::arch::asm;
 
-use super::falhas::{self, Quadro};
+use super::falhas::Quadro;
 use super::memoria::{self, QUADRO};
 use super::paginas::{self, CODIGO, DADOS, ESCRITA};
+use super::tarefas::{self, Fim};
 use super::{disco, interrupcoes, janela};
 use crate::diz;
 
-pub const DE_DENTRO: [(&str, &[u8]); 2] = [
+pub const DE_DENTRO: [(&str, &[u8]); 3] = [
     ("ola", include_bytes!(concat!(env!("PROGRAMAS"), "/ola"))),
     ("adivinha", include_bytes!(concat!(env!("PROGRAMAS"), "/adivinha"))),
+    ("conta", include_bytes!(concat!(env!("PROGRAMAS"), "/conta"))),
 ];
 
 const BASE: u64 = paginas::USUARIO;
@@ -25,71 +25,27 @@ const TEXTO_MAX: usize = 1024; // o que veio depois do nome mora no fim da pilha
 const RESERVA: usize = 8192; // quadros que sempre ficam para o kernel: 32 MB
 const NAO: u64 = u64::MAX;
 
-// De onde o terminal saiu para abrir o programa. Zero = nenhum programa aberto.
-static mut VOLTA: u64 = 0;
-static mut MONTE_FIM: u64 = MONTE;
-static PARAR: AtomicBool = AtomicBool::new(false);
-
-enum Fim { Saiu(u8), Parado, Errou }
-static mut FIM: Fim = Fim::Parado;
-
-// `entra` guarda o terminal na pilha e cai no modo usuario. As interrupcoes do programa usam a
-// mesma pilha, logo abaixo. `volta` retoma o terminal, largando o que houver no meio.
-global_asm!(
-    "pyxel_entra:", // rdi = onde comeca, rsi = pilha, rdx = texto, rcx = tamanho do texto, r8 e r9 = onde guardar a pilha do kernel
-    "push rbx", "push rbp", "push r12", "push r13", "push r14", "push r15",
-    "mov [r8], rsp", "mov [r9], rsp",
-    "cli",
-    "push {dados}", "push rsi", "push 0x202", "push {codigo}", "push rdi",
-    "mov rdi, rdx", "mov rsi, rcx",
-    // Nada do kernel sobra nos registradores
-    "xor eax, eax", "xor ebx, ebx", "xor ecx, ecx", "xor edx, edx", "xor ebp, ebp",
-    "xor r8d, r8d", "xor r9d, r9d", "xor r10d, r10d", "xor r11d, r11d",
-    "xor r12d, r12d", "xor r13d, r13d", "xor r14d, r14d", "xor r15d, r15d",
-    "iretq",
-    "pyxel_volta:", // rdi = a pilha guardada
-    "mov rsp, rdi",
-    "pop r15", "pop r14", "pop r13", "pop r12", "pop rbp", "pop rbx",
-    "sti",
-    "ret",
-    dados = const falhas::DADOS_USUARIO as i32,
-    codigo = const falhas::CODIGO_USUARIO as i32,
-);
-extern "sysv64" {
-    fn pyxel_entra(inicio: u64, pilha: u64, texto: u64, tam: u64, guarda: *mut u64, das_interrupcoes: *mut u64);
-    fn pyxel_volta(pilha: u64) -> !;
-}
-
-pub fn aberto() -> bool { unsafe { VOLTA != 0 } }
-
-/// Ctrl+C
-pub fn pede_para_parar() { PARAR.store(true, Relaxed); }
-
-fn termina(fim: Fim) -> ! {
-    unsafe {
-        FIM = fim;
-        pyxel_volta(VOLTA)
-    }
-}
-
-/// Uma interrupcao de aparelho chegou enquanto o programa rodava
-pub fn interrompido() {
-    if PARAR.load(Relaxed) { termina(Fim::Parado); }
-    janela::anima(interrupcoes::agora());
-}
-
 /// O programa fez algo proibido
 pub fn errou(q: &Quadro, nome: &str, endereco: Option<u64>) -> ! {
-    janela::cor(janela::AMARELO);
-    match endereco {
-        Some(a) if (PILHA_FIM - PILHA_TAM - QUADRO..PILHA_FIM - PILHA_TAM).contains(&a) => diz!("\n[programa] a pilha dele estourou"),
-        Some(a) if paginas::do_usuario(a).is_some() => diz!("\n[programa] {nome}: {a:#x} e dele, mas nao pode ser usado assim"),
-        Some(a) => diz!("\n[programa] {nome}: mexeu em {a:#x}, que nao e dele"),
-        None => diz!("\n[programa] {nome} (vetor {})", q.vetor),
+    {
+        let mut erro = match endereco {
+            Some(a) if (PILHA_FIM - PILHA_TAM - QUADRO..PILHA_FIM - PILHA_TAM).contains(&a) => String::from("a pilha dele estourou"),
+            Some(a) if paginas::do_usuario(a).is_some() => format!("{nome}: {a:#x} e dele, mas nao pode ser usado assim"),
+            Some(a) => format!("{nome}: mexeu em {a:#x}, que nao e dele"),
+            None => format!("{nome} (vetor {})", q.vetor),
+        };
+        if (BASE..BASE + TAM_MAX).contains(&q.rip) { erro += &format!(", na posicao {:#x} do programa", q.rip - BASE); }
+        tarefas::atual().cor = janela::AMARELO;
+        janela_da_tarefa();
+        tarefas::escreve(&format!("\n[programa] {erro}\n"));
     }
-    if (BASE..BASE + TAM_MAX).contains(&q.rip) { diz!("  na posicao {:#x} do programa", q.rip - BASE); }
     termina(Fim::Errou)
 }
+
+fn termina(fim: Fim) -> ! { tarefas::fecha_atual(fim) }
+
+// A cor da janela e uma so: acompanha a de quem esta na frente
+fn janela_da_tarefa() { if tarefas::na_frente() { janela::cor(tarefas::atual().cor); } }
 
 // O endereco pode ser qualquer coisa: so le por onde o proprio programa poderia ler
 fn le_do_programa(de: u64, tam: u64) -> Option<Vec<u8>> {
@@ -128,45 +84,35 @@ pub fn chamada(q: &mut Quadro) {
         1 => match le_do_programa(a, b) {
             Some(v) => {
                 let limpo: String = String::from_utf8_lossy(&v).chars().filter(|&c| !c.is_control() || matches!(c, '\n' | '\r' | '\x08')).collect();
-                crate::escreve!("{limpo}");
+                tarefas::escreve(&limpo);
                 b
             }
             None => NAO,
         },
-        2 => loop {
-            if let Some(l) = interrupcoes::letra_pronta() { break l as u64; }
-            dorme(1);
-        },
-        3 => interrupcoes::letra_pronta().map_or(NAO, |l| l as u64),
+        2 => tarefas::letra() as u64,
+        3 => if tarefas::na_frente() { interrupcoes::letra_pronta().map_or(NAO, |l| l as u64) } else { NAO },
         4 => interrupcoes::agora(),
-        5 => {
-            let fim = interrupcoes::agora().saturating_add(a);
-            while interrupcoes::agora() < fim { dorme((fim - interrupcoes::agora()).min(50)); }
-            0
-        }
+        5 => { interrupcoes::espera(a); 0 }
         6 => mais_memoria(a).unwrap_or(NAO),
         7 => {
-            janela::cor([janela::NORMAL, janela::VERDE, janela::CIANO, janela::AMARELO][a as usize % 4]);
+            tarefas::atual().cor = [janela::NORMAL, janela::VERDE, janela::CIANO, janela::AMARELO][a as usize % 4];
+            janela_da_tarefa();
             0
         }
         _ => NAO,
     };
-    if PARAR.load(Relaxed) { termina(Fim::Parado); }
     unsafe { asm!("cli", options(nomem, nostack)); }
-}
-
-fn dorme(ms: u64) {
-    if PARAR.load(Relaxed) { termina(Fim::Parado); }
-    interrupcoes::espera(ms);
+    // Quem so chama o kernel quase nunca seria pego pelo timer
+    tarefas::confere_vez();
 }
 
 fn mais_memoria(bytes: u64) -> Option<u64> {
-    let inicio = unsafe { MONTE_FIM };
+    let inicio = tarefas::atual().monte_fim;
     let fim = inicio.checked_add(bytes)?.checked_next_multiple_of(QUADRO)?;
     // Longe da pilha, com sobra
     if bytes == 0 || fim > PILHA_FIM - (1 << 30) { return None; }
     da_memoria(inicio, fim, DADOS | ESCRITA)?;
-    unsafe { MONTE_FIM = fim; }
+    tarefas::atual().monte_fim = fim;
     Some(inicio)
 }
 
@@ -256,12 +202,16 @@ fn acha(nome: &str) -> Option<Vec<u8>> {
     [format!("programas/{nome}"), String::from(nome)].iter().find_map(|c| disco::le(c, TAM_MAX as usize)).map(|a| a.0)
 }
 
-pub fn roda(nome: &str, texto: &str) {
+/// Abre o programa. Atras, o terminal continua livre; senao, so volta quando o programa sair da frente.
+pub fn roda(nome: &str, texto: &str, atras: bool) {
+    let Some(vaga) = tarefas::vaga() else {
+        diz!("  Ha programas demais abertos. Pare um deles: abertos");
+        return;
+    };
     let Some(arquivo) = acha(nome) else {
         diz!("  Nao achei esse programa. Veja a lista com: programas");
         return;
     };
-    unsafe { MONTE_FIM = MONTE; }
     let texto = &texto.as_bytes()[..texto.len().min(TEXTO_MAX)];
     let onde = PILHA_FIM - TEXTO_MAX as u64;
     let inicio = Elf(&arquivo).carrega();
@@ -269,23 +219,12 @@ pub fn roda(nome: &str, texto: &str) {
         && da_memoria(PILHA_FIM - PILHA_TAM, PILHA_FIM, DADOS | ESCRITA).is_some()
         && copia(onde, texto).is_some();
     drop(arquivo);
-    if let (Some(inicio), true) = (inicio, pronto) {
-        PARAR.store(false, Relaxed);
-        unsafe {
-            // Como se alguem tivesse chamado a funcao: sobra um endereco de volta, que e zero
-            pyxel_entra(inicio, onde - 8, onde, texto.len() as u64, addr_of_mut!(VOLTA), falhas::pilha_das_interrupcoes());
-            VOLTA = 0;
-        }
-        janela::cor(janela::AMARELO);
-        match unsafe { addr_of_mut!(FIM).read() } {
-            Fim::Saiu(0) => {}
-            Fim::Saiu(n) => diz!("  [{nome} terminou com o codigo {n}]"),
-            Fim::Parado => diz!("\n  [{nome} parado]"),
-            Fim::Errou => diz!("  [{nome} parado; o kernel continua]"),
-        }
-        janela::cor(janela::NORMAL);
-    } else {
+    let (Some(inicio), true) = (inicio, pronto) else {
         diz!("  Esse arquivo nao e um programa do Pyxel, ou nao coube na memoria.");
-    }
-    unsafe { paginas::limpa_usuario(); }
+        unsafe { paginas::limpa_usuario(); }
+        return;
+    };
+    // Como se alguem tivesse chamado a funcao: sobra um endereco de volta, que e zero
+    unsafe { tarefas::abre(vaga, nome, inicio, onde - 8, onde, texto.len() as u64, MONTE); }
+    if atras { diz!("  [{nome} rodando atras, com o numero {vaga}]"); } else { tarefas::leva_para_frente(vaga); }
 }

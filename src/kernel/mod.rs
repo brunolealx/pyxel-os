@@ -1,8 +1,9 @@
 // Kernel proprio do Pyxel: sai da UEFI e assume a maquina. Escreve na janela e na serial.
 // Tudo e dele: processador, memoria, timer, teclado, tela, rede, disco e energia.
+use alloc::string::String;
 use core::arch::asm;
 use core::fmt;
-use core::ptr::addr_of;
+use core::ptr::{addr_of, addr_of_mut};
 
 use crate::{cor, print_str, tela, Handle, Sistema, SystemTable, AMARELO, BRANCO, CIANO, VERDE};
 
@@ -20,6 +21,7 @@ mod programa;
 mod provas;
 mod relogio;
 pub mod serial;
+mod tarefas;
 mod teclado;
 mod terminal;
 pub mod virtio;
@@ -33,11 +35,40 @@ struct Pilha { guarda: [u8; 4096], uso: [u8; PILHA_TAM] }
 static mut PILHA: Pilha = Pilha { guarda: [0; 4096], uso: [0; PILHA_TAM] };
 
 fn guarda_da_pilha() -> u64 { addr_of!(PILHA) as u64 }
+fn guardas() -> impl Iterator<Item = u64> { tarefas::guardas().chain([guarda_da_pilha()]) }
 
 // Serial sempre, e a janela quando ja estiver aberta
 pub fn escreve(texto: fmt::Arguments) {
     let _ = fmt::write(&mut serial::Serial, texto);
     janela::escreve(texto);
+    let _ = fmt::write(unsafe { &mut *addr_of_mut!(LINHA) }, texto);
+}
+
+// A linha que ainda nao terminou, e a cor de cada letra: o que um programa escreve de tras aparece
+// acima dela. Cabe a maior linha que o terminal aceita.
+const LINHA_MAX: usize = 600;
+struct Linha { letras: [(char, u32); LINHA_MAX], tam: usize, x: usize }
+static mut LINHA: Linha = Linha { letras: [('\0', 0); LINHA_MAX], tam: 0, x: 0 };
+
+impl fmt::Write for Linha {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        let cor = janela::cor_atual();
+        for c in s.chars() {
+            match c {
+                '\n' => (self.tam, self.x) = (0, 0),
+                '\r' => self.x = 0,
+                '\x08' => self.x = self.x.saturating_sub(1),
+                // Comprida demais para refazer: esquece o comeco dela
+                c => {
+                    if self.x == LINHA_MAX { (self.tam, self.x) = (0, 0); }
+                    self.letras[self.x] = (c, cor);
+                    self.x += 1;
+                    self.tam = self.tam.max(self.x);
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 #[macro_export]
@@ -46,6 +77,27 @@ macro_rules! escreve { ($($a:tt)*) => { $crate::kernel::escreve(format_args!($($
 // O mesmo, e pula linha
 #[macro_export]
 macro_rules! diz { ($($a:tt)*) => { $crate::kernel::escreve(format_args!("{}\n", format_args!($($a)*))) }; }
+
+fn linha_aberta() -> String {
+    let l = unsafe { &*addr_of!(LINHA) };
+    l.letras[..l.tam].iter().map(|l| l.0).collect()
+}
+
+/// Escreve uma linha inteira acima da que esta sendo escrita
+fn por_cima(cor: u32, texto: &str) {
+    let l = unsafe { &*addr_of!(LINHA) };
+    let (letras, tam, x) = (l.letras[..l.tam].to_vec(), l.tam, l.x);
+    let antes = janela::cor_atual();
+    escreve!("{}{}", " ".repeat(tam - x), "\x08 \x08".repeat(tam));
+    janela::cor(cor);
+    diz!("{texto}");
+    for parte in letras.chunk_by(|a, b| a.1 == b.1) {
+        janela::cor(parte[0].1);
+        escreve!("{}", parte.iter().map(|l| l.0).collect::<String>());
+    }
+    escreve!("{}", "\x08".repeat(tam - x));
+    janela::cor(antes);
+}
 
 struct Partida { mapa: memoria::Mapa, quadro: Option<tela::Quadro>, prova: Prova }
 
@@ -137,7 +189,8 @@ unsafe extern "sysv64" fn assume(partida: *const Partida) -> ! {
     let Partida { mapa, quadro, prova } = partida.read();
     diz!("[kernel] pilha propria");
     memoria::instala(&mapa);
-    paginas::instala(&mapa, quadro.as_ref(), guarda_da_pilha());
+    paginas::instala(&mapa, quadro.as_ref(), guardas());
+    tarefas::instala();
     diz!("[kernel] tabelas de pagina proprias");
     let antes = memoria::livres();
     memoria::recupera(&mapa);

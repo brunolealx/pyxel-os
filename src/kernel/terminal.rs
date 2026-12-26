@@ -3,6 +3,7 @@ use alloc::string::String;
 
 use super::memoria::{self, Mapa};
 use super::provas::{self, Prova};
+use super::tarefas::{self, Fim};
 use super::{disco, energia, interrupcoes, janela, mb, pci, programa};
 use crate::claude::Conversa;
 use crate::{diz, escreve, Sistema};
@@ -30,7 +31,12 @@ fn ajuda() {
     diz!("  pyxel X      fala com o Pyxel");
     diz!("  rede         testa a rede");
     diz!("  programas    mostra os programas que ha para rodar");
-    diz!("  rodar X Y    roda o programa X com o texto Y (Ctrl+C para)");
+    diz!("  rodar X Y    roda o programa X com o texto Y");
+    diz!("               Ctrl+C para, Ctrl+Z deixa rodando atras");
+    diz!("  rodar X Y &  roda atras, e o terminal continua livre");
+    diz!("  abertos      mostra os programas que estao rodando");
+    diz!("  frente N     traz para a frente o programa de numero N");
+    diz!("  parar N      para o programa de numero N");
     diz!("  arquivos X   mostra o que ha na pasta X do disco");
     diz!("  mostra X     mostra o texto do arquivo X");
     diz!("  placas       o que ha dentro do computador");
@@ -74,6 +80,22 @@ fn programas() {
     for a in disco::lista("programas").unwrap_or_default() { if !a.pasta { diz!("  {}  (do disco)", a.nome); } }
 }
 
+fn abertos() {
+    if tarefas::abertas().next().is_none() { diz!("  Nenhum programa aberto."); }
+    for (i, nome, quadros, faz) in tarefas::abertas() { diz!("  {i:>2}  {nome:<12} {:>7} KB  {faz}", quadros * 4); }
+}
+
+// O programa aberto que a pessoa escolheu. Se so houver um, nao precisa dizer o numero.
+fn escolhido(numero: &str) -> Option<usize> {
+    let mut todos = tarefas::abertas().map(|t| t.0);
+    let i = match (numero, todos.next(), todos.next()) {
+        ("", Some(i), None) => Some(i),
+        _ => numero.parse().ok().filter(|&i| tarefas::aberto(i)),
+    };
+    if i.is_none() { diz!("  Diga o numero de um programa aberto. Veja com: abertos"); }
+    i
+}
+
 fn placas() {
     for p in pci::placas() { diz!("  {:04x}:{:04x}  {}", p.marca, p.modelo, p.nome()); }
     for setores in disco::tamanhos() { diz!("  disco IDE de {} MB", setores >> 11); }
@@ -101,10 +123,16 @@ pub fn abre(mapa: &Mapa) -> ! {
             "arquivos" => arquivos(resto),
             "mostra" => mostra(resto),
             "programas" => programas(),
-            "rodar" => match resto.split_once(' ').unwrap_or((resto, "")) {
-                ("", _) => diz!("  Diga qual. Veja a lista com: programas"),
-                (nome, texto) => programa::roda(nome, texto.trim()),
-            },
+            "rodar" => {
+                let (resto, atras) = match resto.strip_suffix('&') { Some(r) => (r.trim(), true), None => (resto, false) };
+                match resto.split_once(' ').unwrap_or((resto, "")) {
+                    ("", _) => diz!("  Diga qual. Veja a lista com: programas"),
+                    (nome, texto) => programa::roda(nome, texto.trim(), atras),
+                }
+            }
+            "abertos" => abertos(),
+            "frente" => if let Some(i) = escolhido(resto) { tarefas::leva_para_frente(i); },
+            "parar" => if let Some(i) = escolhido(resto) { tarefas::fecha(i, Fim::Parado); },
             "placas" => placas(),
             "kernel" => diz!("  Voce ja esta no kernel."),
             "prova" => match Prova::le(resto.as_bytes()) {

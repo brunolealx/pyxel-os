@@ -93,6 +93,12 @@ pub fn serve(q: &Quadro) -> bool {
 
 pub fn cor(c: u32) { usa(|j| j.cor = c); }
 
+pub fn cor_atual() -> u32 {
+    let mut c = NORMAL;
+    usa(|j| c = j.cor);
+    c
+}
+
 pub fn limpa() {
     usa(|j| {
         j.quer.fill(VAZIA);

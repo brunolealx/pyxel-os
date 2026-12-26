@@ -31,8 +31,13 @@ extern "C" { static __ImageBase: u8; }
 
 // A tabela de cima (de 4 niveis) e o que ja vai em toda pagina de dados
 static mut EM_USO: (u64, u64) = (0, 0);
-// Quadros que estao com um programa, contando as tabelas dele
+// Quadros do programa que esta na faixa dos programas, contando as tabelas dele
 static mut DO_USUARIO: usize = 0;
+
+/// A memoria de um programa que nao esta na faixa dos programas agora
+#[derive(Default)]
+pub struct Espaco { entrada: u64, pub quadros: usize }
+impl Espaco { pub const VAZIO: Self = Espaco { entrada: 0, quadros: 0 }; }
 
 fn nova() -> u64 {
     let t = memoria::pega(1).expect("sem memoria para as tabelas de pagina");
@@ -151,6 +156,22 @@ pub unsafe fn da_ao_usuario(a: u64, quadro: u64, jeito: u64) {
     DO_USUARIO += 1;
 }
 
+/// Poe a memoria de outro programa na faixa dos programas, e devolve a que estava.
+///
+/// # Safety
+/// Com as interrupcoes desligadas, ou sem nenhum programa na faixa.
+pub unsafe fn troca_espaco(novo: Espaco) -> Espaco {
+    let e = (EM_USO.0 as *mut u64).add(USUARIO_ENTRADA);
+    let antigo = Espaco { entrada: e.read(), quadros: DO_USUARIO };
+    e.write(novo.entrada);
+    DO_USUARIO = novo.quadros;
+    esquece();
+    antigo
+}
+
+// O processador guarda traducoes: carregar as tabelas de novo faz ele esquecer
+unsafe fn esquece() { asm!("mov {t}, cr3", "mov cr3, {t}", t = out(reg) _, options(nostack)); }
+
 /// Devolve tudo que era do programa.
 ///
 /// # Safety
@@ -168,8 +189,7 @@ pub unsafe fn limpa_usuario() {
     }
     let e = (EM_USO.0 as *mut u64).add(USUARIO_ENTRADA);
     let antiga = core::mem::replace(&mut *e, 0);
-    // O processador guarda traducoes: carregar as tabelas de novo faz ele esquecer
-    asm!("mov {t}, cr3", "mov cr3, {t}", t = out(reg) _, options(nostack));
+    esquece();
     if antiga & EXISTE != 0 { solta(antiga & ENDERECO, 3); }
     assert!(DO_USUARIO == 0, "o programa ficou com memoria");
 }
@@ -178,7 +198,7 @@ pub unsafe fn limpa_usuario() {
 ///
 /// # Safety
 /// Com a pilha ja trocada, as interrupcoes desligadas e `memoria` instalada.
-pub unsafe fn instala(mapa: &Mapa, quadro: Option<&tela::Quadro>, guarda: u64) {
+pub unsafe fn instala(mapa: &Mapa, quadro: Option<&tela::Quadro>, guardas: impl Iterator<Item = u64>) {
     let nx = if __cpuid(0x8000_0001).edx & 1 << 20 != 0 { NAO_EXECUTA } else { 0 };
     let dados = EXISTE | ESCREVE | nx;
     let raiz = nova();
@@ -186,7 +206,7 @@ pub unsafe fn instala(mapa: &Mapa, quadro: Option<&tela::Quadro>, guarda: u64) {
     if let Some(q) = quadro { mapeia(raiz, q.base, q.base + q.tamanho as u64, dados | VIDEO); }
     mapeia_programa(raiz, nx);
     mapeia(raiz, 0, QUADRO, 0);
-    mapeia(raiz, guarda, guarda + QUADRO, 0);
+    for g in guardas { mapeia(raiz, g, g + QUADRO, 0); }
 
     // EFER.NXE: sem ele, o bit de nao executar seria invalido. E sem EFER.SCE e SYSENTER_CS os
     // programas nao tem `syscall` nem `sysenter`, que entrariam no kernel por onde a UEFI deixou.
