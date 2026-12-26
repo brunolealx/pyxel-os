@@ -653,6 +653,15 @@ pub fn manda(c: usize, v: u8, indice: u8, dados: &[u8]) -> Result<(), Erro> {
     if foi == n { Ok(()) } else { Err(Erro::Falhou) }
 }
 
+/// Manda ate `GRANDE` bytes, e devolve quantos foram
+pub fn manda_muito(c: usize, v: u8, indice: u8, dados: &[u8], ms: u64) -> Result<usize, Erro> {
+    let n = dados.len().min(GRANDE);
+    passa(c, v, indice, |dela| {
+        unsafe { copy_nonoverlapping(dados.as_ptr(), dela.grande as *mut u8, n); }
+        dela.grande
+    }, n, ms)
+}
+
 /// Recebe ate `GRANDE` bytes
 pub fn recebe(c: usize, v: u8, indice: u8, para: &mut [u8], ms: u64) -> Result<usize, Erro> {
     let mut a = 0;

@@ -18,7 +18,7 @@ const ACHADOS_MAX: usize = 50;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Faz {
-    Abre, Comeca, Volta, Fecha, Lista, Programas, Abertos, Frente, Acha, Detalhes, Discos, Placas, Drivers, Rede, Claude, Pyxel,
+    Cria, Escreve, Copia, Move, Apaga, Abre, Comeca, Volta, Fecha, Lista, Programas, Abertos, Frente, Acha, Detalhes, Discos, Placas, Drivers, Rede, Claude, Pyxel,
     Memoria, Tempo, Data, Historia, Eco, Limpa, Sobre, Prova, Ajuda, Reinicia, Desliga, Kernel,
 }
 use Faz::*;
@@ -27,7 +27,7 @@ struct Comando { faz: Faz, nomes: &'static [&'static str], uso: &'static str, oq
 const fn c(faz: Faz, nomes: &'static [&'static str], uso: &'static str, oque: &'static str, exemplo: &'static str) -> Comando { Comando { faz, nomes, uso, oque, exemplo } }
 
 // Os dois primeiros nomes sao os que a ajuda mostra: em ingles e em portugues
-const COMANDOS: [Comando; 28] = [
+const COMANDOS: [Comando; 33] = [
     c(Abre, &["open", "abrir", "abre", "ver", "mostra", "mostrar", "cat", "type", "cd", "entrar"], "X", "abre uma pasta, um arquivo ou um programa", "open programas"),
     c(Volta, &["back", "voltar", "volta"], "", "volta para a pasta de antes", "back"),
     c(Comeca, &["start", "iniciar", "inicia", "rodar", "roda", "run", "comecar", "executar"], "X", "comeca o programa X. Com & no fim, ele roda atras", "start \"adivinha\""),
@@ -37,6 +37,11 @@ const COMANDOS: [Comando; 28] = [
     c(Programas, &["programs", "programas", "apps"], "", "mostra os programas que ha para comecar", "programs"),
     c(Lista, &["list", "listar", "lista", "arquivos", "ls", "dir", "files"], "X", "mostra o que ha na pasta X, ou nesta", "list"),
     c(Acha, &["find", "achar", "acha", "procurar", "buscar"], "X", "procura arquivos com X no nome, desta pasta para dentro", "find txt"),
+    c(Cria, &["create", "criar", "cria", "new", "novo", "nova", "mkdir", "touch"], "X", "cria o arquivo X. Uma pasta: create folder X", "create folder fotos"),
+    c(Escreve, &["write", "escrever", "escreve", "edit", "editar"], "X", "escreve no fim do texto X", "write notas.txt comprar pao"),
+    c(Copia, &["copy", "copiar", "copia", "cp"], "X", "copia um arquivo: copy X to Y", "copy notas.txt to pendrive"),
+    c(Move, &["rename", "renomear", "renomeia", "mover", "move", "mv", "ren"], "X", "muda o nome ou a pasta: rename X to Y", "rename notas.txt to ideias.txt"),
+    c(Apaga, &["delete", "apagar", "apaga", "remover", "remove", "excluir", "rm", "del"], "X", "apaga o arquivo X, ou a pasta X vazia. Pergunta antes", "delete notas.txt"),
     c(Detalhes, &["info", "detalhes"], "X", "diz o que e o arquivo X", "info EFI/BOOT/BOOTX64.EFI"),
     c(Discos, &["disks", "discos"], "", "mostra os discos, e o que ha neles", "disks"),
     c(Placas, &["hardware", "placas"], "", "mostra as pecas do computador", "hardware"),
@@ -58,7 +63,7 @@ const COMANDOS: [Comando; 28] = [
     c(Pyxel, &["pyxel", "oi", "bom", "boa", "tchau", "obrigado", "valeu"], "", "fala com o Pyxel", "pyxel quem e voce"),
     c(Kernel, &["kernel"], "", "voce ja esta nele", "kernel"),
 ];
-const NA_AJUDA: usize = 26;
+const NA_AJUDA: usize = 31;
 
 // Palavras que so ligam a frase: "quero abrir o programa conta"
 const ANTES: [&str; 14] = ["por", "favor", "please", "eu", "i", "quero", "want", "to", "pode", "can", "you", "me", "vamos", "pyxel,"];
@@ -123,7 +128,7 @@ macro_rules! avisa { ($($a:tt)*) => { aviso(format_args!($($a)*)) }; }
 #[derive(Clone)]
 enum Alvo { Caminho(String), Programa(String), Aberto(usize) }
 
-struct Terminal { pasta: String, antes: Vec<String>, lista: Vec<Alvo>, historia: Vec<String>, sugestao: String, conversa: Conversa }
+struct Terminal { pasta: String, antes: Vec<String>, lista: Vec<Alvo>, historia: Vec<String>, sugestao: String, /** O que perguntar no lugar do `pyxel>` */ outra: Option<&'static str>, conversa: Conversa }
 
 impl Terminal {
     /// O caminho inteiro de algo dito nesta pasta. A pasta de cima e o vazio; `2:` e o segundo disco.
@@ -141,6 +146,7 @@ impl Terminal {
     }
 
     fn pergunta(&self) -> String {
+        if let Some(p) = self.outra { return String::from(p); }
         // So o fim, se for comprida
         let p = mostravel(&self.pasta);
         let p = if p.len() > 40 { format!("...{}", &p[p.len() - 37..]) } else { p };
@@ -342,6 +348,108 @@ impl Terminal {
         if self.lista.is_empty() { diz!("  Nada com esse nome."); } else { diz!("  Para abrir um, digite o numero dele."); }
     }
 
+    /// Uma resposta da pessoa, na linha de baixo
+    fn pergunta_algo(&mut self, o_que: &'static str) -> String {
+        self.outra = Some(o_que);
+        let r = self.le_linha();
+        self.outra = None;
+        r
+    }
+
+    fn cria(&mut self, resto: &str, linha: &str) {
+        let mkdir = separa(linha).0.eq_ignore_ascii_case("mkdir");
+        let (mut nome, mut pasta) = (resto, mkdir);
+        // "a pasta fotos", "um arquivo notas.txt"
+        while !nome.starts_with(['"', '\'']) {
+            let (p, depois) = separa(nome);
+            if ["pasta", "folder"].iter().any(|n| n.eq_ignore_ascii_case(p)) { pasta = true; } else if !["o", "a", "um", "uma", "the", "an", "arquivo", "file", "texto", "text", "novo", "nova", "new"].iter().any(|n| n.eq_ignore_ascii_case(p)) { break; }
+            nome = depois;
+            if nome.is_empty() { break; }
+        }
+        let nome = sem_aspas(nome);
+        if nome.is_empty() { diz!("  Diga o nome, assim: create notas.txt  ou  create folder fotos"); return; }
+        let c = self.caminho(nome);
+        if disco::acha(&c).is_some() { avisa!("Ja existe algo com esse nome."); return; }
+        let feito = if pasta { disco::cria_pasta(&c) } else { disco::cria(&c, &[]) };
+        if conta(feito) {
+            diz!("  {} em /{}", if pasta { "Pasta criada" } else { "Arquivo criado" }, mostravel(&c));
+            if !pasta { diz!("  Para escrever nele: write {}", entre_aspas(nome)); }
+        }
+    }
+
+    /// Onde acaba o nome e comeca o texto, em `write minha lista.txt comprar pao`: no nome mais comprido que exista
+    /// ou, em um arquivo novo, na primeira palavra com um ponto no meio
+    fn nome_e_texto<'a>(&self, dito: &'a str) -> (&'a str, &'a str) {
+        if dito.starts_with(['"', '\'']) { return separa(dito); }
+        let corta = |i: usize| (&dito[..i], dito[i..].trim());
+        let fins: Vec<usize> = dito.match_indices(' ').map(|m| m.0).chain([dito.len()]).take(12).collect();
+        if let Some(&i) = fins.iter().rev().find(|&&i| disco::acha(&self.caminho(&dito[..i])).is_some_and(|a| !a.pasta)) { return corta(i); }
+        let tem_ponto = |p: &str| p.trim_matches('.').contains('.');
+        fins.iter().find(|&&i| tem_ponto(dito[..i].rsplit(' ').next().unwrap_or(""))).map_or_else(|| separa(dito), |&i| corta(i))
+    }
+
+    fn escreve(&mut self, resto: &str) {
+        let (nome, texto) = self.nome_e_texto(resto);
+        if nome.is_empty() { diz!("  Diga em qual, assim: write notas.txt comprar pao"); return; }
+        let c = match self.numero(nome) { Some(Alvo::Caminho(c)) => c, _ => self.caminho(nome) };
+        let ja = disco::acha(&c);
+        let mut tudo = match &ja {
+            Some(a) if a.pasta => { avisa!("Isso e uma pasta."); return; }
+            Some(_) => match disco::le(&c, ARQUIVO_MAX) {
+                Some((b, tam)) if b.len() == tam && (b.is_empty() || matches!(formatos::identifica(nome, &b), Tipo::Texto)) => b,
+                _ => { avisa!("Esse arquivo nao e um texto que eu possa mudar."); return; }
+            },
+            None => Vec::new(),
+        };
+        if !tudo.is_empty() && !tudo.ends_with(b"\n") { tudo.extend(b"\r\n"); }
+        let mut linhas = 0;
+        if texto.is_empty() {
+            diz!("  Escreva as linhas. Para guardar, deixe uma linha vazia. Para desistir, escreva cancelar.");
+            loop {
+                let l = self.pergunta_algo("  | ");
+                if l.is_empty() { break; }
+                if l.trim() == "cancelar" { diz!("  Nada foi guardado."); return; }
+                tudo.extend(l.bytes().chain(*b"\r\n"));
+                linhas += 1;
+            }
+        } else { tudo.extend(sem_aspas(texto).bytes().chain(*b"\r\n")); linhas = 1; }
+        if linhas == 0 { diz!("  Nada foi guardado."); return; }
+        if conta(if ja.is_some() { disco::troca(&c, &tudo) } else { disco::cria(&c, &tudo) }) { diz!("  Guardado em /{}", mostravel(&c)); }
+    }
+
+    /// Copia ou muda de lugar: "X to Y", "X para Y", ou so os dois nomes
+    fn leva(&mut self, resto: &str, muda: bool) {
+        const EXEMPLO: &str = "  Diga assim: copy notas.txt to pendrive  ou  rename notas.txt to ideias.txt";
+        let meio = if resto.starts_with(['"', '\'']) { None } else { [" to ", " para "].iter().filter_map(|m| resto.find(m).map(|i| (i, m.len()))).min() };
+        let (de, para) = match meio { Some((i, n)) => (resto[..i].trim(), resto[i + n..].trim()), None => {
+            let (a, b) = separa(resto);
+            let (p, depois) = separa(b);
+            (a, if !depois.is_empty() && ["to", "para"].contains(&p) { depois } else { b })
+        } };
+        let para = sem_aspas(para);
+        if de.is_empty() || para.is_empty() { diz!("{EXEMPLO}"); return; }
+        let Some(de) = self.arquivo_dito(de) else { return };
+        let Some(a) = disco::acha(&de) else { return };
+        if a.pasta && !muda { avisa!("Ainda nao sei copiar uma pasta inteira, so arquivos."); return; }
+        // "para a pasta fotos": se for uma pasta que existe, vai para dentro dela
+        let dentro = jeitos(para).map(|j| self.caminho(sem_aspas(j))).find(|c| disco::acha(c).is_some_and(|p| p.pasta));
+        let c = match dentro { Some(p) => format!("{p}/{}", a.nome), None => self.caminho(para) };
+        if conta(if muda { disco::muda(&de, &c) } else { disco::copia(&de, &c) }) { diz!("  {}: /{}", if muda { "Agora esta em" } else { "Copiado para" }, mostravel(&c)); }
+    }
+
+    fn apaga(&mut self, resto: &str) {
+        if resto.is_empty() { diz!("  Diga qual, assim: delete notas.txt"); return; }
+        let Some(c) = self.arquivo_dito(resto) else { return };
+        let Some(a) = disco::acha(&c) else { return };
+        avisa!("Apagar {} /{} para sempre? Escreva sim para confirmar.", if a.pasta { "a pasta" } else { "o arquivo" }, mostravel(&c));
+        let resposta = self.pergunta_algo("  sim ou nao? ");
+        if !["sim", "s", "yes", "y"].iter().any(|s| s.eq_ignore_ascii_case(resposta.trim())) { diz!("  Nao apaguei."); return; }
+        if conta(disco::apaga(&c)) {
+            diz!("  Apagado.");
+            self.lista.clear();
+        }
+    }
+
     // Um caminho dito pela pessoa, ou um numero da lista
     fn arquivo_dito(&mut self, dito: &str) -> Option<String> {
         let c = jeitos(dito).find_map(|j| match self.numero(j) {
@@ -417,7 +525,7 @@ impl Terminal {
         if discos.is_empty() { diz!("  Nenhum disco que eu saiba usar."); }
         for d in discos {
             if d.mb == 0 && d.partes.is_empty() { diz!("  Leitor de {}, sem disco dentro", d.tipo); continue; }
-            diz!("  {} de {} MB", maiuscula(&nome_do_disco(d.tipo)), d.mb);
+            diz!("  {} de {} MB{}", maiuscula(&nome_do_disco(d.tipo)), d.mb, if d.grava { "" } else { ", so para leitura" });
             if d.partes.is_empty() { diz!("         vazio, ou em um formato que nao conheco"); }
             for (n, nome) in d.partes {
                 match n {
@@ -447,6 +555,10 @@ impl Terminal {
         let st = &Sistema::Kernel;
         match faz {
             Abre => self.abre(resto),
+            Cria => self.cria(resto, linha),
+            Escreve => self.escreve(resto),
+            Copia | Move => self.leva(resto, faz == Move),
+            Apaga => self.apaga(resto),
             Comeca => self.comeca(resto),
             Volta => self.volta(),
             Fecha => self.fecha(resto),
@@ -523,6 +635,12 @@ impl Terminal {
 static mut MAPA: *const Mapa = core::ptr::null();
 fn mapa() -> &'static Mapa { unsafe { &*MAPA } }
 
+/// Diz o que deu errado, se deu
+fn conta(feito: disco::Feito) -> bool {
+    if let Err(e) = feito { avisa!("{e}"); }
+    feito.is_ok()
+}
+
 fn termina_kext(c: &str) -> bool { c.to_ascii_lowercase().ends_with(".kext") }
 
 fn driver_do_pyxel(p: &pci::Placa) -> Option<&'static str> { rede::driver(p).or_else(|| disco::driver(p)).or_else(|| usb::driver(p)) }
@@ -576,7 +694,7 @@ fn explica(d: &Driver) {
 pub fn abre(mapa: &Mapa) -> ! {
     unsafe { MAPA = mapa; }
     crate::banner(&Sistema::Kernel);
-    let mut t = Terminal { pasta: String::new(), antes: Vec::new(), lista: Vec::new(), historia: Vec::new(), sugestao: String::new(), conversa: Conversa::default() };
+    let mut t = Terminal { pasta: String::new(), antes: Vec::new(), lista: Vec::new(), historia: Vec::new(), sugestao: String::new(), outra: None, conversa: Conversa::default() };
     loop {
         let linha = t.le_linha();
         let linha = linha.trim();

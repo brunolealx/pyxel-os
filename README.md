@@ -16,6 +16,7 @@ Sistema operacional do Bruno, feito do zero em Rust (no_std, direto na UEFI).
 - v1.14 - lê o SSD NVMe
 - v1.15 - revisão do kernel: funciona em computadores sem o timer antigo, e abre programas grandes
 - v1.16 - terminal que entende português e inglês, mais hardware, novo e antigo (rede, discos, CD, USB 1), e drivers de Linux, Windows e Mac reconhecidos
+- v1.17 - cria, muda, copia e apaga arquivos, e lê os discos do Windows (NTFS). Para guardar arquivos no QEMU, precisa do `Pyxel.exe` novo
 
 Nasceu em 25/12/2026. Arquitetura: interface, serviços, kernel e drivers em Rust; Assembly só no baixo nível.
 
@@ -28,7 +29,8 @@ O kernel próprio fica em `src/kernel/` e é 100% Rust: nada de C, nem bibliotec
   - teclados PS/2 e USB; ainda não o mouse
   - USB pelo controlador xHCI (USB 3), com pendrives e hubs, que podem entrar e sair com o Pyxel ligado. Nos computadores de antes de 2010 (UHCI), só teclados que já estavam ligados na abertura, direto no computador.
   - rede virtio, Intel PRO/1000, Realtek 8139, NE2000 e AMD PCnet; ainda não o Wi-Fi
-  - discos virtio, SATA (AHCI), NVMe e IDE, pendrives e leitores de CD, com FAT12, FAT16, FAT32 e ISO 9660. Só para leitura: nenhum driver tem ordem de escrever. NTFS, ext4, APFS e outros ele só reconhece pelo nome.
+  - discos virtio, SATA (AHCI), NVMe e IDE, pendrives e leitores de CD, com FAT12, FAT16, FAT32, NTFS (o do Windows) e ISO 9660. exFAT, ext4, APFS e outros ele só reconhece pelo nome.
+  - ele só grava em pendrives e em discos virtio, com FAT, e nunca na pasta `EFI`, que liga o computador. Os discos de dentro (SATA, NVMe e IDE) são só para leitura: os drivers deles não têm ordem de escrever. Do NTFS ficam de fora os arquivos comprimidos ou com senha do Windows, e as partições com BitLocker.
 - Reconhece drivers de outros sistemas postos na pasta `drivers` do disco: `.ko` do Linux, `.sys` e `.inf` do Windows, `.kext` do Mac. O comando `drivers` diz de quem é, que placas atende e se alguma está neste computador. Ele não roda esses drivers: cada um só funciona dentro do kernel para o qual foi feito.
 - Roda até 15 programas ao mesmo tempo, dos que vêm com o sistema ou da pasta `programas` do disco. Um programa só mexe na própria memória: se errar, só ele para. Como fazer um está em [`programas/`](programas/).
 
@@ -41,6 +43,11 @@ Escreva o que você quer, em português ou inglês. `help` mostra tudo, e `help 
 | `open X`, `abrir X` | abre uma pasta, um arquivo ou um programa |
 | `back`, `voltar` | volta para a pasta de antes |
 | `start "X"`, `iniciar X` | começa o programa X; com `&` no fim, ele roda atrás |
+| `create X`, `criar X` | cria um arquivo; `create folder X` cria uma pasta |
+| `write X texto`, `escrever X texto` | escreve no fim de um texto |
+| `copy X to Y`, `copiar X para Y` | copia um arquivo |
+| `rename X to Y`, `renomear X para Y` | muda o nome ou a pasta |
+| `delete X`, `apagar X` | apaga, depois de perguntar |
 | `close X`, `fechar X` | fecha o programa X; `close all` fecha todos |
 
 - Toda lista tem números: digite `2` para abrir o segundo item.

@@ -1,14 +1,18 @@
-// Discos, e os arquivos deles. O driver de cada tipo de disco fica em `disco/`, e todos so leem:
-// nao existe nenhuma ordem que escreva em um disco.
-use alloc::{boxed::Box, string::String, vec, vec::Vec};
+// Discos, e os arquivos deles. O driver de cada tipo de disco fica em `disco/`. So o virtio e o pendrive tem
+// uma ordem que escreve: os discos de dentro do computador, com o Windows da pessoa, sao so para leitura.
+use alloc::{boxed::Box, collections::BTreeSet, string::String, vec, vec::Vec};
 use core::ptr::addr_of_mut;
+
+pub use grava::Feito;
 
 use super::nvme::{self, Nvme};
 use super::pendrive::{self, Pendrive};
 
 mod cd;
+mod grava;
 mod ide;
 mod iso;
+mod ntfs;
 mod sata;
 mod virtio;
 
@@ -20,6 +24,8 @@ trait Leitor {
     fn setores(&self) -> u64;
     /// So setores inteiros, e que existam: quem confere e `Disco::le`
     fn le(&mut self, setor: u64, para: &mut [u8]) -> Option<()>;
+    fn grava(&self) -> bool { false }
+    fn escreve(&mut self, _setor: u64, _de: &[u8]) -> Option<()> { None }
 }
 
 static mut DISCOS: Option<Vec<Box<dyn Leitor>>> = None;
@@ -46,6 +52,8 @@ impl Leitor for Pendrive {
     fn tipo(&self) -> &'static str { PENDRIVE }
     fn setores(&self) -> u64 { self.setores }
     fn le(&mut self, setor: u64, para: &mut [u8]) -> Option<()> { Pendrive::le(self, setor, para) }
+    fn grava(&self) -> bool { true }
+    fn escreve(&mut self, setor: u64, de: &[u8]) -> Option<()> { Pendrive::escreve(self, setor, de) }
 }
 
 impl Leitor for Nvme {
@@ -102,16 +110,23 @@ impl Disco {
         if para.len() % SETOR != 0 || setor.checked_add((para.len() / SETOR) as u64)? > self.setores() { return None; }
         todos()[self.0].le(setor, para)
     }
+    fn grava(&self) -> bool { todos()[self.0].grava() }
+    fn escreve(&self, setor: u64, de: &[u8]) -> Option<()> {
+        if de.len() % SETOR != 0 || setor.checked_add((de.len() / SETOR) as u64)? > self.setores() { return None; }
+        todos()[self.0].escreve(setor, de)
+    }
 }
 
 fn n16(b: &[u8], i: usize) -> u32 { u16::from_le_bytes([b[i], b[i + 1]]) as u32 }
 fn n32(b: &[u8], i: usize) -> u32 { n16(b, i) | n16(b, i + 2) << 16 }
 
 #[derive(Clone)]
-pub struct Arquivo { pub nome: String, curto: String, pub pasta: bool, pub tam: usize, inicio: u32 }
+pub struct Arquivo { pub nome: String, curto: String, pub pasta: bool, pub tam: usize, inicio: u32, /** Os itens dele na pasta do FAT, do primeiro ao depois do ultimo */ lugar: (usize, usize), protegido: bool }
 
 /// Uma particao FAT: a dos disquetes (12), dos discos antigos (16) e dos pendrives (32)
-struct Fat { d: Disco, tabela: u64, raiz: u64, raiz_tam: usize, raiz_bloco: u32, dados: u64, por_bloco: usize, blocos: u32, bits: usize }
+struct Fat { d: Disco, tabela: u64, raiz: u64, raiz_tam: usize, raiz_bloco: u32, dados: u64, por_bloco: usize, blocos: u32, bits: usize,
+    // O que so a gravacao usa
+    inicio: u64, total: u64, tabelas: u32, tabela_tam: u32, anota: Option<u64>, certo: bool, do_qemu: bool }
 
 impl Fat {
     fn abre(d: Disco, inicio: u64) -> Option<Fat> {
@@ -127,7 +142,22 @@ impl Fat {
         let dados = raiz + raiz_tam as u64;
         let blocos = ((total as u64).checked_sub(dados)? / por_bloco as u64) as u32;
         let bits = match blocos { _ if de_32 => 32, ..4085 => 12, 4085..65525 => 16, _ => return None };
-        Some(Fat { d, tabela: inicio + n16(&b, 14) as u64, raiz: inicio + raiz, raiz_tam, raiz_bloco: n32(&b, 44), dados: inicio + dados, por_bloco, blocos, bits })
+        Some(Fat { d, tabela: inicio + n16(&b, 14) as u64, raiz: inicio + raiz, raiz_tam, raiz_bloco: n32(&b, 44), dados: inicio + dados, por_bloco, blocos, bits,
+            inicio, total: total as u64, tabelas, tabela_tam, anota: Some(n16(&b, 48)).filter(|&s| de_32 && (1..n16(&b, 14)).contains(&s)).map(|s| inicio + s as u64),
+            certo: grava::combina(&b, blocos, bits, tabela_tam), do_qemu: b[if de_32 { 71 } else { 43 }..].starts_with(b"QEMU VVFAT") })
+    }
+
+    /// O que a tabela diz de um bloco: o seguinte, o fim, ou zero se estiver livre. `pagina` guarda o setor `qual`.
+    fn proximo(&self, bloco: u32, pagina: &mut [u8; SETOR], qual: &mut u64) -> Option<u32> {
+        // No FAT12, cada numero tem um byte e meio e pode ficar em dois setores
+        let onde = bloco as usize * self.bits / 8;
+        let mut n = 0;
+        for i in 0..self.bits.div_ceil(8) {
+            let setor = self.tabela + ((onde + i) / SETOR) as u64;
+            if setor != *qual { self.d.le(setor, pagina)?; *qual = setor; }
+            n |= (pagina[(onde + i) % SETOR] as u32) << (8 * i);
+        }
+        Some(match self.bits { 32 => n & 0x0FFF_FFFF, 12 => n >> (bloco % 2 * 4) & 0xFFF, _ => n })
     }
 
     /// Le uma corrente de blocos, ate `max` bytes
@@ -143,15 +173,7 @@ impl Fat {
             tudo.try_reserve(um).ok()?;
             tudo.resize(antes + um, 0);
             self.d.le(self.dados + (bloco - 2) as u64 * self.por_bloco as u64, &mut tudo[antes..])?;
-            // No FAT12, cada numero tem um byte e meio e pode ficar em dois setores
-            let onde = bloco as usize * self.bits / 8;
-            let mut n = 0;
-            for i in 0..self.bits.div_ceil(8) {
-                let setor = self.tabela + ((onde + i) / SETOR) as u64;
-                if setor != qual { self.d.le(setor, &mut pagina)?; qual = setor; }
-                n |= (pagina[(onde + i) % SETOR] as u32) << (8 * i);
-            }
-            bloco = match self.bits { 32 => n & 0x0FFF_FFFF, 12 => n >> (bloco % 2 * 4) & 0xFFF, _ => n };
+            bloco = self.proximo(bloco, &mut pagina, &mut qual)?;
         }
         tudo.truncate(max);
         Some(tudo)
@@ -171,13 +193,15 @@ impl Fat {
         };
         let mut lista = Vec::new();
         let mut longo: Vec<u16> = Vec::new();
-        for e in bruto.chunks_exact(32) {
+        let mut comeco = 0; // do nome longo
+        for (i, e) in bruto.chunks_exact(32).enumerate() {
+            if longo.is_empty() { comeco = i; }
             match (e[0], e[11]) {
                 (0, _) => break,
                 (0xE5, _) => longo.clear(),
                 // Nome longo: vem antes do arquivo, em pedacos de 13 letras, do ultimo para o primeiro
                 (n, 0x0F) => {
-                    if n & 0x40 != 0 { longo.clear(); }
+                    if n & 0x40 != 0 { longo.clear(); comeco = i; }
                     let pedaco = (1..11).step_by(2).chain((14..26).step_by(2)).chain([28, 30]).map(|i| n16(e, i) as u16);
                     longo.splice(0..0, pedaco);
                 }
@@ -192,7 +216,7 @@ impl Fat {
                     };
                     longo.clear();
                     let inicio = n16(e, 26) | if self.bits == 32 { n16(e, 20) << 16 } else { 0 };
-                    if curto != "." && curto != ".." { lista.push(Arquivo { nome, curto, pasta: e[11] & 0x10 != 0, tam: n32(e, 28) as usize, inicio }); }
+                    if curto != "." && curto != ".." { lista.push(Arquivo { nome, curto, pasta: e[11] & 0x10 != 0, tam: n32(e, 28) as usize, inicio, lugar: (comeco, i + 1), protegido: e[11] & 5 != 0 }); }
                 }
             }
         }
@@ -200,27 +224,27 @@ impl Fat {
     }
 }
 
-enum Volume { Fat(Fat), Iso(iso::Iso) }
+enum Volume { Fat(Fat), Iso(iso::Iso), Ntfs(ntfs::Ntfs) }
 
 impl Volume {
     fn abre(d: Disco, inicio: u64) -> Option<Volume> {
-        Fat::abre(d, inicio).map(Volume::Fat).or_else(|| iso::Iso::abre(d, inicio).map(Volume::Iso))
+        Fat::abre(d, inicio).map(Volume::Fat).or_else(|| iso::Iso::abre(d, inicio).map(Volume::Iso)).or_else(|| ntfs::Ntfs::abre(d, inicio).map(Volume::Ntfs))
     }
 
     fn nome(&self) -> &'static str {
-        match self { Volume::Fat(f) => match f.bits { 12 => "FAT12", 16 => "FAT16", _ => "FAT32" }, Volume::Iso(_) => "CD" }
+        match self { Volume::Fat(f) => match f.bits { 12 => "FAT12", 16 => "FAT16", _ => "FAT32" }, Volume::Iso(_) => "CD", Volume::Ntfs(_) => "NTFS, do Windows" }
     }
 
     fn raiz(&self) -> Arquivo {
-        let (inicio, tam) = match self { Volume::Fat(_) => (0, 0), Volume::Iso(i) => i.raiz };
-        Arquivo { nome: String::new(), curto: String::new(), pasta: true, tam, inicio }
+        let (inicio, tam) = match self { Volume::Fat(_) => (0, 0), Volume::Iso(i) => i.raiz, Volume::Ntfs(n) => (n.raiz(), 0) };
+        Arquivo { nome: String::new(), curto: String::new(), pasta: true, tam, inicio, lugar: (0, 0), protegido: true }
     }
 
-    fn pasta(&self, a: &Arquivo) -> Option<Vec<Arquivo>> { match self { Volume::Fat(f) => f.pasta(a.inicio), Volume::Iso(i) => i.pasta(a.inicio, a.tam) } }
+    fn pasta(&self, a: &Arquivo) -> Option<Vec<Arquivo>> { match self { Volume::Fat(f) => f.pasta(a.inicio), Volume::Iso(i) => i.pasta(a.inicio, a.tam), Volume::Ntfs(n) => n.pasta(a.inicio) } }
 
     fn conteudo(&self, a: &Arquivo, max: usize) -> Option<Vec<u8>> {
         let tam = a.tam.min(max);
-        match self { Volume::Fat(f) => f.corrente(a.inicio, tam), Volume::Iso(i) => i.le(a.inicio, tam) }
+        match self { Volume::Fat(f) => f.corrente(a.inicio, tam), Volume::Iso(i) => i.le(a.inicio, tam), Volume::Ntfs(n) => n.le(a.inicio, max) }
     }
 
     /// None se o caminho nao existir. A pasta de cima e o caminho vazio.
@@ -230,6 +254,8 @@ impl Volume {
             if !aqui.pasta { return None; }
             aqui = self.pasta(&aqui)?.into_iter().find(|a| a.nome.eq_ignore_ascii_case(parte) || a.curto.eq_ignore_ascii_case(parte))?;
         }
+        // O tamanho que a pasta do NTFS guarda pode ser antigo
+        if let Volume::Ntfs(n) = self { if !aqui.pasta { if let Some(t) = n.tamanho(aqui.inicio) { aqui.tam = t; } } }
         Some(aqui)
     }
 }
@@ -290,12 +316,13 @@ fn estranho(d: &Disco, inicio: u64) -> Option<&'static str> {
 }
 
 /// Cada disco, e o que ha em cada particao dele. As que da para ler tem um numero, e o caminho `N:` leva a elas.
-pub struct Mostra { pub tipo: &'static str, pub mb: u64, pub partes: Vec<(Option<usize>, &'static str)> }
+pub struct Mostra { pub tipo: &'static str, pub mb: u64, pub partes: Vec<(Option<usize>, &'static str)>, pub grava: bool }
 pub fn mostra() -> Vec<Mostra> {
     let mut n = 0;
     discos().map(|d| Mostra {
         tipo: todos()[d.0].tipo(),
         mb: d.setores() >> 11,
+        grava: d.grava(),
         partes: particoes(&d).into_iter().filter_map(|p| match Volume::abre(d, p) {
             Some(v) => { n += 1; Some((Some(n), v.nome())) }
             None => estranho(&d, p).map(|e| (None, e)),
@@ -324,32 +351,39 @@ fn so_do<'a>(tipo: &str, caminho: &'a str) -> Option<(usize, &'a str)> {
     Some((qual - 1, resto))
 }
 
-// Procura em todas as particoes; vale a primeira que tiver o caminho. `2:pasta` procura so na segunda.
-fn procura(caminho: &str) -> Option<(Volume, Arquivo)> {
+/// As particoes em que um caminho pode estar, na ordem de procurar, e o resto dele. `2:pasta` e so a segunda.
+fn onde(caminho: &str) -> Option<(Vec<Volume>, &str)> {
     for (nome, tipo) in COM_NOME {
         let Some((qual, resto)) = so_do(nome, caminho) else { continue };
         let d = discos().filter(|d| todos()[d.0].tipo() == tipo).nth(qual)?;
-        return volumes(core::iter::once(d)).find_map(|v| { let a = v.acha(resto)?; Some((v, a)) });
+        return Some((volumes(core::iter::once(d)).collect(), resto));
     }
-    let (so, caminho) = match caminho.trim_start_matches('/').split_once(':') {
-        Some((n, resto)) => (Some(n.parse::<usize>().ok()?.checked_sub(1)?), resto),
-        None => (None, caminho),
-    };
-    if let Some(n) = so {
-        let v = volumes(discos()).nth(n)?;
-        let a = v.acha(caminho)?;
-        return Some((v, a));
+    match caminho.trim_start_matches('/').split_once(':') {
+        Some((n, resto)) => Some((vec![volumes(discos()).nth(n.parse::<usize>().ok()?.checked_sub(1)?)?], resto)),
+        None => Some((volumes(preferidos()).collect(), caminho)),
     }
-    volumes(preferidos()).find_map(|v| { let a = v.acha(caminho)?; Some((v, a)) })
+}
+
+// Vale a primeira particao que tiver o caminho
+fn procura(caminho: &str) -> Option<(Volume, Arquivo)> {
+    let (volumes, caminho) = onde(caminho)?;
+    volumes.into_iter().find_map(|v| { let a = v.acha(caminho)?; Some((v, a)) })
 }
 
 /// O arquivo ou a pasta, com o nome do jeito que esta no disco
 pub fn acha(caminho: &str) -> Option<Arquivo> { procura(caminho).map(|a| a.1) }
 
-/// O que ha em uma pasta
+/// O que ha em uma pasta, em todos os discos que tem ela. Com o mesmo nome, vale o que `acha` acharia.
 pub fn lista(caminho: &str) -> Option<Vec<Arquivo>> {
-    let (v, a) = procura(caminho)?;
-    if a.pasta { v.pasta(&a) } else { None }
+    let (volumes, caminho) = onde(caminho)?;
+    let mut tudo: Option<Vec<Arquivo>> = None;
+    for v in volumes {
+        let Some(l) = v.acha(caminho).filter(|a| a.pasta).and_then(|a| v.pasta(&a)) else { continue };
+        let Some(ja) = &mut tudo else { tudo = Some(l); continue };
+        let nomes: BTreeSet<String> = ja.iter().map(|a| a.nome.to_ascii_lowercase()).collect();
+        ja.extend(l.into_iter().filter(|a| !nomes.contains(&a.nome.to_ascii_lowercase())));
+    }
+    tudo
 }
 
 /// Os primeiros `max` bytes de um arquivo, e o tamanho dele inteiro
@@ -357,4 +391,97 @@ pub fn le(caminho: &str, max: usize) -> Option<(Vec<u8>, usize)> {
     let (v, a) = procura(caminho)?;
     if a.pasta { return None; }
     v.conteudo(&a, max).map(|b| (b, a.tam))
+}
+
+fn limpo(caminho: &str) -> &str { caminho.trim_matches(['/', '\\']) }
+fn separa(caminho: &str) -> (&str, &str) { let c = limpo(caminho); c.rfind(['/', '\\']).map_or(("", c), |i| (&c[..i], &c[i + 1..])) }
+
+// As pastas de que o computador precisa para ligar
+fn do_boot(caminho: &str) -> Feito {
+    if limpo(caminho).split(['/', '\\']).next().is_some_and(|p| p.eq_ignore_ascii_case("efi")) { Err("A pasta EFI e a que liga o computador. Nela eu nao mexo.") } else { Ok(()) }
+}
+
+/// Uma particao em que da para gravar e que tenha a pasta do caminho: ela, a pasta, e o nome que falta
+fn para_gravar(caminho: &str) -> Feito<(Fat, Arquivo, String)> {
+    let (volumes, resto) = onde(caminho).ok_or("Nao achei esse disco.")?;
+    do_boot(resto)?;
+    let (pasta, nome) = separa(resto);
+    let mut erro = "Nao achei a pasta em que isso vai ficar.";
+    for v in volumes {
+        let Some(p) = v.acha(pasta).filter(|p| p.pasta) else { continue };
+        match v {
+            Volume::Fat(f) if f.d.grava() && !f.do_qemu => return Ok((f, p, String::from(nome))),
+            _ => erro = "Nao ha onde gravar: eu gravo em pendrives e em discos virtio com FAT. Veja com: disks",
+        }
+    }
+    Err(erro)
+}
+
+/// Algo que ja existe, em um disco em que da para mexer: a particao, a pasta e ele
+fn para_mexer(caminho: &str) -> Feito<(Fat, Arquivo, Arquivo)> {
+    let (volumes, resto) = onde(caminho).ok_or("Nao achei esse disco.")?;
+    do_boot(resto)?;
+    let (v, a) = volumes.into_iter().find_map(|v| { let a = v.acha(resto)?; Some((v, a)) }).ok_or("Nao achei esse arquivo.")?;
+    let p = v.acha(separa(resto).0).ok_or("Nao achei essa pasta.")?;
+    let Volume::Fat(f) = v else { return Err("Nesse disco eu so leio.") };
+    if a.lugar == (0, 0) { return Err("Isso e um disco inteiro."); }
+    if a.protegido { return Err("Esse arquivo esta protegido contra mudancas."); }
+    Ok((f, p, a))
+}
+
+/// Cria um arquivo novo
+pub fn cria(caminho: &str, dados: &[u8]) -> Feito {
+    let (f, p, nome) = para_gravar(caminho)?;
+    nao_repete(&f, &p, &nome, None)?;
+    f.grava_arquivo(p.inicio, &nome, None, dados)
+}
+
+pub fn cria_pasta(caminho: &str) -> Feito {
+    let (f, p, nome) = para_gravar(caminho)?;
+    nao_repete(&f, &p, &nome, None)?;
+    f.cria_pasta(p.inicio, &nome)
+}
+
+fn nao_repete(f: &Fat, p: &Arquivo, nome: &str, menos: Option<&Arquivo>) -> Feito {
+    let ja = f.pasta(p.inicio).ok_or("Nao consegui ler essa pasta.")?;
+    let igual = |a: &&Arquivo| (a.nome.eq_ignore_ascii_case(nome) || a.curto.eq_ignore_ascii_case(nome)) && menos.is_none_or(|m| m.lugar != a.lugar);
+    if ja.iter().find(igual).is_some() { Err("Ja existe algo com esse nome ali.") } else { Ok(()) }
+}
+
+/// Troca o conteudo de um arquivo que ja existe
+pub fn troca(caminho: &str, dados: &[u8]) -> Feito {
+    let (f, p, a) = para_mexer(caminho)?;
+    if a.pasta { return Err("Isso e uma pasta."); }
+    f.grava_arquivo(p.inicio, "", Some(&a), dados)
+}
+
+pub fn apaga(caminho: &str) -> Feito {
+    let (f, p, a) = para_mexer(caminho)?;
+    f.apaga(p.inicio, &a)
+}
+
+/// Muda o nome ou a pasta. Entre discos diferentes, copia e depois apaga.
+pub fn muda(de: &str, para: &str) -> Feito {
+    let (f, p, a) = para_mexer(de)?;
+    // Sem um disco dito no destino, fica no mesmo
+    let resto = onde(para).ok_or("Nao achei esse disco.")?.1;
+    do_boot(resto)?;
+    let (pasta, nome) = separa(resto);
+    let destino = Volume::Fat(f);
+    let aqui = !comeca_no_disco(para) || para.split('/').next() == de.split('/').next();
+    if let (true, Some(q), Volume::Fat(f)) = (aqui, destino.acha(pasta).filter(|q| q.pasta), &destino) {
+        nao_repete(f, &q, nome, Some(&a).filter(|_| q.inicio == p.inicio))?;
+        return f.muda(p.inicio, &a, q.inicio, nome);
+    }
+    if a.pasta { return Err("Ainda nao sei mudar uma pasta de disco."); }
+    copia(de, para)?;
+    apaga(de)
+}
+
+const COPIA_MAX: usize = 128 << 20;
+
+pub fn copia(de: &str, para: &str) -> Feito {
+    let (b, tam) = le(de, COPIA_MAX).ok_or("Nao consegui ler esse arquivo.")?;
+    if tam != b.len() { return Err("Esse arquivo e grande demais para copiar, ou esta incompleto no disco."); }
+    cria(para, &b)
 }
