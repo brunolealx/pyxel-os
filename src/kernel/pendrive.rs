@@ -16,6 +16,11 @@ const GRAVA: u8 = 0x2A;
 const GRAVA_16: u8 = 0x8A;
 const TERMINA: u8 = 0x35; // tira da memoria do pendrive e poe no disco dele
 
+const PARA: u8 = 0x1B;
+const TIRA: u8 = 2;
+const DEIXA_TIRAR: u8 = 0x1E;
+const CD: u8 = 5;
+
 const PEDIDO: [u8; 4] = *b"USBC";
 const RESPOSTA: [u8; 4] = *b"USBS";
 const PRAZO: u64 = 20_000; // um HD externo pode ter que comecar a girar
@@ -44,6 +49,17 @@ impl Pendrive {
         d.setores = ultimo.checked_add(1)?;
         d.setor = setor as usize;
         setor_serve(d.setor).then_some(d)
+    }
+
+    /// Se e um CD, tira ele, como o Windows faz ao ejetar
+    fn ejeta_cd(de: Guardador, parte: u8) -> bool {
+        let d = Pendrive { de, parte, setor: SETOR, setores: 0 };
+        let mut v = [0; 36];
+        if d.tenta(&[QUEM_E, 0, 0, 0, 36, 0], &mut v).is_none_or(|n| n == 0) || v[0] & 0x1F != CD { return false; }
+        let _ = d.ordem(&[DEIXA_TIRAR, 0, 0, 0, 0, 0], &mut []);
+        // O aparelho pode sair antes de responder
+        let _ = d.ordem(&[PARA, 0, 0, 0, TIRA, 0], &mut []);
+        true
     }
 
     fn fica_pronto(&self) -> Option<()> {
@@ -188,6 +204,9 @@ fn pedido(curta: u8, longa: u8, setor: u64, n: u32) -> ([u8; 16], usize) {
     o[10..14].copy_from_slice(&n);
     (o, 16)
 }
+
+/// Alguns adaptadores de rede chegam como um CD com o driver do Windows, e so viram rede depois que o CD sai
+pub fn tira_cd(g: Guardador) -> bool { (0..g.partes).any(|p| Pendrive::ejeta_cd(g, p)) }
 
 /// Os que tem um disco dentro agora
 pub fn todos() -> impl Iterator<Item = Pendrive> {

@@ -3,7 +3,7 @@
 use alloc::{boxed::Box, collections::BTreeSet, string::String, vec, vec::Vec};
 use core::ptr::addr_of_mut;
 
-pub use dados::Dados;
+pub use dados::{prova_da_memoria, Dados};
 pub use grava::{nome_serve, Feito};
 
 use super::casa;
@@ -17,6 +17,7 @@ mod grava;
 mod ide;
 mod iso;
 mod ntfs;
+mod ram;
 mod sata;
 mod virtio;
 
@@ -43,6 +44,8 @@ pub const PENDRIVE: &str = "pendrive";
 pub const SSD: &str = "NVMe";
 // Quantos sao virtio, os primeiros
 static mut VIRTIO: usize = 0;
+static mut NA_MEMORIA: Option<ram::Ram> = None;
+fn na_memoria() -> &'static mut Option<ram::Ram> { unsafe { &mut *addr_of_mut!(NA_MEMORIA) } }
 
 // Procura os discos fixos uma vez so. Apenas o terminal chega aqui.
 fn fixos() -> &'static mut Vec<Box<dyn Leitor>> {
@@ -74,15 +77,15 @@ impl Leitor for Nvme {
 
 /// Todos os discos de agora: os pendrives entram e saem
 fn discos() -> impl Iterator<Item = Disco> {
-    (0..fixos().len()).map(Disco::Fixo).chain(pendrive::todos().map(Disco::Usb))
+    (0..fixos().len()).map(Disco::Fixo).chain(pendrive::todos().map(Disco::Usb)).chain(na_memoria().is_some().then_some(Disco::Ram))
 }
 
 // A ordem de procurar um arquivo: em um computador de verdade o Pyxel abre pelo pendrive, entao ele vem
-// antes dos discos de dentro. A dos numeros nao pode ser essa, porque mudaria com um pendrive.
+// antes dos discos de dentro. O da memoria e o ultimo, para o que se guarda nao sumir ao desligar. A dos numeros nao pode ser essa, porque mudaria com um pendrive.
 fn preferidos() -> impl Iterator<Item = Disco> {
     let n = fixos().len();
     let virtio = unsafe { VIRTIO };
-    (0..virtio).map(Disco::Fixo).chain(pendrive::todos().map(Disco::Usb)).chain((virtio..n).map(Disco::Fixo))
+    (0..virtio).map(Disco::Fixo).chain(pendrive::todos().map(Disco::Usb)).chain((virtio..n).map(Disco::Fixo)).chain(na_memoria().is_some().then_some(Disco::Ram))
 }
 
 /// Se ha um driver para esse tipo de placa
@@ -111,9 +114,9 @@ impl Tamanho {
 
 // So os fixos conservam o lugar na lista. No USB guardamos a ligacao e qual dos discos do aparelho e.
 #[derive(Clone, Copy, PartialEq)]
-enum Disco { Fixo(usize), Usb(Pendrive) }
+enum Disco { Fixo(usize), Usb(Pendrive), Ram }
 impl Disco {
-    fn leitor(&mut self) -> &mut dyn Leitor { match self { Disco::Fixo(i) => &mut *fixos()[*i], Disco::Usb(p) => p } }
+    fn leitor(&mut self) -> &mut dyn Leitor { match self { Disco::Fixo(i) => &mut *fixos()[*i], Disco::Usb(p) => p, Disco::Ram => na_memoria().as_mut().unwrap() } }
     fn tipo(mut self) -> &'static str { self.leitor().tipo() }
     fn setores(mut self) -> u64 { self.leitor().setores().saturating_mul(self.vezes()) }
     /// Quantos setores do kernel cabem em um do disco

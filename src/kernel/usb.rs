@@ -6,7 +6,7 @@ use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 use super::controlador::{self, Canal, Erro, Hub, Lugar, LENTA, MUDOU, RAPIDA, SUPER};
 use super::{janela, mouse, pci::Placa, teclado, uhci};
-use super::{ehci, ohci};
+use super::{ehci, ohci, pendrive};
 
 const NIVEIS: u8 = 5; // hubs em fila, o limite do USB
 const TENTATIVAS: usize = 3;
@@ -32,6 +32,7 @@ const RELATO: u8 = 0x22;
 const TEXTO: u8 = 3;
 const PARTE: u8 = 4;
 const CANAL: u8 = 5;
+const DA_CLASSE_DELA: u8 = 0x24; // so nas partes de rede
 const HUB: u8 = 0x29;
 const HUB_3: u8 = 0x2A;
 const CANAL_3: u8 = 0x30;
@@ -45,6 +46,10 @@ const TROCOU: u32 = 1 << 16;
 #[derive(Clone, Copy, PartialEq)]
 pub struct Guardador { numero: u32, pub controle: usize, pub vaga: u8, pub parte: u8, pub dentro: u8, pub fora: u8, pub partes: u8 }
 
+/// Um adaptador de rede. O numero e novo a cada ligacao, como o de um pendrive. `parte`: o tamanho em que os pacotes sao divididos.
+#[derive(Clone, Copy, PartialEq)]
+pub struct Rede { numero: u32, pub controle: usize, pub vaga: u8, pub dentro: u8, pub fora: u8, pub parte: u16, pub mac: [u8; 6] }
+
 /// Quem entende o que um canal de avisos diz
 pub enum Entrada { Teclado(teclado::Usb), Mouse(mouse::Usb) }
 
@@ -55,7 +60,7 @@ impl Entrada {
     pub fn nome(&self) -> &'static str { if let Entrada::Teclado(_) = self { "teclado" } else { "mouse" } }
 }
 
-enum Papel { Entrada, Guardador(Guardador), Hub(u8), Outro, NaoResponde }
+enum Papel { Entrada, Guardador(Guardador), Rede(Rede), Hub(u8), Outro, NaoResponde }
 
 struct Aparelho {
     lugar: Lugar,
@@ -63,14 +68,20 @@ struct Aparelho {
     /// O hub USB 2, e a porta dele, por onde passam os aparelhos USB 1
     tradutor: Option<(u8, u8)>,
     vaga: u8, // zero se nao respondeu
+    /// Quem fez, e o modelo
+    marca: (u16, u16),
     nome: String,
     papel: Papel,
     erros: u8,
+    olhado: bool,
 }
 
 static mut APARELHOS: Vec<Aparelho> = Vec::new();
 static CUIDANDO: AtomicBool = AtomicBool::new(false);
 static mut NUMERO: u32 = 0;
+fn numero() -> u32 { unsafe { NUMERO += 1; NUMERO } }
+// O adaptador em uso, ou o que pode ser usado. As tarefas dos programas tambem olham, entao nao e a lista.
+static mut REDE: Option<Rede> = None;
 
 fn aparelhos() -> &'static mut Vec<Aparelho> { unsafe { &mut *addr_of_mut!(APARELHOS) } }
 
@@ -128,7 +139,31 @@ pub fn cuida() {
         olha_hub(i);
     }
     retoma_parados();
+    mostra_a_rede();
     CUIDANDO.store(false, Relaxed);
+}
+
+// Um adaptador que chegou como CD vira rede: ele sai da porta e volta, e `MUDOU` avisa
+fn mostra_a_rede() {
+    for a in aparelhos().iter_mut() {
+        let Papel::Guardador(g) = a.papel else { continue };
+        if a.olhado || !parece_rede(&a.nome) { continue; }
+        a.olhado = true;
+        if pendrive::tira_cd(g) { aviso(&format!("  [usb: tirei o CD de {}, para ele virar rede]", a.nome)); }
+        return;
+    }
+}
+
+fn parece_rede(nome: &str) -> bool {
+    nome.split(|c: char| !c.is_ascii_alphanumeric()).any(|p| ["LAN", "NIC", "Ethernet", "Network"].iter().any(|r| p.eq_ignore_ascii_case(r)))
+}
+
+/// O adaptador de rede que esta ligado, se houver
+pub fn rede() -> Option<Rede> { super::interrupcoes::sem_interrupcoes(|| unsafe { *addr_of_mut!(REDE) }) }
+
+fn confere_rede() {
+    let agora = aparelhos().iter().find_map(|a| if let Papel::Rede(r) = a.papel { Some(r) } else { None });
+    super::interrupcoes::sem_interrupcoes(|| unsafe { *addr_of_mut!(REDE) = agora });
 }
 
 // Um teclado ou hub que parou por erro de comunicacao volta, a menos que erre sempre
@@ -150,7 +185,7 @@ fn retoma_parados() {
 }
 
 fn sem_resposta(lugar: Lugar) -> Aparelho {
-    Aparelho { lugar, velocidade: 0, tradutor: None, vaga: 0, nome: String::from("aparelho que nao respondeu"), papel: Papel::NaoResponde, erros: 0 }
+    Aparelho { lugar, velocidade: 0, tradutor: None, vaga: 0, marca: (0, 0), olhado: false, nome: String::from("aparelho que nao respondeu"), papel: Papel::NaoResponde, erros: 0 }
 }
 
 fn confere(lugar: Lugar, ligado: bool, trocou: bool) {
@@ -170,12 +205,15 @@ fn confere(lugar: Lugar, ligado: bool, trocou: bool) {
     };
     aviso(&format!("  [usb: {}]", novo.nome));
     aparelhos().push(novo);
+    confere_rede();
 }
 
 /// Tira da lista o que esta nesse lugar, e o que estiver ligado nele
 fn esquece(lugar: Lugar) {
     let Some(i) = aparelhos().iter().position(|a| a.lugar == lugar) else { return };
     let a = aparelhos().swap_remove(i);
+    // Antes de a vaga poder ser de outro
+    confere_rede();
     if a.vaga == 0 { return; }
     while let Some(filho) = aparelhos().iter().map(|f| f.lugar).find(|f| f.controle == lugar.controle && f.hub == a.vaga) { esquece(filho); }
     controlador::fecha(lugar.controle, a.vaga);
@@ -196,7 +234,7 @@ fn chegou(l: Lugar) -> Option<Aparelho> {
         let tradutor = tradutor.filter(|_| velocidade < RAPIDA);
         let Ok(vaga) = controlador::abre(&l, velocidade, tradutor) else { continue };
         match conhece(&l, vaga, velocidade) {
-            Ok((papel, nome)) => return Some(Aparelho { lugar: l, velocidade, tradutor, vaga, nome, papel, erros: 0 }),
+            Ok((papel, nome, marca)) => return Some(Aparelho { lugar: l, velocidade, tradutor, vaga, marca, olhado: false, nome, papel, erros: 0 }),
             Err(_) => controlador::fecha(l.controle, vaga),
         }
     }
@@ -221,7 +259,7 @@ fn texto(l: &Lugar, vaga: u8, qual: u8) -> Option<String> {
 }
 
 /// Pergunta ao aparelho o que ele e, e liga se for algo que o kernel sabe usar
-fn conhece(l: &Lugar, vaga: u8, velocidade: u8) -> Result<(Papel, String), Erro> {
+fn conhece(l: &Lugar, vaga: u8, velocidade: u8) -> Result<(Papel, String, (u16, u16)), Erro> {
     let c = l.controle;
     let mut d = [0; 18];
     descricao(l, vaga, APARELHO, 0, 0, &mut d[..8])?;
@@ -230,16 +268,27 @@ fn conhece(l: &Lugar, vaga: u8, velocidade: u8) -> Result<(Papel, String), Erro>
         controlador::muda_pacote(c, vaga, d[7] as u16)?;
     }
     descricao(l, vaga, APARELHO, 0, 0, &mut d)?;
+    let marca = (u16::from_le_bytes([d[8], d[9]]), u16::from_le_bytes([d[10], d[11]]));
+    conhece_o_papel(l, vaga, velocidade, &d).map(|(papel, nome)| (papel, nome, marca))
+}
+
+fn conhece_o_papel(l: &Lugar, vaga: u8, velocidade: u8, d: &[u8; 18]) -> Result<(Papel, String), Erro> {
+    let c = l.controle;
     let nome = texto(l, vaga, d[15]);
     let com_nome = |o_que: &str| match &nome { Some(n) => format!("{o_que} {n}"), None => String::from(o_que) };
 
-    let mut cabeca = [0; 9];
-    descricao(l, vaga, JEITO, 0, 0, &mut cabeca)?;
-    let mut tudo = vec![0; (u16::from_le_bytes([cabeca[2], cabeca[3]]) as usize).clamp(9, controlador::PEDIDO)];
-    descricao(l, vaga, JEITO, 0, 0, &mut tudo)?;
+    // O jeito padrao de um adaptador de rede quase nunca e o primeiro
+    if controlador::com_pacotes(c) {
+        for i in 0..d[17].min(4) {
+            let tudo = le_jeito(l, vaga, i)?;
+            let Some(r) = acha_rede(&tudo) else { continue };
+            return Ok((Papel::Rede(liga_rede(l, vaga, velocidade, tudo[5], r)?), com_nome("adaptador de rede")));
+        }
+    }
+    let tudo = le_jeito(l, vaga, 0)?;
     let partes = escolhe_partes(&tudo, d[4] == 9);
     let Some(&Parte { tipo: oque, parte, ref canais, .. }) = partes.first() else { return Ok((Papel::Outro, com_nome("aparelho que ainda nao sei usar,"))) };
-    let liga = || controlador::pede(c, vaga, 0, ESCOLHE, cabeca[5] as u16, 0, &mut []);
+    let liga = || controlador::pede(c, vaga, 0, ESCOLHE, tudo[5] as u16, 0, &mut []);
     match oque {
         Tipo::Teclado | Tipo::Mouse => {
             // Um receptor sem fio e um teclado e um mouse no mesmo aparelho
@@ -280,8 +329,7 @@ fn conhece(l: &Lugar, vaga: u8, velocidade: u8) -> Result<(Papel, String), Erro>
                 Err(_) => 1,
             };
             let qual = |entra: bool| canais.iter().find(|k| (k.endereco & 0x80 != 0) == entra).map(Canal::indice).ok_or(Erro::Falhou);
-            let numero = unsafe { NUMERO += 1; NUMERO };
-            Ok((Papel::Guardador(Guardador { numero, controle: c, vaga, parte, dentro: qual(true)?, fora: qual(false)?, partes }), com_nome("pendrive")))
+            Ok((Papel::Guardador(Guardador { numero: numero(), controle: c, vaga, parte, dentro: qual(true)?, fora: qual(false)?, partes }), com_nome("pendrive")))
         }
         Tipo::Hub => {
             if l.nivel >= NIVEIS { return Ok((Papel::Outro, String::from("hub alem do limite do USB"))); }
@@ -300,6 +348,66 @@ fn conhece(l: &Lugar, vaga: u8, velocidade: u8) -> Result<(Papel, String), Erro>
             Ok((Papel::Hub(portas), com_nome("hub")))
         }
     }
+}
+
+/// Um dos jeitos em que o aparelho pode trabalhar, com tudo que ha nele
+fn le_jeito(l: &Lugar, vaga: u8, qual: u8) -> Result<Vec<u8>, Erro> {
+    let mut cabeca = [0; 9];
+    descricao(l, vaga, JEITO, qual, 0, &mut cabeca)?;
+    let mut tudo = vec![0; (u16::from_le_bytes([cabeca[2], cabeca[3]]) as usize).clamp(9, controlador::PEDIDO)];
+    descricao(l, vaga, JEITO, qual, 0, &mut tudo)?;
+    Ok(tudo)
+}
+
+/// As partes de um adaptador CDC-ECM: a que recebe ordens, e a dos dados, que so tem canais em um dos jeitos dela (`outro`).
+/// `mac`: o texto em que esta o endereco.
+struct PartesDaRede { ordens: u8, dados: u8, outro: u8, canais: Vec<Canal>, mac: u8 }
+
+fn acha_rede(tudo: &[u8]) -> Option<PartesDaRede> {
+    let (mut ordens, mut dados, mut mac) = (None, None, 0);
+    let mut resto = tudo;
+    let mut aqui = (0, 0, 0); // classe, parte, jeito dela
+    let mut canais: Vec<Canal> = Vec::new();
+    while resto.len() >= 2 {
+        let n = resto[0] as usize;
+        if n < 2 || n > resto.len() { break; }
+        let (d, depois) = resto.split_at(n);
+        resto = depois;
+        match d[1] {
+            PARTE if n >= 9 => {
+                aqui = (d[5], d[2], d[3]);
+                canais.clear();
+                if (d[5], d[6]) == (2, 6) { ordens = Some(d[2]); }
+            }
+            // Qual e a parte dos dados, e o endereco
+            DA_CLASSE_DELA if ordens == Some(aqui.1) && aqui.0 == 2 => match d[2..] { [6, _, s, ..] => dados = Some(s), [15, m, ..] => mac = m, _ => {} },
+            CANAL if n >= 7 && dados == Some(aqui.1) && d[3] & 3 == 2 => {
+                let pacote = u16::from_le_bytes([d[4], d[5]]) & 0x7FF;
+                let k = Canal { endereco: d[2], tipo: 2, pacote, intervalo: 0, rajada: 0 };
+                if pacote > 0 && k.indice() > 1 && canais.iter().all(|j| (j.endereco ^ k.endereco) & 0x80 != 0) { canais.push(k); }
+                if canais.len() == 2 { return Some(PartesDaRede { ordens: ordens?, dados: dados?, outro: aqui.2, canais, mac }); }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn liga_rede(l: &Lugar, vaga: u8, velocidade: u8, jeito: u8, r: PartesDaRede) -> Result<Rede, Erro> {
+    let c = l.controle;
+    // O endereco vem escrito, em 12 letras
+    let escrito = texto(l, vaga, r.mac).filter(|t| t.len() == 12 && t.is_ascii()).ok_or(Erro::Falhou)?;
+    let mut mac = [0; 6];
+    for (i, b) in mac.iter_mut().enumerate() { *b = u8::from_str_radix(&escrito[i * 2..i * 2 + 2], 16).map_err(|_| Erro::Falhou)?; }
+    controlador::configura(c, vaga, velocidade, &r.canais, None)?;
+    controlador::pede(c, vaga, 0, ESCOLHE, jeito as u16, 0, &mut [])?;
+    controlador::pede(c, vaga, 1, 11, r.outro as u16, r.dados as u16, &mut [])?;
+    // Para mim, para grupos e para todos. Quem nao sabe escolher manda tudo.
+    match controlador::pede(c, vaga, DA_PARTE, 0x43, 2 | 4 | 8, r.ordens as u16, &mut []) { Err(Erro::Sumiu) => return Err(Erro::Sumiu), _ => {} }
+    let qual = |entra: bool| r.canais.iter().find(|k| (k.endereco & 0x80 != 0) == entra).ok_or(Erro::Falhou);
+    let (dentro, fora) = (qual(true)?, qual(false)?);
+    for k in [dentro, fora] { super::xhci::abre_pacotes(c, vaga, k.indice())?; }
+    Ok(Rede { numero: numero(), controle: c, vaga, dentro: dentro.indice(), fora: fora.indice(), parte: fora.pacote, mac })
 }
 
 #[derive(Clone, Copy)]
@@ -398,7 +506,7 @@ pub fn guardadores() -> Vec<Guardador> {
 /// Se ele ainda esta ligado, e respondendo
 pub fn ainda_esta(g: &Guardador) -> bool { guardadores().iter().any(|o| o.numero == g.numero) && !controlador::parou(g.controle, g.vaga) }
 
-/// Nome e velocidade de tudo que esta ligado
-pub fn ligados() -> impl Iterator<Item = (&'static str, &'static str)> {
-    aparelhos().iter().map(|a| (a.nome.as_str(), match a.velocidade { 0 => "sem resposta", LENTA => "USB 1, 1,5 Mb/s", 1 => "USB 1, 12 Mb/s", RAPIDA => "USB 2, 480 Mb/s", _ => "USB 3, 5 Gb/s ou mais" }))
+/// Nome, quem fez e o modelo, e velocidade de tudo que esta ligado
+pub fn ligados() -> impl Iterator<Item = (&'static str, (u16, u16), &'static str)> {
+    aparelhos().iter().map(|a| (a.nome.as_str(), a.marca, match a.velocidade { 0 => "sem resposta", LENTA => "USB 1, 1,5 Mb/s", 1 => "USB 1, 12 Mb/s", RAPIDA => "USB 2, 480 Mb/s", _ => "USB 3, 5 Gb/s ou mais" }))
 }

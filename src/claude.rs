@@ -139,7 +139,7 @@ fn pergunta(st: &Sistema, conversa: &mut Conversa, texto: &[u8]) {
     let mut buf = [0u8; 256];
     let ponte = match le_arquivo(st, ARQUIVO, &mut buf) {
         None => {
-            aviso(st, "  A ponte com o Claude nao esta aberta. Abra o Pyxel OS\r\n  pelo Pyxel.exe, com o Ponte.exe na mesma pasta.\r\n  Direto pelo pendrive, sem o Windows, ainda nao funciona.\r\n");
+            aviso(st, "  O Claude roda no kernel do Pyxel. Digite: kernel\r\n  E depois, ja dentro dele: claude\r\n");
             return;
         }
         Some(n) => match le_ponte(&buf[..n]) {
@@ -235,6 +235,9 @@ fn conversa_ponte(st: &Sistema, con: &mut Conexao, conversa: &Conversa, ponte: &
     if e.col > 0 { print_str(st, "\r\n"); }
     fim
 }
+
+/// Se o Pyxel.exe deixou a ponte aberta
+pub fn tem_ponte(st: &Sistema) -> bool { le_arquivo(st, ARQUIVO, &mut [0; 256]).is_some() }
 
 // `texto` vazio abre a conversa; com texto, faz uma pergunta so
 pub fn comando(st: &Sistema, conversa: &mut Conversa, texto: &[u8]) {

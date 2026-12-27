@@ -390,19 +390,22 @@ impl Terminal {
     fn fala_com_claude(&mut self) {
         while !self.sai {
             let tem = instala::instalado();
-            let opcoes = textos(&["Fazer uma pergunta", if tem { "Abrir o Claude Code" } else { "Instalar o Claude Code" }, "Atualizar o Claude Code"]);
+            // A ponte so existe quando o Pyxel abre pelo Windows, com o Ponte.exe
+            let ponte = crate::claude::tem_ponte(&crate::Sistema::Kernel);
+            let mut opcoes = if ponte { textos(&["Fazer uma pergunta"]) } else { Vec::new() };
+            opcoes.extend(textos(if tem { &["Abrir o Claude Code", "Atualizar o Claude Code"][..] } else { &["Instalar o Claude Code"] }));
             let nota = "O Claude Code faz trabalhos no computador. Ele pede o login da sua conta.";
-            let Some(n) = self.escolhe("FALAR COM O CLAUDE", nota, &opcoes[..if tem { 3 } else { 2 }]) else { return };
+            let Some(n) = self.escolhe("FALAR COM O CLAUDE", nota, &opcoes) else { return };
             titulo(&opcoes[n].to_uppercase());
-            match n {
+            match n + !ponte as usize {
                 0 => {
                     diz!("  Escreva a pergunta e aperte Enter. 0 volta.\n");
-                    while let Some(p) = self.pede("  Voce> ") { self.faz(Faz::Claude, &p, "claude"); }
+                    while let Some(p) = self.pede("  Voce> ") { self.pela_ponte(&p); }
                     continue;
                 }
                 1 if tem => self.faz(Faz::Comeca, instala::NOME, "start"),
                 _ => {
-                    diz!("  Ele baixa uns 160 MB da internet, e ocupa uns 330 MB no disco.\n");
+                    diz!("  Ele baixa uns 160 MB da internet, e ocupa uns 330 MB.\n");
                     self.faz(Faz::Instala, "claude", "install");
                 }
             }

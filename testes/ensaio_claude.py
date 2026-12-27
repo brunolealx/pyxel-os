@@ -3,6 +3,7 @@
 
 Uso: ensaio_claude.py VEZES_LIGADO CONVERSAS_POR_VEZ [PENDRIVE.img]. Nao usa conta, chave, nem o servico do Claude.
 Sem o pendrive, usa um disco virtio vazio. Com ele, instala e grava nele.
+Com NA_MEMORIA=1 o pendrive tem de ser pequeno: o programa vai para a memoria, e e instalado a cada vez que liga.
 """
 import os, queue, re, shutil, socket, struct, subprocess, sys, threading, time
 from pathlib import Path
@@ -12,6 +13,7 @@ import kernel as k
 
 AQUI = Path("ensaio").absolute()
 PENDRIVE = sys.argv[3] if len(sys.argv) > 3 else None
+NA_MEMORIA = "NA_MEMORIA" in os.environ
 LENTO = "LENTO" in os.environ  # sem a ajuda do processador, como em um computador devagar
 COMANDOS = r'''{"name":"Write","input":{"file_path":"/projeto/conta.sh","content":"#!/bin/sh\necho soma $((2+3))\n"}}
 sh /projeto/conta.sh; chmod +x /projeto/conta.sh; /projeto/conta.sh
@@ -43,7 +45,7 @@ def disco(nome, mb):
 class Pyxel:
     def __init__(self):
         shutil.copy(k.OVMF / "OVMF_VARS_4M.fd", AQUI / "vars.fd")
-        self.p = subprocess.Popen(["qemu-system-x86_64", *(["-accel", "tcg"] if LENTO else ["-accel", "kvm", "-accel", "tcg"]), "-m", "1200", "-cpu", "max", "-vga", "none", "-display", "none", "-serial", "stdio", "-no-reboot",
+        self.p = subprocess.Popen(["qemu-system-x86_64", *(["-accel", "tcg"] if LENTO else ["-accel", "kvm", "-accel", "tcg"]), "-m", "3072" if NA_MEMORIA else "1200", "-cpu", "max", "-vga", "none", "-display", "none", "-serial", "stdio", "-no-reboot",
             "-drive", f"if=pflash,format=raw,readonly=on,file={k.OVMF}/OVMF_CODE_4M.fd", "-drive", f"if=pflash,format=raw,file={AQUI}/vars.fd",
             "-drive", f"if=none,id=a,format=raw,file=fat:rw:{AQUI}/boot", "-device", "virtio-blk-pci,drive=a,bootindex=0",
             "-drive", f"if=none,id=b,format=raw,file={PENDRIVE or AQUI / 'dados.img'}", *(["-device", "qemu-xhci,id=x", "-device", "usb-storage,bus=x.0,drive=b"] if PENDRIVE else ["-device", "virtio-blk-pci,drive=b"]),
@@ -79,19 +81,28 @@ def main():
     if not PENDRIVE: disco(AQUI / "dados.img", 1024)
     (AQUI / "cmd.txt").write_text(COMANDOS)
     pronto = r"\r\n[^\n]*pyxel> $"
-    p = Pyxel()
-    p.entra()
-    t = time.monotonic()
-    r = p.faz("install claude", r"\r\n(.*\n)*[^\n]*pyxel> $", 2400) or ""
-    print(p.txt[-1500:]); print(f"instalou: {"instalado." in r}, em {time.monotonic() - t:.0f} s", flush=True)
-    p.fecha()
-    if "instalado." not in r: sys.exit(1)
+    def instala(p):
+        t = time.monotonic()
+        # Pelo mesmo caminho da pessoa: ele pergunta, instala e ja abre
+        if NA_MEMORIA: p.faz("claude", r"sim ou nao\? $", 30); r = p.faz("sim", r"instalado\.|pyxel> $", 2400) or ""
+        else: r = p.faz("install claude", r"\r\n(.*\n)*[^\n]*pyxel> $", 2400) or ""
+        print(p.txt[-1500:]); print(f"instalou: {"instalado." in r}, em {time.monotonic() - t:.0f} s", flush=True)
+        if "instalado." not in r or NA_MEMORIA != ("so na memoria" in r): p.fecha(); sys.exit(1)
+        if NA_MEMORIA:
+            # Sem login, a primeira tela e a de escolher as cores
+            if not p.faz(None, r"(?i)theme|text style|Welcome", 180): print(p.txt[-3000:]); sys.exit("o Claude Code nao abriu")
+            for _ in range(4): p.p.stdin.write(b"\x03"); p.p.stdin.flush(); time.sleep(.2)
+            if not p.faz("", pronto, 60): print(p.txt[-3000:]); sys.exit("o Claude Code nao fechou")
+            if not p.faz("open dados", r"claude-code(.*\n)*.*> $", 30): sys.exit("os dados nao ficaram no pendrive")
+            p.faz("back", pronto, 30)
+    if not NA_MEMORIA: p = Pyxel(); p.entra(); instala(p); p.fecha()
     # So agora: se `programas` ja estivesse no disco de abrir, que aqui nao aceita gravar, a instalacao iria para la
     b = AQUI / "boot/programas/busybox"; (b / "bin").mkdir(parents=True)
     shutil.copy(k.BUSYBOX, b / "programa"); shutil.copy(k.BUSYBOX, b / "bin/busybox"); (b / "ficha.txt").write_text("para = linux\n")
     ruins = 0
     for v in range(ligadas):
         p = Pyxel(); p.entra()
+        if NA_MEMORIA: instala(p)
         livres = []
         for c in range(conversas):
             with socket.socket() as s: s.bind(("127.0.0.1", 0)); porta = s.getsockname()[1]

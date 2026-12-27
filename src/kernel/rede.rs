@@ -13,6 +13,7 @@ mod ne2000;
 mod pro100;
 mod realtek;
 mod realtek_giga;
+mod usb;
 
 /// O que todo driver de rede sabe fazer. Os pacotes ja vem com o cabecalho Ethernet.
 pub trait Motor {
@@ -44,8 +45,12 @@ const DRIVERS: [Driver; 7] = [
 
 // As placas que ja foram ligadas (None: nao respondeu), na ordem em que o computador as mostra, e qual esta em uso
 static mut PLACAS: (Vec<Option<Box<dyn Motor>>>, usize) = (Vec::new(), 0);
+// O adaptador USB pode chegar e sair a qualquer hora, entao fica fora da lista. `NO_USB` diz que e ele o que esta em uso.
+static mut DO_USB: Option<Box<dyn Motor>> = None;
+const NO_USB: usize = usize::MAX;
 fn placa() -> Option<&'static mut Box<dyn Motor>> {
     let (todas, qual) = unsafe { &mut *addr_of_mut!(PLACAS) };
+    if *qual == NO_USB { return unsafe { &mut *addr_of_mut!(DO_USB) }.as_mut(); }
     todas.get_mut(*qual)?.as_mut()
 }
 
@@ -53,7 +58,7 @@ fn placa() -> Option<&'static mut Box<dyn Motor>> {
 pub fn driver(p: &Placa) -> Option<&'static str> { DRIVERS.iter().find(|d| (d.serve)(p)).map(|d| d.nome) }
 /// Usa em uma 8139 o driver das de 1 Gb/s, que o QEMU nao imita
 pub fn testa_realtek() { realtek_giga::COM_8139.store(true, core::sync::atomic::Ordering::Relaxed); }
-pub fn existe() -> bool { pci::placas().any(|p| driver(&p).is_some()) }
+pub fn existe() -> bool { super::usb::rede().is_some() || pci::placas().any(|p| driver(&p).is_some()) }
 
 // Enquanto DHCP, DNS ou TCP antigo esperam, so eles tiram pacotes da placa.
 // Um download pode chamar o DHCP, por isso o contador.
@@ -80,6 +85,11 @@ pub fn acorda() -> Option<[u8; 6]> {
             let nova = unsafe { (d.liga)(&p) };
             if nova.as_ref().is_some_and(|p| p.tem_cabo()) { com_cabo = Some(todas.len()); }
             todas.push(nova);
+        }
+        if com_cabo.is_none() {
+            let do_usb = unsafe { &mut *addr_of_mut!(DO_USB) };
+            *do_usb = usb::liga();
+            if do_usb.is_some() { com_cabo = Some(NO_USB); }
         }
         *qual = com_cabo.or_else(|| todas.iter().position(Option::is_some)).unwrap_or(0);
     }

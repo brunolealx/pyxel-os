@@ -158,7 +158,21 @@ impl Canal {
 // `avisos`: onde o aparelho escreve quando tem algo a dizer, e o tamanho
 struct Ponta { indice: u8, endereco: u8, anel: Anel, resposta: Option<(u8, u32)>, avisos: Option<(u64, u32)>,
     /// Quem entende os avisos: ninguem, em um hub
-    leva: Option<Entrada>, ouve: bool, parada: bool }
+    leva: Option<Entrada>, ouve: bool, parada: bool,
+    /// So nos canais de um adaptador de rede
+    pacotes: Option<Pacotes> }
+
+/// Quantos pacotes podem esperar em cada canal de rede, e o lugar de cada um. Um lugar nao cruza 64 KB.
+const LUGARES: usize = 64;
+pub const LUGAR: usize = 2048;
+
+// Os lugares andam em circulo. Na entrada, `prontos` sao os que chegaram e ninguem leu; na saida, os que ainda vao sair.
+struct Pacotes { onde: u64, entra: bool, proximo: usize, prontos: usize, tam: [u16; LUGARES] }
+
+impl Pacotes {
+    fn novo(entra: bool) -> Option<Self> { Some(Pacotes { onde: quadros(LUGARES * LUGAR / QUADRO as usize)?, entra, proximo: 0, prontos: 0, tam: [0; LUGARES] }) }
+    fn lugar(&self, i: usize) -> u64 { self.onde + (i * LUGAR) as u64 }
+}
 
 struct Vaga {
     contexto: u64,
@@ -247,6 +261,16 @@ impl Controle {
         let campainha = self.campainhas + v as u64 * 4;
         let Some(dela) = self.vagas.get_mut(v as usize).and_then(Option::as_mut) else { return };
         let Some(p) = dela.pontas.iter_mut().find(|p| p.indice == indice) else { return };
+        if let Some(q) = &mut p.pacotes {
+            if !matches!(codigo, CERTO | CURTO) {
+                (dela.parado, p.parada) = (true, true);
+                MUDOU.store(true, Relaxed);
+            } else if q.entra {
+                q.tam[(q.proximo + q.prontos) % LUGARES] = (LUGAR as u32).saturating_sub(sobrou) as u16;
+                q.prontos = (q.prontos + 1).min(LUGARES);
+            } else { q.prontos = q.prontos.saturating_sub(1); }
+            return;
+        }
         let Some((onde, tam)) = p.avisos else { p.resposta = Some((codigo, sobrou)); return };
         if !matches!(codigo, CERTO | CURTO) {
             (dela.parado, p.parada) = (true, true);
@@ -456,7 +480,7 @@ pub fn abre(l: &Lugar, velocidade: u8, tradutor: Option<(u8, u8)>) -> Result<u8,
     let nova = || {
         let (contexto, pedidos, anel) = (quadros(1)?, quadros(1)?, Anel::novo()?);
         Some(Box::new(Vaga { contexto, pedidos, grande: 0, parado: false,
-            pontas: alloc::vec![Ponta { indice: 1, endereco: 0, anel, resposta: None, avisos: None, leva: None, ouve: false, parada: false }] }))
+            pontas: alloc::vec![Ponta { indice: 1, endereco: 0, anel, resposta: None, avisos: None, leva: None, ouve: false, parada: false, pacotes: None }] }))
     };
     let Some(nova) = nova() else { let _ = ordem(c, 0, para_a_vaga(v, FECHA_VAGA)); return Err(Erro::Falhou) };
     let entrada = com(c, |x| unsafe {
@@ -492,6 +516,7 @@ pub fn fecha(c: usize, v: u8) {
     for p in &dela.pontas {
         memoria::devolve(p.anel.base, 1);
         if let Some((a, _)) = p.avisos { memoria::devolve(a, 1); }
+        if let Some(q) = &p.pacotes { memoria::devolve(q.onde, LUGARES * LUGAR / QUADRO as usize); }
     }
 }
 
@@ -514,7 +539,7 @@ pub fn configura(c: usize, v: u8, velocidade: u8, canais: &[Canal], hub: Option<
     let mut pontas = Vec::new();
     for k in canais {
         let ponta = || Some(Ponta { indice: k.indice(), endereco: k.endereco, anel: Anel::novo()?, resposta: None,
-            avisos: if k.tipo == 3 { Some((quadros(1)?, k.pacote.min(1024) as u32)) } else { None }, leva: None, ouve: false, parada: false });
+            avisos: if k.tipo == 3 { Some((quadros(1)?, k.pacote.min(1024) as u32)) } else { None }, leva: None, ouve: false, parada: false, pacotes: None });
         pontas.push(ponta().ok_or(Erro::Falhou)?);
     }
     let grande = if canais.iter().any(|k| k.tipo == 2) { quadros_grandes().ok_or(Erro::Falhou)? } else { 0 };
@@ -579,6 +604,7 @@ pub fn retoma(c: usize, v: u8) -> Result<(), Erro> {
     })? {
         destrava(c, v, indice)?;
         escuta(c, v, indice, leva)?;
+        recomeca_pacotes(c, v, indice)?;
         algum = true;
     }
     // Nenhum canal parou: foi o aparelho que deixou de responder
@@ -624,6 +650,60 @@ pub fn pede(c: usize, v: u8, tipo: u8, qual: u8, valor: u16, indice: u16, para: 
     r?;
     unsafe { copy_nonoverlapping(onde as *const u8, para.as_mut_ptr(), n); }
     Ok(())
+}
+
+/// Faz de um canal de dados um canal de pacotes de rede. Na entrada, ja comeca a receber.
+pub fn abre_pacotes(c: usize, v: u8, indice: u8) -> Result<(), Erro> {
+    let mut novo = Some(Pacotes::novo(indice & 1 != 0).ok_or(Erro::Falhou)?);
+    vaga(c, v, |_, dela| if let Some(p) = dela.pontas.iter_mut().find(|p| p.indice == indice) { (p.pacotes, p.ouve) = (novo.take(), true); })?;
+    if let Some(q) = novo { memoria::devolve(q.onde, LUGARES * LUGAR / QUADRO as usize); return Err(Erro::Falhou); }
+    recomeca_pacotes(c, v, indice)
+}
+
+// Com o canal vazio: ao abrir, ou depois de `destrava`, que esquece o que havia nele
+fn recomeca_pacotes(c: usize, v: u8, indice: u8) -> Result<(), Erro> {
+    vaga(c, v, |x, dela| {
+        let Some(Ponta { anel, pacotes: Some(q), .. }) = dela.pontas.iter_mut().find(|p| p.indice == indice) else { return };
+        (q.proximo, q.prontos) = (0, 0);
+        if !q.entra { return; }
+        for i in 0..LUGARES { unsafe { anel.poe(q.lugar(i), LUGAR as u32, NORMAL << 10 | AVISA); } }
+        x.toca(v, indice);
+    })
+}
+
+/// Poe um pacote na fila de saida. Devolve false se ela estiver cheia ou parada. Nunca espera.
+pub fn manda_pacote(c: usize, v: u8, indice: u8, dados: &[u8]) -> bool {
+    atende();
+    vaga(c, v, |x, dela| {
+        let Some(Ponta { anel, parada: false, pacotes: Some(q), .. }) = dela.pontas.iter_mut().find(|p| p.indice == indice) else { return false };
+        if q.prontos == LUGARES || dados.len() > LUGAR { return false; }
+        let a = q.lugar(q.proximo);
+        unsafe {
+            copy_nonoverlapping(dados.as_ptr(), a as *mut u8, dados.len());
+            anel.poe(a, dados.len() as u32, NORMAL << 10 | AVISA);
+        }
+        (q.proximo, q.prontos) = ((q.proximo + 1) % LUGARES, q.prontos + 1);
+        x.toca(v, indice);
+        true
+    }).unwrap_or(false)
+}
+
+/// O proximo pacote que chegou, se houver. Nunca espera. Um maior que `para` fica cortado.
+pub fn recebe_pacote(c: usize, v: u8, indice: u8, para: &mut [u8]) -> Option<usize> {
+    atende();
+    vaga(c, v, |x, dela| {
+        let Some(Ponta { anel, parada: false, pacotes: Some(q), .. }) = dela.pontas.iter_mut().find(|p| p.indice == indice) else { return None };
+        if q.prontos == 0 { return None; }
+        let a = q.lugar(q.proximo);
+        let n = (q.tam[q.proximo] as usize).min(para.len());
+        unsafe {
+            copy_nonoverlapping(a as *const u8, para.as_mut_ptr(), n);
+            anel.poe(a, LUGAR as u32, NORMAL << 10 | AVISA);
+        }
+        (q.proximo, q.prontos) = ((q.proximo + 1) % LUGARES, q.prontos - 1);
+        x.toca(v, indice);
+        Some(n)
+    }).ok()?
 }
 
 /// Tira um canal do estado de erro, dos dois lados

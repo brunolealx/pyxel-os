@@ -1,6 +1,6 @@
 // Os programas nao usam a busca do terminal, que junta pastas de varios discos
 // e aceita tambem o segundo nome (8.3) de cada arquivo.
-use super::{grava, nao_repete, preferidos, separa, volumes, Arquivo, Fat, Volume, JA_EXISTE};
+use super::{grava, na_memoria, nao_repete, preferidos, ram, separa, volumes, Disco, Arquivo, Fat, Volume, JA_EXISTE};
 use alloc::vec::Vec;
 
 type Resultado<T = ()> = Result<T, i64>;
@@ -24,6 +24,21 @@ fn erro(e: &str) -> i64 {
 #[derive(Clone, Copy, PartialEq)]
 pub struct Dados(Fat);
 
+/// Um arquivo de varios pedacos vai e volta igual, e o que se guarda sem escolher continua indo para o disco de verdade
+pub fn prova_da_memoria() -> Option<()> {
+    let antes = Dados::escolhe();
+    let d = Dados::da_memoria()?;
+    d.prepara("prova/dentro").ok()?;
+    let v: Vec<u8> = (0..5_000_001u32).map(|i| (i ^ i >> 8 ^ i >> 16) as u8).collect();
+    for _ in 0..2 {
+        if d.ve("prova/dentro/grande", true).is_err() { d.cria("prova/dentro/grande", false).ok()?; }
+        d.grava("prova/dentro/grande", &v).ok()?;
+    }
+    let certo = super::le("prova/dentro/grande", v.len()).is_some_and(|l| l.0 == v);
+    d.apaga("prova/dentro/grande", false).ok()?;
+    (certo && d.confere(true).is_ok() && antes.is_none_or(|a| Dados::escolhe() == Some(a))).then_some(())
+}
+
 impl Dados {
     // Fixa a particao antes de comecar o programa. O disco de boot do QEMU
     // pode ser so para leitura, com os dados no segundo virtio.
@@ -37,6 +52,24 @@ impl Dados {
         }
         leitura
     }
+
+    /// Uma particao com lugar para mais `bytes`. Se `fica` ja existir em uma delas, so serve ela: com duas copias,
+    /// valeria a antiga.
+    pub fn com_lugar(bytes: usize, fica: &str) -> Result<Option<Self>, ()> {
+        let todas = || volumes(preferidos()).filter_map(|v| if let Volume::Fat(f) = v { (f.d.grava() && !f.do_qemu && f.aceita().is_ok()).then_some(Self(f)) } else { None });
+        let cabe = |d: &Self| d.0.livres(bytes.div_ceil(d.0.por_bloco * super::SETOR)).is_ok();
+        match todas().find(|d| d.ve(fica, false).is_ok()) {
+            Some(d) => if cabe(&d) { Ok(Some(d)) } else { Err(()) },
+            None => Ok(todas().find(cabe)),
+        }
+    }
+
+    /// O disco de memoria, que passa a existir agora se ainda nao houver
+    pub fn da_memoria() -> Option<Self> {
+        if na_memoria().is_none() { *na_memoria() = Some(ram::Ram::novo()?); }
+        Fat::abre(Disco::Ram, 0).map(Self)
+    }
+    pub fn e_da_memoria(&self) -> bool { self.0.d == Disco::Ram }
 
     pub fn confere(&self, escrita: bool) -> Resultado {
         let f = self.0;

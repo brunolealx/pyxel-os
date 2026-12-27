@@ -95,7 +95,7 @@ impl Fat {
         Ok(())
     }
 
-    fn livres(&self, quantos: usize) -> Feito<Vec<u32>> {
+    pub(super) fn livres(&self, quantos: usize) -> Feito<Vec<u32>> {
         let mut v = Vec::new();
         v.try_reserve_exact(quantos).map_err(|_| SEM_MEMORIA)?;
         // Um numero inteiro de setores e de blocos, em qualquer tipo de FAT

@@ -120,7 +120,8 @@ fn so_um<T>(faz: impl FnOnce() -> T) -> T {
     r
 }
 
-const AMBIENTE: [&str; 8] = ["LANG=C.UTF-8", "PATH=/bin:/usr/bin", "HOME=/", "TERM=xterm-256color", "COLORTERM=truecolor", "USER=pessoa", "SHELL=/bin/sh", "TMPDIR=/tmp"];
+// Quem atualiza o Claude Code e o `instalar claude`: sozinho, ele encheria o pendrive
+const AMBIENTE: [&str; 9] = ["LANG=C.UTF-8", "PATH=/bin:/usr/bin", "HOME=/", "TERM=xterm-256color", "COLORTERM=truecolor", "USER=pessoa", "SHELL=/bin/sh", "TMPDIR=/tmp", "DISABLE_AUTOUPDATER=1"];
 
 /// O programa que a pessoa abriu: a pilha dele e o estado
 pub fn comeca(nome: &str, mut texto: &str, origem: String, carga: &elf::Carga, imagem: Rc<Imagem>, disco: Option<super::disco::Dados>) -> Option<(u64, Box<Estado>)> {

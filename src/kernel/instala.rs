@@ -4,7 +4,8 @@ use alloc::{format, string::String, vec::Vec};
 
 use super::cripto::sha512::sha512;
 use super::http::Endereco;
-use super::{casa, disco, internet, memoria, pacote};
+use super::disco::Dados;
+use super::{casa, internet, memoria, pacote};
 use crate::diz;
 
 type Feito<T = ()> = Result<T, &'static str>;
@@ -12,6 +13,9 @@ pub const NOME: &str = "claude-code";
 const DO_CLAUDE: &str = "https://registry.npmjs.org/@anthropic-ai/claude-code-linux-x64-musl/latest";
 const DAS_PECAS: &str = "https://dl-cdn.alpinelinux.org/alpine/latest-stable/main/x86_64/";
 const MB_LIVRES: usize = 700;
+// Se o programa tambem for morar na memoria, ela guarda mais uma copia dele
+const MB_NA_MEMORIA: usize = 1200;
+const NO_DISCO: usize = 400 << 20;
 const TAM_MAX: usize = 900 << 20;
 
 // O pacote, e o que sai dele: o nome la dentro e o nome aqui
@@ -27,10 +31,22 @@ pub fn instalado() -> bool { super::programa::em_pasta(&format!("programas/{NOME
 
 fn baixa(onde: &str) -> Feito<Vec<u8>> { internet::baixa(&Endereco::le(onde)?) }
 
-fn pasta(c: &str) -> Feito { if disco::acha(c).is_some_and(|a| a.pasta) { Ok(()) } else { disco::cria_pasta(c) } }
+fn livre(mb: usize) -> bool { memoria::livres() / 256 >= mb }
 
-fn guarda(c: &str, dados: &[u8]) -> Feito {
-    match disco::para_escrever(c)? { Some(l) => l.troca(c, dados), None => disco::cria(c, dados) }
+/// Onde ele vai morar: em um disco com lugar ou, sem nenhum, na memoria
+fn lugar(raiz: &str) -> Feito<Dados> {
+    match Dados::com_lugar(NO_DISCO, &format!("{raiz}/{}", casa::PROGRAMA)) {
+        Ok(Some(d)) => Ok(d),
+        Err(()) => Err("Nao ha lugar para a versao nova ao lado da que ja esta no disco. Apague a antiga: delete programas/claude-code"),
+        Ok(None) if !livre(MB_NA_MEMORIA) => Err("O Claude Code precisa de uns 400 MB livres em um pendrive ou, sem isso, de mais memoria."),
+        Ok(None) => Dados::da_memoria().ok_or("Nao ha memoria para isso."),
+    }
+}
+
+/// Sempre na mesma particao, mesmo que a pessoa ligue outro pendrive no meio
+fn guarda(d: &Dados, c: &str, dados: &[u8]) -> Feito {
+    let tenta = || { d.confere(true)?; if d.ve(c, true) == Err(2) { d.cria(c, false)?; } d.grava(c, dados) };
+    tenta().map_err(|e: i64| match e { 28 => "Nao ha espaco no disco.", 12 => "Nao ha memoria para isso.", _ => "O disco nao aceitou a gravacao." })
 }
 
 /// O valor de um campo de texto do JSON. Os que interessam nao tem barras invertidas.
@@ -56,9 +72,14 @@ fn versao<'a>(lista: &'a str, nome: &str) -> Option<&'a str> {
 }
 
 pub fn claude() -> Feito {
-    if memoria::livres() / 256 < MB_LIVRES { return Err("O Claude Code precisa de um computador com pelo menos 2 GB de memoria."); }
+    if !livre(MB_LIVRES) { return Err("O Claude Code precisa de um computador com pelo menos 2 GB de memoria."); }
     let raiz = format!("{}/{NOME}", casa::PROGRAMAS);
-    for c in [casa::PROGRAMAS, &raiz, &format!("{raiz}/lib"), &format!("{raiz}/bin"), &format!("{raiz}/usr"), &format!("{raiz}/usr/lib")] { pasta(c)?; }
+    let d = lugar(&raiz)?;
+    if d.e_da_memoria() {
+        diz!("  Ele nao cabe no seu disco, entao vai ficar so na memoria: ao desligar, ele some,");
+        diz!("  e e preciso instalar de novo. O login e as conversas ficam no pendrive, se houver um.");
+    }
+    for p in ["lib", "bin", "usr/lib"] { d.prepara(&format!("{raiz}/{p}")).map_err(|_| "Nao consegui criar as pastas dele no disco.")?; }
 
     diz!("  1 de 3: as pecas que ele usa");
     let lista = baixa(DAS_PECAS)?;
@@ -66,7 +87,7 @@ pub fn claude() -> Feito {
     for (nome, arquivos) in PECAS {
         let p = baixa(&format!("{DAS_PECAS}{}", versao(&lista, nome).ok_or("Nao achei uma das pecas no site do Alpine.")?))?;
         let tar = pacote::abre(&p, 64 << 20)?;
-        for (dentro, fora) in arquivos { guarda(&format!("{raiz}/{fora}"), pacote::acha(&tar, dentro).ok_or("Uma das pecas veio sem o que eu esperava.")?)?; }
+        for (dentro, fora) in arquivos { guarda(&d, &format!("{raiz}/{fora}"), pacote::acha(&tar, dentro).ok_or("Uma das pecas veio sem o que eu esperava.")?)?; }
         diz!("  Guardei: {nome}");
     }
 
@@ -80,10 +101,10 @@ pub fn claude() -> Feito {
     let tar = pacote::abre(&p, TAM_MAX)?;
     drop(p);
 
-    diz!("  3 de 3: guardando no disco. Nao desligue");
-    guarda(&format!("{raiz}/{}", casa::PROGRAMA), pacote::acha(&tar, "package/claude").ok_or("O pacote veio sem o programa.")?)?;
+    diz!("  3 de 3: guardando. Nao desligue");
+    guarda(&d, &format!("{raiz}/{}", casa::PROGRAMA), pacote::acha(&tar, "package/claude").ok_or("O pacote veio sem o programa.")?)?;
     // A ficha por ultimo: sem ela, uma instalacao pela metade nao aparece como programa
-    guarda(&format!("{raiz}/{}", casa::FICHA), b"para = linux\n")?;
+    guarda(&d, &format!("{raiz}/{}", casa::FICHA), b"para = linux\n")?;
     diz!("  Pronto! Claude Code {versao} instalado.");
     Ok(())
 }

@@ -552,6 +552,24 @@ impl Terminal {
         }
     }
 
+    fn pela_ponte(&mut self, pergunta: &str) { crate::comando(&Sistema::Kernel, &mut self.conversa, format!("claude {pergunta}").trim_end().as_bytes()); }
+
+    /// O Claude Code do proprio Pyxel vem primeiro; sem ele, a ponte com o Windows; sem ela, da para instalar
+    fn claude(&mut self, resto: &str) {
+        if !instala::instalado() {
+            if crate::claude::tem_ponte(&Sistema::Kernel) { return self.pela_ponte(resto); }
+            diz!("  O Claude Code ainda nao esta instalado. Sao uns 160 MB de internet.");
+            let r = self.pergunta_algo("  Instalar agora? sim ou nao? ");
+            if !e_sim(&r) { diz!("  Nao instalei. Quando quiser: install claude"); return; }
+            self.instala("claude");
+            if !instala::instalado() { return; }
+        }
+        let Some(p) = programa::acha(instala::NOME) else { avisa!("Nao consegui ler o Claude Code. Instale de novo: install claude"); return };
+        // A pergunta vai inteira, como um texto so. As aspas dela atrapalhariam
+        let texto = if resto.is_empty() { String::new() } else { format!("\"{}\"", resto.replace('"', "'")) };
+        programa::roda(instala::NOME, p, &texto, false);
+    }
+
     fn instala(&mut self, resto: &str) {
         if !jeitos(resto).any(|r| ["claude", "claude code", "claude-code"].iter().any(|n| r.eq_ignore_ascii_case(n))) { diz!("  Por enquanto so sei instalar o Claude Code: install claude"); return; }
         if conta(instala::claude()) {
@@ -741,7 +759,7 @@ impl Terminal {
             Limpa => { crate::comando(st, &mut self.conversa, b"limpar"); }
             Sobre => { crate::comando(st, &mut self.conversa, b"sobre"); }
             Rede => { crate::comando(st, &mut self.conversa, b"rede"); }
-            Claude => { crate::comando(st, &mut self.conversa, format!("claude {resto}").trim_end().as_bytes()); }
+            Claude => self.claude(resto),
             Pyxel => { crate::comando(st, &mut self.conversa, linha.to_ascii_lowercase().as_bytes()); }
         }
     }
@@ -836,7 +854,7 @@ fn placas(so_o_que_importa: bool) {
         let driver = driver_do_pyxel(&p).map_or(String::new(), |d| format!("  [driver do Pyxel: {d}]"));
         diz!("  {:04x}:{:04x}  {}{quem}{driver}", p.marca, p.modelo, p.nome());
     }
-    for (nome, velocidade) in usb::ligados() { diz!("  no USB: {nome} ({velocidade})"); }
+    for (nome, (marca, modelo), velocidade) in usb::ligados() { diz!("  {marca:04x}:{modelo:04x}  no USB: {nome} ({velocidade})"); }
     for d in disco::mostra().iter().filter(|d| d.mb != 0) { diz!("  {} de {} MB", nome_do_disco(d.tipo), d.mb); }
 }
 

@@ -6,6 +6,8 @@ pub use super::xhci::{dorme, Canal, Erro, Hub, Lugar, GRANDE, LENTA, LIGADO, MUD
 use super::{filas, pci::Placa, usb::Entrada, xhci};
 
 const ANTIGOS: usize = 1000;
+/// Se o controlador sabe guardar uma fila de pacotes, para um adaptador de rede
+pub fn com_pacotes(c: usize) -> bool { c < ANTIGOS }
 
 macro_rules! passa {
     ($($nome:ident($($a:ident: $t:ty),*) -> $r:ty;)*) => { $(
